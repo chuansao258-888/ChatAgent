@@ -6,8 +6,8 @@ package com.yulong.chatagent.rag.model;
  *
  * <p>The Parent/Child fields ({@code parentId}, {@code rawParentContent}, {@code documentContext},
  * {@code sourceLocator}, {@code ingestionRevision}) are populated by the evidence-preserving
- * knowledge pipeline; session-file rows leave them blank and continue to populate the legacy
- * {@code contextText}/{@code sectionPath}/{@code chunkIndex} fields.</p>
+ * knowledge and session pipelines. Legacy constructor callers may still leave them blank for
+ * rollback-artifact and isolated compatibility tests.</p>
  */
 public record IndexedChunkDocument(
         String chunkId,

@@ -3,6 +3,8 @@ package com.yulong.chatagent.rag.ingestion;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.yulong.chatagent.rag.ingestion.model.KnowledgeChunkDraft;
+import com.yulong.chatagent.rag.ingestion.model.ParentChildChunkDraft;
+import com.yulong.chatagent.rag.model.RagSourceType;
 import com.yulong.chatagent.rag.parser.ParseSegment;
 import com.yulong.chatagent.rag.parser.SegmentType;
 import org.junit.jupiter.api.Test;
@@ -582,5 +584,59 @@ class SegmentAwareChunkerRouterTest {
         assertThat(drafts).hasSize(1);
         JsonNode metadata = objectMapper.readTree(drafts.get(0).metadata());
         assertThat(metadata.get("chunkStrategy").asText()).isEqualTo("plain_text");
+    }
+
+    @Test
+    void shouldFormOneParentPerPowerPointSlideWithSlideLocators() {
+        SegmentAwareChunkerRouter router = parentChildRouter();
+        List<ParseSegment> slides = List.of(
+                new ParseSegment("# Slide 1: Overview\n\nQuarterly roadmap.", 0, SegmentType.PAGE,
+                        "Slide 1", Map.of("docType", "powerpoint", "slideNumber", 1)),
+                new ParseSegment("# Slide 2: Risks\n\nDelivery risk details.", 1, SegmentType.PAGE,
+                        "Slide 2", Map.of("docType", "powerpoint", "slideNumber", 2)));
+
+        List<ParentChildChunkDraft> drafts = router.chunkParentChild(
+                "rev-1", RagSourceType.SESSION_FILE, "session-1", "file-1", slides);
+
+        assertThat(drafts).hasSize(2);
+        assertThat(drafts).extracting(ParentChildChunkDraft::parentId).doesNotHaveDuplicates();
+        assertThat(drafts).extracting(ParentChildChunkDraft::sourceLocator)
+                .containsExactly("Slide 1 > block 1", "Slide 2 > block 1");
+        assertThat(drafts.get(0).rawParentContent()).contains("Quarterly roadmap");
+        assertThat(drafts.get(1).rawParentContent()).contains("Delivery risk");
+    }
+
+    @Test
+    void shouldNormalizeExistingImageTextToExactlyOneParentAndChild() {
+        SegmentAwareChunkerRouter router = parentChildRouter();
+        ParseSegment image = new ParseSegment(
+                "Existing image transcription", 0, SegmentType.FIGURE, "Image",
+                Map.of("visualType", "IMAGE", "contentOrigin", "VDP_TRANSCRIBED"));
+
+        List<ParentChildChunkDraft> drafts = router.chunkParentChild(
+                "rev-1", RagSourceType.SESSION_FILE, "session-1", "image-1", List.of(image));
+
+        assertThat(drafts).singleElement().satisfies(draft -> {
+            assertThat(draft.sourceLocator()).isEqualTo("Image");
+            assertThat(draft.rawChildContent()).isEqualTo("Existing image transcription");
+            assertThat(draft.rawParentContent()).isEqualTo(draft.rawChildContent());
+        });
+    }
+
+    private SegmentAwareChunkerRouter parentChildRouter() {
+        StructureAwareMarkdownChunker markdownChunker = new StructureAwareMarkdownChunker(objectMapper);
+        ReflectionTestUtils.setField(markdownChunker, "targetChars", 500);
+        ReflectionTestUtils.setField(markdownChunker, "maxChars", 800);
+        ReflectionTestUtils.setField(markdownChunker, "minChars", 1);
+        ReflectionTestUtils.setField(markdownChunker, "overlapChars", 0);
+        PlainTextChunker plainTextChunker = new PlainTextChunker(objectMapper);
+        ReflectionTestUtils.setField(plainTextChunker, "targetChars", 500);
+        ReflectionTestUtils.setField(plainTextChunker, "maxChars", 800);
+        ReflectionTestUtils.setField(plainTextChunker, "minChars", 1);
+        ReflectionTestUtils.setField(plainTextChunker, "overlapChars", 0);
+        SegmentAwareChunkerRouter router = new SegmentAwareChunkerRouter(
+                markdownChunker, plainTextChunker, defaultTableChunker(), objectMapper);
+        ReflectionTestUtils.setField(router, "documentWindowMaxChars", 6000);
+        return router;
     }
 }

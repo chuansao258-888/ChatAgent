@@ -59,6 +59,19 @@ class TikaDocumentParserTest {
         });
     }
 
+    @Test
+    void shouldAttachDocumentLocatorToLegacyDocText() {
+        ParseResult result = parser.parse(
+                "legacy word text".getBytes(StandardCharsets.UTF_8),
+                "application/msword",
+                Map.of("fileExtension", "doc"));
+
+        assertThat(result.getSegments()).singleElement().satisfies(segment -> {
+            assertThat(segment.text()).isEqualTo("legacy word text");
+            assertThat(segment.sourceLocator()).isEqualTo("Document");
+        });
+    }
+
     private void assertPlainTextContract(ParseResult result, String expectedText) {
         assertThat(result.getSegments()).singleElement().satisfies(segment -> {
             assertThat(segment.text()).isEqualTo(expectedText);

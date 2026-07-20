@@ -13,16 +13,10 @@ import org.springframework.stereotype.Component;
 @Data
 public class ContextualChunkEnricherProperties {
 
-    /** Whether contextual enrichment is enabled; disabled by default. */
-    private boolean enabled = false;
-    /** Model id used to generate contextual prefixes; applies when enabled. */
+    /** Model id used to generate required contextual prefixes. */
     private String modelId = "";
     /** Prompt artifact version persisted with every Child. */
     private String promptVersion = "v2";
-    /** Maximum chunks enriched per file, to bound enrichment cost. */
-    private int maxChunksPerFile = 12;
-    /** Skip chunks shorter than this many characters, since context adds little value to tiny chunks. */
-    private int minChunkChars = 160;
     /** Maximum characters of generated context to prepend to each chunk. */
     private int maxContextChars = 600;
 }

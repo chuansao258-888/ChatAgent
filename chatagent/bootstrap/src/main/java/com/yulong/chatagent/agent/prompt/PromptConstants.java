@@ -35,7 +35,6 @@ public final class PromptConstants {
     public static final String INTENT_QUERY_REWRITE = "intent/query-rewrite.md";
 
     // ── RAG 入库/切分 ──────────────────────────────────────────────────
-    public static final String RAG_DOC_CLEANUP = "rag/ingestion/document-cleanup.md";
     public static final String RAG_DOC_METADATA = "rag/ingestion/document-metadata.md";
     public static final String RAG_CHUNK_CTX_SYSTEM = "rag/ingestion/chunk-context-system.md";
     public static final String RAG_CHUNK_CTX_USER = "rag/ingestion/chunk-context-user.md";

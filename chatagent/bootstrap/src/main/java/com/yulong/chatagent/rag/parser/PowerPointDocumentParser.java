@@ -59,7 +59,8 @@ public class PowerPointDocumentParser implements DocumentParser {
                     metadata.put("slideTitle", slideTitle.trim());
                 }
 
-                segments.add(new ParseSegment(slideMarkdown, slideIndex, SegmentType.PAGE, metadata));
+                segments.add(new ParseSegment(
+                        slideMarkdown, slideIndex, SegmentType.PAGE, "Slide " + (slideIndex + 1), metadata));
                 slideIndex++;
             }
 

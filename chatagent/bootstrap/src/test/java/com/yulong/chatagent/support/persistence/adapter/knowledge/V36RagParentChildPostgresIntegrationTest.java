@@ -2,6 +2,10 @@ package com.yulong.chatagent.support.persistence.adapter.knowledge;
 
 import com.yulong.chatagent.support.dto.KnowledgeChunkDTO;
 import com.yulong.chatagent.support.dto.KnowledgeDocumentDTO;
+import com.yulong.chatagent.support.dto.ChatSessionFileDTO;
+import com.yulong.chatagent.support.dto.FileChunkDTO;
+import com.yulong.chatagent.support.persistence.mapper.ChatSessionFileMapper;
+import com.yulong.chatagent.support.persistence.mapper.FileChunkMapper;
 import com.yulong.chatagent.support.persistence.mapper.KnowledgeChunkMapper;
 import com.yulong.chatagent.support.persistence.mapper.KnowledgeDocumentMapper;
 import org.apache.ibatis.builder.xml.XMLMapperBuilder;
@@ -47,6 +51,8 @@ class V36RagParentChildPostgresIntegrationTest {
     private static final String KNOWLEDGE_BASE_ID = "00000000-0000-0000-0000-000000000101";
     private static final String DOCUMENT_ID = "00000000-0000-0000-0000-000000000102";
     private static final String CHILD_ID = "00000000-0000-5000-8000-000000000103";
+    private static final String SESSION_FILE_ID = "00000000-0000-0000-0000-000000000201";
+    private static final String SESSION_CHILD_ID = "00000000-0000-5000-8000-000000000202";
 
     @Container
     private static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>(
@@ -68,7 +74,7 @@ class V36RagParentChildPostgresIntegrationTest {
 
     @BeforeEach
     void resetRows() {
-        jdbcTemplate.execute("TRUNCATE TABLE knowledge_chunk, knowledge_document, knowledge_base CASCADE");
+        jdbcTemplate.execute("TRUNCATE TABLE file_chunk, chat_session_file, knowledge_chunk, knowledge_document, knowledge_base CASCADE");
         jdbcTemplate.update("INSERT INTO knowledge_base (id) VALUES (CAST(? AS uuid))", KNOWLEDGE_BASE_ID);
     }
 
@@ -168,6 +174,100 @@ class V36RagParentChildPostgresIntegrationTest {
         }
     }
 
+    @Test
+    void shouldRoundTripSessionRevisionAndParentChildEvidenceThroughMyBatisMappers() {
+        LocalDateTime now = LocalDateTime.now();
+        ChatSessionFileDTO sessionFile = ChatSessionFileDTO.builder()
+                .id(SESSION_FILE_ID)
+                .sessionId("session-1")
+                .filename("slides.pptx")
+                .originalFilename("slides.pptx")
+                .mimeType("application/vnd.openxmlformats-officedocument.presentationml.presentation")
+                .sizeBytes(64L)
+                .storagePath("sessions/session-1/slides.pptx")
+                .status("UPLOADED")
+                .parseStatus("PENDING")
+                .metadata("{}")
+                .contentHash("session-content-hash")
+                .ingestionRevision("rev:rag-parent-child-v1:session-content-hash")
+                .pipelineVersion("rag-parent-child-v1")
+                .createdAt(now)
+                .updatedAt(now)
+                .build();
+        FileChunkDTO child = FileChunkDTO.builder()
+                .id(SESSION_CHILD_ID)
+                .sessionFileId(SESSION_FILE_ID)
+                .chunkIndex(0)
+                .content("raw session child")
+                .metadata("{\"contextPromptVersion\":\"v2\"}")
+                .enabled(true)
+                .createdAt(now)
+                .updatedAt(now)
+                .parentId("b".repeat(64))
+                .parentContent("raw session parent")
+                .documentContext("Document type: manual")
+                .contextPrefix("Session-specific context")
+                .sourceLocator("Slide 2 > block 1")
+                .ingestionRevision(sessionFile.getIngestionRevision())
+                .build();
+
+        try (SqlSession session = sqlSessionFactory.openSession(false)) {
+            assertThat(session.getMapper(ChatSessionFileMapper.class).insert(sessionFile)).isEqualTo(1);
+            assertThat(session.getMapper(FileChunkMapper.class).insertBatch(List.of(child))).isEqualTo(1);
+            session.commit();
+        }
+
+        try (SqlSession session = sqlSessionFactory.openSession(true)) {
+            ChatSessionFileDTO loadedFile = session.getMapper(ChatSessionFileMapper.class)
+                    .selectById(SESSION_FILE_ID);
+            FileChunkDTO loadedChild = session.getMapper(FileChunkMapper.class)
+                    .selectBySessionFileId(SESSION_FILE_ID).get(0);
+            assertThat(loadedFile.getContentHash()).isEqualTo("session-content-hash");
+            assertThat(loadedFile.getIngestionRevision()).isEqualTo(sessionFile.getIngestionRevision());
+            assertThat(loadedFile.getPipelineVersion()).isEqualTo("rag-parent-child-v1");
+            assertThat(loadedChild.getParentId()).isEqualTo("b".repeat(64));
+            assertThat(loadedChild.getParentContent()).isEqualTo("raw session parent");
+            assertThat(loadedChild.getDocumentContext()).isEqualTo("Document type: manual");
+            assertThat(loadedChild.getContextPrefix()).isEqualTo("Session-specific context");
+            assertThat(loadedChild.getSourceLocator()).isEqualTo("Slide 2 > block 1");
+            assertThat(loadedChild.getIngestionRevision()).isEqualTo(sessionFile.getIngestionRevision());
+        }
+    }
+
+    @Test
+    void sessionFileRowLockShouldMakeOldPublisherObserveCommittedDetach() throws Exception {
+        insertSessionFile("rev-1");
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try (Connection detach = dataSource.getConnection()) {
+            detach.setAutoCommit(false);
+            try (Statement statement = detach.createStatement()) {
+                statement.executeQuery("SELECT id FROM chat_session_file WHERE id = '" + SESSION_FILE_ID + "'::uuid FOR UPDATE");
+                statement.executeUpdate("DELETE FROM chat_session_file WHERE id = '" + SESSION_FILE_ID + "'::uuid");
+            }
+
+            Future<String> oldPublisherRecheck = executor.submit(() -> {
+                try (Connection publisher = dataSource.getConnection()) {
+                    publisher.setAutoCommit(false);
+                    try (Statement statement = publisher.createStatement();
+                         ResultSet rows = statement.executeQuery(
+                                 "SELECT ingestion_revision FROM chat_session_file WHERE id = '"
+                                         + SESSION_FILE_ID + "'::uuid FOR UPDATE")) {
+                        String revision = rows.next() ? rows.getString(1) : null;
+                        publisher.commit();
+                        return revision;
+                    }
+                }
+            });
+
+            assertThatThrownBy(() -> oldPublisherRecheck.get(200, TimeUnit.MILLISECONDS))
+                    .isInstanceOf(TimeoutException.class);
+            detach.commit();
+            assertThat(oldPublisherRecheck.get(5, TimeUnit.SECONDS)).isNull();
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
     private static void createPreV36Schema() {
         jdbcTemplate.execute("CREATE TABLE knowledge_base (id UUID PRIMARY KEY)");
         jdbcTemplate.execute("""
@@ -190,8 +290,23 @@ class V36RagParentChildPostgresIntegrationTest {
                     created_at TIMESTAMP NOT NULL, updated_at TIMESTAMP NOT NULL,
                     CONSTRAINT knowledge_chunk_document_chunk_key UNIQUE (knowledge_document_id, chunk_index))
                 """);
-        jdbcTemplate.execute("CREATE TABLE chat_session_file (id UUID PRIMARY KEY)");
-        jdbcTemplate.execute("CREATE TABLE file_chunk (id UUID PRIMARY KEY)");
+        jdbcTemplate.execute("""
+                CREATE TABLE chat_session_file (
+                    id UUID PRIMARY KEY, session_id VARCHAR(64) NOT NULL,
+                    filename VARCHAR(500) NOT NULL, original_filename VARCHAR(500) NOT NULL,
+                    mime_type VARCHAR(255) NOT NULL, size_bytes BIGINT NOT NULL,
+                    storage_path VARCHAR(1000) NOT NULL, status VARCHAR(50) NOT NULL,
+                    parse_status VARCHAR(50) NOT NULL, metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+                    created_at TIMESTAMP NOT NULL, updated_at TIMESTAMP NOT NULL)
+                """);
+        jdbcTemplate.execute("""
+                CREATE TABLE file_chunk (
+                    id UUID PRIMARY KEY, session_file_id UUID NOT NULL REFERENCES chat_session_file(id),
+                    chunk_index INT NOT NULL, content TEXT NOT NULL, token_count INT,
+                    metadata JSONB NOT NULL DEFAULT '{}'::jsonb, enabled BOOLEAN NOT NULL DEFAULT TRUE,
+                    created_at TIMESTAMP NOT NULL, updated_at TIMESTAMP NOT NULL,
+                    CONSTRAINT file_chunk_session_file_id_chunk_index_key UNIQUE (session_file_id, chunk_index))
+                """);
     }
 
     private static void executeMigration() throws Exception {
@@ -200,6 +315,9 @@ class V36RagParentChildPostgresIntegrationTest {
         String sql = new String(resource.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
         try (Connection connection = dataSource.getConnection(); Statement statement = connection.createStatement()) {
             statement.execute(sql);
+            ClassPathResource phaseTwo = new ClassPathResource(
+                    "db/migration/V37__session_file_parent_child_idempotency.sql");
+            statement.execute(new String(phaseTwo.getInputStream().readAllBytes(), StandardCharsets.UTF_8));
         }
     }
 
@@ -208,7 +326,11 @@ class V36RagParentChildPostgresIntegrationTest {
                 "v36-test", new JdbcTransactionFactory(), dataSource));
         configuration.addMapper(KnowledgeDocumentMapper.class);
         configuration.addMapper(KnowledgeChunkMapper.class);
-        for (String resource : List.of("mapper/KnowledgeDocumentMapper.xml", "mapper/KnowledgeChunkMapper.xml")) {
+        configuration.addMapper(ChatSessionFileMapper.class);
+        configuration.addMapper(FileChunkMapper.class);
+        for (String resource : List.of(
+                "mapper/KnowledgeDocumentMapper.xml", "mapper/KnowledgeChunkMapper.xml",
+                "mapper/ChatSessionFileMapper.xml", "mapper/FileChunkMapper.xml")) {
             try (InputStream stream = Resources.getResourceAsStream(resource)) {
                 new XMLMapperBuilder(stream, configuration, resource, configuration.getSqlFragments()).parse();
             }
@@ -224,5 +346,17 @@ class V36RagParentChildPostgresIntegrationTest {
                 VALUES (CAST(? AS uuid), CAST(? AS uuid), 'policy.md', 'PENDING', 0, '{}'::jsonb,
                         FALSE, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, ?, 'rag-parent-child-v1')
                 """, DOCUMENT_ID, KNOWLEDGE_BASE_ID, revision);
+    }
+
+    private static void insertSessionFile(String revision) {
+        jdbcTemplate.update("""
+                INSERT INTO chat_session_file (
+                    id, session_id, filename, original_filename, mime_type, size_bytes,
+                    storage_path, status, parse_status, metadata, created_at, updated_at,
+                    content_hash, ingestion_revision, pipeline_version)
+                VALUES (CAST(? AS uuid), 'session-1', 'doc.txt', 'doc.txt', 'text/plain', 4,
+                    'sessions/doc.txt', 'UPLOADED', 'PENDING', '{}'::jsonb, NOW(), NOW(),
+                    'hash', ?, 'rag-parent-child-v1')
+                """, SESSION_FILE_ID, revision);
     }
 }

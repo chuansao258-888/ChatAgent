@@ -58,6 +58,7 @@ class ImageDocumentParserTest {
         assertThat(result.getExtractionMode()).isEqualTo("VLM_IMAGE");
         assertThat(result.getSegments()).hasSize(1);
         assertThat(result.getSegments().get(0).type()).isEqualTo(SegmentType.FIGURE);
+        assertThat(result.getSegments().get(0).sourceLocator()).isEqualTo("Image");
         assertThat(result.getSegments().get(0).metadata())
                 .containsEntry("contentOrigin", "VDP_TRANSCRIBED")
                 .containsEntry("visualType", "TABLE")

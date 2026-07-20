@@ -64,6 +64,7 @@ class HtmlDocumentParserTest {
 
         assertThat(result.getParserType()).isEqualTo("Html");
         assertThat(result.getSegments()).hasSize(1);
+        assertThat(result.getSegments().get(0).sourceLocator()).isEqualTo("HTML");
         assertThat(result.getSegments().get(0).text()).contains("# Legacy entry");
         assertThat(result.getSegments().get(0).metadata())
                 .containsEntry("contentFormat", "MARKDOWN");

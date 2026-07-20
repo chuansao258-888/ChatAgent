@@ -46,7 +46,7 @@ class RetrievalHitFormatterTest {
                 .contains("Do not quote fields from that other source");
         assertThat(rendered.promptText()).contains("[1] Source: Employee Handbook.pdf [SESSION_FILE] chunk 2");
         assertThat(rendered.promptText()).contains("Section: chunk[2]");
-        assertThat(rendered.promptText()).contains("Chunk Context:\nTravel reimbursement policy");
+        assertThat(rendered.promptText()).doesNotContain("Chunk Context", "Travel reimbursement policy");
         assertThat(rendered.promptText()).contains("Matched Passage:\nEmployees can claim travel expenses within 30 days.");
         assertThat(rendered.citations()).hasSize(1);
         assertThat(rendered.citations().get(0).documentName()).isEqualTo("Employee Handbook.pdf");

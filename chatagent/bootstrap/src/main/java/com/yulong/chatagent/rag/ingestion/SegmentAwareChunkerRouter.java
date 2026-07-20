@@ -60,15 +60,29 @@ public class SegmentAwareChunkerRouter implements DocumentChunker {
             return List.of();
         }
         SegmentType dominantType = segments.get(0).type();
-        if (dominantType != SegmentType.FULL) {
-            // PHASE-01 owns TXT/Markdown FULL-segment Parent/Child formation. PAGE/TABLE/
-            // FIGURE/SECTION formats are owned by later phases and must not be silently
-            // flattened into a single text Parent here.
-            throw new UnsupportedOperationException(
-                    "Parent/Child formation for segment type " + dominantType
-                            + " is not part of PHASE-01; route through the phase that owns this format.");
-        }
-        return formFullSegmentParentChild(ingestionRevision, sourceType, sourceId, documentId, segments.get(0));
+        return switch (dominantType) {
+            case FULL -> formFullSegmentParentChild(
+                    ingestionRevision, sourceType, sourceId, documentId, segments.get(0));
+            case PAGE -> {
+                if (!segments.stream().allMatch(this::isPowerPointSegment)) {
+                    throw unsupportedParentChild(dominantType);
+                }
+                yield formSlideParentChild(ingestionRevision, sourceType, sourceId, documentId, segments);
+            }
+            case FIGURE -> {
+                if (!segments.stream().allMatch(this::isStandaloneImageSegment)) {
+                    throw unsupportedParentChild(dominantType);
+                }
+                yield formImageParentChild(ingestionRevision, sourceType, sourceId, documentId, segments);
+            }
+            case TABLE, SECTION -> throw unsupportedParentChild(dominantType);
+        };
+    }
+
+    private UnsupportedOperationException unsupportedParentChild(SegmentType segmentType) {
+        return new UnsupportedOperationException(
+                "Parent/Child formation for segment type " + segmentType
+                        + " is not enabled for this format in the current phase");
     }
 
     @Override
@@ -480,7 +494,106 @@ public class SegmentAwareChunkerRouter implements DocumentChunker {
     private record PageTextRange(int start, int end, ParseSegment segment) {
     }
 
-    // ── Parent/Child formation (PHASE-01: TXT/Markdown FULL segment) ─────────
+    // ── Parent/Child formation ───────────────────────────────────────────────
+
+    private boolean isPowerPointSegment(ParseSegment segment) {
+        return segment != null && "powerpoint".equals(segment.metadata().get("docType"));
+    }
+
+    private boolean isStandaloneImageSegment(ParseSegment segment) {
+        if (segment == null) {
+            return false;
+        }
+        if ("IMAGE".equalsIgnoreCase(String.valueOf(segment.metadata().get("visualType")))) {
+            return true;
+        }
+        return "VDP_TRANSCRIBED".equals(segment.metadata().get("contentOrigin"))
+                && String.valueOf(segment.metadata().get("mimeType")).startsWith("image/");
+    }
+
+    /** One slide is one locally complete Parent; its existing Markdown chunks are Children. */
+    private List<ParentChildChunkDraft> formSlideParentChild(String ingestionRevision,
+                                                              RagSourceType sourceType,
+                                                              String sourceId,
+                                                              String documentId,
+                                                              List<ParseSegment> slides) {
+        List<ParentChildChunkDraft> result = new ArrayList<>();
+        int parentOrdinal = 0;
+        int childOrdinal = 0;
+        for (ParseSegment slide : slides) {
+            if (slide == null || !StringUtils.hasText(slide.text())) {
+                continue;
+            }
+            String rawParent = slide.text().trim();
+            String parentLocator = StringUtils.hasText(slide.sourceLocator())
+                    ? slide.sourceLocator()
+                    : "Slide " + (slide.index() + 1);
+            String parentId = ParentChildIdentity.parentId(
+                    sourceType, sourceId, documentId, ingestionRevision,
+                    parentOrdinal, parentLocator, rawParent);
+            List<KnowledgeChunkDraft> children = looksLikeMarkdown(rawParent)
+                    ? markdownChunker.chunk(rawParent)
+                    : plainTextChunker.chunk(rawParent);
+            int childOrdinalInParent = 0;
+            for (KnowledgeChunkDraft child : children) {
+                String rawChild = child.content() == null ? "" : child.content();
+                if (!StringUtils.hasText(rawChild)) {
+                    continue;
+                }
+                Map<String, Object> metadata = parseMetadata(child.metadata());
+                metadata.putAll(slide.metadata());
+                String childLocator = parentLocator + " > block " + (childOrdinalInParent + 1);
+                String childId = ParentChildIdentity.childId(parentId, childOrdinal, childLocator, rawChild);
+                metadata.put("chunkStrategy", "slide_parent_child");
+                metadata.put("parentOrdinal", parentOrdinal);
+                metadata.put("childOrdinal", childOrdinal);
+                metadata.put("childOrdinalInParent", childOrdinalInParent);
+                metadata.put("sourceLocator", childLocator);
+                metadata.put("parentId", parentId);
+                metadata.put("ingestionRevision", ingestionRevision);
+                result.add(new ParentChildChunkDraft(
+                        childId, parentId, parentOrdinal, childOrdinal, childLocator,
+                        rawChild, rawParent, null, writeMetadata(metadata)));
+                childOrdinalInParent++;
+                childOrdinal++;
+            }
+            parentOrdinal++;
+        }
+        return result;
+    }
+
+    /** Existing non-empty image text is projected to exactly one Parent and one Child. */
+    private List<ParentChildChunkDraft> formImageParentChild(String ingestionRevision,
+                                                              RagSourceType sourceType,
+                                                              String sourceId,
+                                                              String documentId,
+                                                              List<ParseSegment> imageSegments) {
+        List<ParentChildChunkDraft> result = new ArrayList<>();
+        int ordinal = 0;
+        for (ParseSegment image : imageSegments) {
+            if (image == null || !StringUtils.hasText(image.text())) {
+                continue;
+            }
+            String rawText = image.text().trim();
+            String locator = StringUtils.hasText(image.sourceLocator()) ? image.sourceLocator() : "Image";
+            String parentId = ParentChildIdentity.parentId(
+                    sourceType, sourceId, documentId, ingestionRevision, ordinal, locator, rawText);
+            String childId = ParentChildIdentity.childId(parentId, ordinal, locator, rawText);
+            Map<String, Object> metadata = new LinkedHashMap<>(image.metadata());
+            metadata.put("chunkStrategy", "image_text_parent_child");
+            metadata.put("parentOrdinal", ordinal);
+            metadata.put("childOrdinal", ordinal);
+            metadata.put("childOrdinalInParent", 0);
+            metadata.put("sourceLocator", locator);
+            metadata.put("parentId", parentId);
+            metadata.put("ingestionRevision", ingestionRevision);
+            result.add(new ParentChildChunkDraft(
+                    childId, parentId, ordinal, ordinal, locator,
+                    rawText, rawText, null, writeMetadata(metadata)));
+            ordinal++;
+        }
+        return result;
+    }
 
     /**
      * Deterministic Parent/Child formation for a single FULL segment per plan §13.6.

@@ -7,8 +7,6 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.yulong.chatagent.chat.ChatModelRouter;
 import com.yulong.chatagent.rag.ingestion.enrich.ContextualChunkEnricherProperties;
 import com.yulong.chatagent.rag.ingestion.model.BaseIngestionContext;
-import com.yulong.chatagent.rag.ingestion.model.KnowledgeChunkDraft;
-import com.yulong.chatagent.rag.ingestion.model.KnowledgeIngestionContext;
 import com.yulong.chatagent.rag.ingestion.model.ParentChildChunkDraft;
 import com.yulong.chatagent.rag.ingestion.model.SessionIngestionContext;
 import lombok.extern.slf4j.Slf4j;
@@ -49,71 +47,6 @@ public class LlmContextualChunkEnricher implements ChunkEnricher {
         this.chatModelRouter = chatModelRouter;
         this.properties = properties;
         this.objectMapper = objectMapper;
-    }
-
-    @Override
-    public List<KnowledgeChunkDraft> enrich(BaseIngestionContext context, List<KnowledgeChunkDraft> drafts) {
-        if (drafts == null || drafts.isEmpty()) {
-            return drafts;
-        }
-
-        ChatClient chatClient = chatModelRouter.route(properties.getModelId());
-        List<KnowledgeChunkDraft> enriched = new ArrayList<>(drafts.size());
-        int contextualizedCount = 0;
-
-        for (int i = 0; i < drafts.size(); i++) {
-            KnowledgeChunkDraft draft = drafts.get(i);
-            if (!shouldContextualize(draft, contextualizedCount)) {
-                enriched.add(draft);
-                continue;
-            }
-
-            long chunkStart = System.nanoTime();
-            try {
-                log.info("Contextual chunk enrichment started: sourceId={}, chunkIndex={}, contentLength={}, modelId={}",
-                        resolveContextOwnerId(context),
-                        i,
-                        draft.content() == null ? 0 : draft.content().length(),
-                        properties.getModelId());
-
-                Map<String, Object> metadata = parseMetadata(draft.metadata());
-                String chunkContext = buildChunkContext(metadata);
-                String response = chatClient.prompt()
-                        .system(promptLoader.load(PromptConstants.RAG_CHUNK_CTX_SYSTEM))
-                        .user(buildUserPrompt(chunkContext, draft.content()))
-                        .call()
-                        .content();
-
-                String contextText = normalizeContext(response, draft.content().length());
-                if (!StringUtils.hasText(contextText)) {
-                    enriched.add(draft);
-                    continue;
-                }
-
-                metadata.put("contextText", contextText);
-                metadata.put("chunkEnrichment", "contextual_retrieval");
-                metadata.put("contextModelId", properties.getModelId());
-
-                enriched.add(new KnowledgeChunkDraft(
-                        draft.content(),
-                        writeMetadata(metadata)
-                ));
-                contextualizedCount++;
-                log.info("Contextual chunk enrichment completed: sourceId={}, chunkIndex={}, contextLength={}, durationMs={}",
-                        resolveContextOwnerId(context),
-                        i,
-                        contextText.length(),
-                        (System.nanoTime() - chunkStart) / 1_000_000);
-            } catch (Exception e) {
-                log.warn("Contextual chunk enrichment skipped: sourceId={}, chunkIndex={}, error={}",
-                        resolveContextOwnerId(context),
-                        i,
-                        e.getMessage());
-                enriched.add(draft);
-            }
-        }
-
-        return enriched;
     }
 
     /**
@@ -186,13 +119,11 @@ public class LlmContextualChunkEnricher implements ChunkEnricher {
             metadata.put("contextModelId", properties.getModelId());
             metadata.put("contextPromptVersion", properties.getPromptVersion());
             metadata.put("contextProvenanceKey", draft.childId() + ":" + properties.getPromptVersion());
-            if (context instanceof KnowledgeIngestionContext knowledgeContext) {
-                metadata.put("documentCacheKey", knowledgeContext.getEnhancerCacheKey());
-                Map<String, Object> documentMetadata = knowledgeContext.getEnhancerMetadata();
-                if (documentMetadata != null) {
-                    copyIfPresent(documentMetadata, metadata, "documentModelId");
-                    copyIfPresent(documentMetadata, metadata, "documentPromptVersion");
-                }
+            metadata.put("documentCacheKey", context.getEnhancerCacheKey());
+            Map<String, Object> documentMetadata = context.getEnhancerMetadata();
+            if (documentMetadata != null) {
+                copyIfPresent(documentMetadata, metadata, "documentModelId");
+                copyIfPresent(documentMetadata, metadata, "documentPromptVersion");
             }
             enriched.add(new ParentChildChunkDraft(
                     draft.childId(),
@@ -215,11 +146,9 @@ public class LlmContextualChunkEnricher implements ChunkEnricher {
     }
 
     private String resolveDocumentContext(BaseIngestionContext context) {
-        if (context instanceof KnowledgeIngestionContext knowledgeContext
-                && StringUtils.hasText(knowledgeContext.getDocumentContext())) {
-            return knowledgeContext.getDocumentContext();
-        }
-        return "";
+        return context != null && StringUtils.hasText(context.getDocumentContext())
+                ? context.getDocumentContext()
+                : "";
     }
 
     private String buildParentChildUserPrompt(String documentContext, ParentChildChunkDraft draft) {
@@ -243,60 +172,12 @@ public class LlmContextualChunkEnricher implements ChunkEnricher {
                 .replace(">", "&gt;");
     }
 
-    /**
-     * Limits contextualization to sufficiently large chunks and to a bounded number of chunks per
-     * file so that enrichment cost stays predictable.
-     */
-    private boolean shouldContextualize(KnowledgeChunkDraft draft, int contextualizedCount) {
-        return draft != null
-                && StringUtils.hasText(draft.content())
-                && draft.content().length() >= properties.getMinChunkChars()
-                && contextualizedCount < properties.getMaxChunksPerFile();
-    }
-
     private String resolveContextOwnerId(BaseIngestionContext context) {
         if (context instanceof SessionIngestionContext sessionContext) {
             return sessionContext.getSessionFile() == null ? null : sessionContext.getSessionFile().getId();
         }
-        if (context instanceof KnowledgeIngestionContext knowledgeContext) {
+        if (context instanceof com.yulong.chatagent.rag.ingestion.model.KnowledgeIngestionContext knowledgeContext) {
             return knowledgeContext.getDocumentId();
-        }
-        return null;
-    }
-
-    private String buildUserPrompt(String chunkContext, String chunkContent) {
-        return promptLoader.render(PromptConstants.RAG_CHUNK_CTX_USER, Map.of(
-                "chunkContext", StringUtils.hasText(chunkContext) ? chunkContext : "No explicit structural metadata is available.",
-                "parentContext", "",
-                "chunk", chunkContent,
-                "maxContextChars", String.valueOf(properties.getMaxContextChars())
-        ));
-    }
-
-    private String buildChunkContext(Map<String, Object> metadata) {
-        List<String> parts = new ArrayList<>();
-        String sectionPath = metadataString(metadata, "sectionPath");
-        if (!StringUtils.hasText(sectionPath)) {
-            sectionPath = metadataString(metadata, "headingPath");
-        }
-        if (!StringUtils.hasText(sectionPath)) {
-            sectionPath = metadataString(metadata, "title");
-        }
-        if (StringUtils.hasText(sectionPath)) {
-            parts.add("Section: " + sectionPath);
-        }
-        String pageLabel = resolvePageLabel(metadata);
-        if (StringUtils.hasText(pageLabel)) {
-            parts.add(pageLabel);
-        }
-        return String.join(System.lineSeparator(), parts);
-    }
-
-    private String resolvePageLabel(Map<String, Object> metadata) {
-        String pageStart = metadataString(metadata, "pageStart");
-        String pageEnd = metadataString(metadata, "pageEnd");
-        if (StringUtils.hasText(pageStart) && StringUtils.hasText(pageEnd)) {
-            return pageStart.equals(pageEnd) ? "Page: " + pageStart : "Pages: " + pageStart + "-" + pageEnd;
         }
         return null;
     }
@@ -339,11 +220,6 @@ public class LlmContextualChunkEnricher implements ChunkEnricher {
         } catch (Exception e) {
             throw new IllegalStateException("Failed to serialize contextual chunk metadata", e);
         }
-    }
-
-    private String metadataString(Map<String, Object> metadata, String key) {
-        Object value = metadata == null ? null : metadata.get(key);
-        return value == null ? null : String.valueOf(value);
     }
 
     private void copyIfPresent(Map<String, Object> source, Map<String, Object> target, String key) {

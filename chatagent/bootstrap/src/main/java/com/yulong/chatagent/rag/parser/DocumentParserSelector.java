@@ -45,7 +45,20 @@ public class DocumentParserSelector {
                                        String originalFilename,
                                        String mimeType,
                                        PipelineSource pipelineSource) {
-        DetectedFileType detectedFileType = fileTypeDetector.detect(prefix, originalFilename, mimeType, pipelineSource);
+        return selectParser(detectFileType(prefix, originalFilename, mimeType, pipelineSource));
+    }
+
+    public DetectedFileType detectFileType(byte[] prefix,
+                                           String originalFilename,
+                                           String mimeType,
+                                           PipelineSource pipelineSource) {
+        return fileTypeDetector.detect(prefix, originalFilename, mimeType, pipelineSource);
+    }
+
+    public DocumentParser selectParser(DetectedFileType detectedFileType) {
+        if (detectedFileType == null) {
+            throw new IllegalArgumentException("Detected file type is required");
+        }
         if (detectedFileType.rejected()) {
             throw new FileRejectedException(detectedFileType.rejectionReason());
         }

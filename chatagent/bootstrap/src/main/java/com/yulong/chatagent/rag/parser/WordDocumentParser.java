@@ -45,7 +45,7 @@ public class WordDocumentParser implements DocumentParser {
             metadata.put("contentFormat", "MARKDOWN");
 
             return ParseResult.builder()
-                    .segments(List.of(new ParseSegment(markdown, 0, SegmentType.FULL, metadata)))
+                    .segments(List.of(new ParseSegment(markdown, 0, SegmentType.FULL, "Document", metadata)))
                     .parserType(ParserType.WORD.getType())
                     .build();
         } catch (Exception e) {

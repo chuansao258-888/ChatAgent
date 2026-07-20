@@ -31,6 +31,11 @@ public class MyBatisChatSessionFileRepository implements ChatSessionFileReposito
     }
 
     @Override
+    public ChatSessionFileDTO findByIdForUpdate(String sessionFileId) {
+        return chatSessionFileMapper.selectByIdForUpdate(sessionFileId);
+    }
+
+    @Override
     public boolean save(ChatSessionFileDTO chatSessionFile) {
         return chatSessionFileMapper.insert(chatSessionFile) > 0;
     }

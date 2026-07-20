@@ -85,7 +85,8 @@ public class ImageDocumentParser implements DocumentParser {
                 ? QualityLevel.HIGH
                 : QualityLevel.MEDIUM;
         return ParseResult.builder()
-                .segments(List.of(new ParseSegment(pageResult.markdown(), 0, SegmentType.FIGURE, metadata)))
+                .segments(List.of(new ParseSegment(
+                        pageResult.markdown(), 0, SegmentType.FIGURE, "Image", metadata)))
                 .parserType(ParserType.IMAGE.getType())
                 .extractionMode("VLM_IMAGE")
                 .qualityLevel(qualityLevel)

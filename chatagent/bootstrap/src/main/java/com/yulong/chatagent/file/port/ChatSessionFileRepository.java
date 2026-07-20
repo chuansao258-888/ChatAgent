@@ -13,6 +13,8 @@ public interface ChatSessionFileRepository {
 
     ChatSessionFileDTO findById(String sessionFileId);
 
+    ChatSessionFileDTO findByIdForUpdate(String sessionFileId);
+
     boolean save(ChatSessionFileDTO chatSessionFile);
 
     boolean update(ChatSessionFileDTO chatSessionFile);

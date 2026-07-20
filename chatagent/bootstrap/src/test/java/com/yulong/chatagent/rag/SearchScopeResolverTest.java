@@ -233,6 +233,59 @@ class SearchScopeResolverTest {
     }
 
     @Test
+    void shouldKeepGeneratedRetrievalTextOutOfRawSessionEvidenceAndNewLocations() {
+        when(chatSessionRepository.findById("session-1")).thenReturn(ChatSessionDTO.builder()
+                .id("session-1").agentId("assistant-1").build());
+        when(chatSessionFileRepository.findBySessionId("session-1")).thenReturn(List.of(
+                ChatSessionFileDTO.builder().id("file-1").build()));
+        when(agentKnowledgeBaseRepository.findKnowledgeBaseIdsByAgentId("assistant-1")).thenReturn(List.of());
+        when(knowledgeBaseRepository.filterActiveIds(List.of())).thenReturn(List.of());
+        MilvusSearchHit v2SessionHit = new MilvusSearchHit(
+                "child-1", "file-1", "file-1", 2, "upload.doc", null,
+                "", null, "Document context: generated\n\nContent: generated-like retrieval text",
+                0.9d, "retrieval", "parent-1", "raw parent", "generated document context",
+                "Document > block 1", "rev-1", "generated prefix");
+        when(sessionFileSimilaritySearcher.searchCandidateHitsBySessionFileIds(
+                List.of("file-1"), "policy")).thenReturn(List.of(v2SessionHit));
+        when(knowledgeBaseSimilaritySearcher.searchCandidateHitsByKnowledgeBaseIds(
+                List.of(), "policy")).thenReturn(List.of());
+        when(retrievalReranker.rerank(eq("policy"), anyList()))
+                .thenAnswer(invocation -> invocation.getArgument(1));
+
+        List<RetrievalHit> hits = searchScopeResolver.searchBySession("session-1", "policy");
+
+        assertThat(hits).singleElement().satisfies(hit -> {
+            assertThat(hit.content()).isEmpty();
+            assertThat(hit.retrievalContext()).contains("generated-like retrieval text");
+            assertThat(hit.sourceLocator()).isEqualTo("Document > block 1");
+            assertThat(hit.sectionPath()).isNull();
+        });
+    }
+
+    @Test
+    void shouldRetainGenericChunkLocationOnlyForHistoricalSessionRows() {
+        when(chatSessionRepository.findById("session-1")).thenReturn(ChatSessionDTO.builder()
+                .id("session-1").agentId("assistant-1").build());
+        when(chatSessionFileRepository.findBySessionId("session-1")).thenReturn(List.of(
+                ChatSessionFileDTO.builder().id("file-1").build()));
+        when(agentKnowledgeBaseRepository.findKnowledgeBaseIdsByAgentId("assistant-1")).thenReturn(List.of());
+        when(knowledgeBaseRepository.filterActiveIds(List.of())).thenReturn(List.of());
+        when(sessionFileSimilaritySearcher.searchCandidateHitsBySessionFileIds(
+                List.of("file-1"), "policy")).thenReturn(List.of(candidateHit(
+                "legacy-child", "file-1", "file-1", "upload.txt", 2,
+                null, "raw legacy child", "legacy retrieval text", 0.8d)));
+        when(knowledgeBaseSimilaritySearcher.searchCandidateHitsByKnowledgeBaseIds(
+                List.of(), "policy")).thenReturn(List.of());
+        when(retrievalReranker.rerank(eq("policy"), anyList()))
+                .thenAnswer(invocation -> invocation.getArgument(1));
+
+        List<RetrievalHit> hits = searchScopeResolver.searchBySession("session-1", "policy");
+
+        assertThat(hits).singleElement()
+                .satisfies(hit -> assertThat(hit.sectionPath()).isEqualTo("chunk[2]"));
+    }
+
+    @Test
     void shouldSearchOnlyScopedKbForStrictContractSource() {
         when(chatSessionRepository.findById("session-1")).thenReturn(ChatSessionDTO.builder()
                 .id("session-1").agentId("assistant-1").build());

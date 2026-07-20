@@ -17,8 +17,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Builds source-aware index documents from persisted session-file chunks so future knowledge-base
- * indexers can reuse the same contract before adapting to a specific vector-store schema.
+ * Builds evidence-preserving session-file Child rows for the v2 Milvus schema.
  */
 @Component
 @Slf4j
@@ -48,6 +47,8 @@ public class SessionFileIndexedChunkAssembler {
     private IndexedChunkDocument toIndexedChunkDocument(String sessionId, ChatSessionFileDTO sessionFile, FileChunkDTO chunk) {
         Map<String, Object> metadata = parseMetadata(chunk == null ? null : chunk.getMetadata());
         String content = chunk == null || chunk.getContent() == null ? "" : chunk.getContent();
+        boolean parentChild = chunk != null
+                && (StringUtils.hasText(chunk.getParentId()) || StringUtils.hasText(chunk.getIngestionRevision()));
         return new IndexedChunkDocument(
                 chunk == null ? null : chunk.getId(),
                 RagSourceType.SESSION_FILE,
@@ -58,12 +59,18 @@ public class SessionFileIndexedChunkAssembler {
                 chunk == null ? null : chunk.getChunkIndex(),
                 resolveSectionPath(metadata),
                 content,
-                metadataString(metadata, "contextText"),
-                resolveRetrievalText(content, metadata),
+                parentChild ? null : metadataString(metadata, "contextText"),
+                resolveRetrievalText(sessionFile, chunk, content, metadata),
                 chunk == null || chunk.getEnabled() == null || chunk.getEnabled(),
                 chunk == null || chunk.getCreatedAt() == null
                         ? System.currentTimeMillis()
-                        : chunk.getCreatedAt().toInstant(ZoneOffset.UTC).toEpochMilli()
+                        : chunk.getCreatedAt().toInstant(ZoneOffset.UTC).toEpochMilli(),
+                chunk == null ? null : chunk.getParentId(),
+                chunk == null ? null : chunk.getParentContent(),
+                chunk == null ? null : chunk.getDocumentContext(),
+                chunk == null ? null : chunk.getSourceLocator(),
+                chunk == null ? null : chunk.getIngestionRevision(),
+                chunk == null ? null : chunk.getContextPrefix()
         );
     }
 
@@ -104,13 +111,27 @@ public class SessionFileIndexedChunkAssembler {
         return null;
     }
 
-    private String resolveRetrievalText(String content, Map<String, Object> metadata) {
+    private String resolveRetrievalText(ChatSessionFileDTO sessionFile,
+                                        FileChunkDTO chunk,
+                                        String content,
+                                        Map<String, Object> metadata) {
         String retrievalText = metadataString(metadata, "retrievalText");
-        if (StringUtils.hasText(retrievalText)) {
+        if (!StringUtils.hasText(chunk == null ? null : chunk.getParentId())
+                && StringUtils.hasText(retrievalText)) {
             return retrievalText;
         }
 
         List<String> parts = new ArrayList<>();
+        if (chunk != null && StringUtils.hasText(chunk.getParentId())) {
+            addLabeled(parts, "Document", resolveDocumentName(sessionFile));
+            addLabeled(parts, "Section", resolveSectionPath(metadata));
+            addLabeled(parts, "Location", chunk.getSourceLocator());
+            addLabeled(parts, "Document context", chunk.getDocumentContext());
+            addLabeled(parts, "Context prefix", chunk.getContextPrefix());
+            addLabeled(parts, "Content", content);
+            return String.join(System.lineSeparator() + System.lineSeparator(), parts);
+        }
+
         addIfPresent(parts, metadataString(metadata, "contextText"));
 
         String sectionPath = resolveSectionPath(metadata);
@@ -179,6 +200,12 @@ public class SessionFileIndexedChunkAssembler {
     private void addIfPresent(List<String> parts, String value) {
         if (StringUtils.hasText(value)) {
             parts.add(value);
+        }
+    }
+
+    private void addLabeled(List<String> parts, String label, String value) {
+        if (StringUtils.hasText(value)) {
+            parts.add(label + ": " + value);
         }
     }
 

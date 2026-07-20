@@ -2,6 +2,12 @@ package com.yulong.chatagent.rag.parser;
 
 import org.junit.jupiter.api.Test;
 
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
+
 import static org.assertj.core.api.Assertions.assertThat;
 
 class FileTypeDetectorTest {
@@ -38,7 +44,7 @@ class FileTypeDetectorTest {
     @Test
     void shouldAcceptPptxExtension() {
         DetectedFileType detected = detector.detect(
-                zipPrefix(),
+                officeZip("ppt/presentation.xml"),
                 "presentation.pptx",
                 "application/vnd.openxmlformats-officedocument.presentationml.presentation",
                 PipelineSource.KNOWLEDGE
@@ -51,7 +57,7 @@ class FileTypeDetectorTest {
     @Test
     void shouldAcceptXlsxExtension() {
         DetectedFileType detected = detector.detect(
-                zipPrefix(),
+                officeZip("xl/workbook.xml"),
                 "data.xlsx",
                 "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                 PipelineSource.KNOWLEDGE
@@ -64,7 +70,7 @@ class FileTypeDetectorTest {
     @Test
     void shouldAcceptPptxWithZipMime() {
         DetectedFileType detected = detector.detect(
-                zipPrefix(),
+                officeZip("ppt/presentation.xml"),
                 "slides.pptx",
                 "application/zip",
                 PipelineSource.KNOWLEDGE
@@ -77,7 +83,7 @@ class FileTypeDetectorTest {
     @Test
     void shouldAcceptXlsxWithOctetStreamMime() {
         DetectedFileType detected = detector.detect(
-                zipPrefix(),
+                officeZip("xl/workbook.xml"),
                 "report.xlsx",
                 "application/octet-stream",
                 PipelineSource.KNOWLEDGE
@@ -124,12 +130,96 @@ class FileTypeDetectorTest {
         assertThat(detected.rejected()).isTrue();
     }
 
+    @Test
+    void shouldUseOoxmlEntriesWhenFilenameAndMimeAreGeneric() {
+        DetectedFileType detected = detector.detect(
+                officeZip("word/document.xml"),
+                "upload.bin",
+                "application/octet-stream",
+                PipelineSource.KNOWLEDGE
+        );
+
+        assertThat(detected.rejected()).isFalse();
+        assertThat(detected.extension()).isEqualTo("docx");
+        assertThat(detected.isWord()).isTrue();
+    }
+
+    @Test
+    void shouldRejectStrongOoxmlEvidenceThatConflictsWithClaimedBinaryType() {
+        DetectedFileType detected = detector.detect(
+                officeZip("word/document.xml"),
+                "slides.pptx",
+                "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                PipelineSource.KNOWLEDGE
+        );
+
+        assertThat(detected.rejected()).isTrue();
+        assertThat(detected.rejectionReason()).contains("conflicts with claimed type");
+    }
+
+    @Test
+    void shouldUsePdfMagicWhenFilenameAndMimeAreGeneric() {
+        DetectedFileType detected = detector.detect(
+                "%PDF-1.7\n".getBytes(StandardCharsets.US_ASCII),
+                "upload.bin",
+                "application/octet-stream",
+                PipelineSource.KNOWLEDGE
+        );
+
+        assertThat(detected.rejected()).isFalse();
+        assertThat(detected.extension()).isEqualTo("pdf");
+        assertThat(detected.isPdf()).isTrue();
+    }
+
+    @Test
+    void shouldUseOle2WordDirectoryEvidenceWhenMimeIsGeneric() {
+        DetectedFileType detected = detector.detect(
+                ole2Prefix("WordDocument"),
+                "upload.bin",
+                "application/octet-stream",
+                PipelineSource.KNOWLEDGE
+        );
+
+        assertThat(detected.rejected()).isFalse();
+        assertThat(detected.extension()).isEqualTo("doc");
+        assertThat(detected.mimeType()).isEqualTo("application/msword");
+    }
+
     private byte[] zipPrefix() {
         return new byte[]{0x50, 0x4B, 0x03, 0x04, 0x00, 0x00, 0x00, 0x00};
     }
 
     private byte[] pngPrefix() {
         return new byte[]{(byte) 0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n'};
+    }
+
+    private byte[] officeZip(String identifyingEntry) {
+        try {
+            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+            try (ZipOutputStream zip = new ZipOutputStream(bytes)) {
+                zip.putNextEntry(new ZipEntry("[Content_Types].xml"));
+                zip.write("<Types/>".getBytes(StandardCharsets.UTF_8));
+                zip.closeEntry();
+                zip.putNextEntry(new ZipEntry(identifyingEntry));
+                zip.write("content".getBytes(StandardCharsets.UTF_8));
+                zip.closeEntry();
+            }
+            return bytes.toByteArray();
+        } catch (IOException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private byte[] ole2Prefix(String streamName) {
+        byte[] magic = new byte[]{
+                (byte) 0xD0, (byte) 0xCF, 0x11, (byte) 0xE0,
+                (byte) 0xA1, (byte) 0xB1, 0x1A, (byte) 0xE1
+        };
+        byte[] name = streamName.getBytes(StandardCharsets.UTF_16LE);
+        byte[] prefix = new byte[magic.length + 32 + name.length];
+        System.arraycopy(magic, 0, prefix, 0, magic.length);
+        System.arraycopy(name, 0, prefix, magic.length + 32, name.length);
+        return prefix;
     }
 
     // ── HTML and CSV support ────────────────────────────────────────────
@@ -215,7 +305,7 @@ class FileTypeDetectorTest {
             byte[] prefix = switch (entry[0]) {
                 case "pdf" -> "%PDF-1.4 test content".getBytes();
                 case "html" -> "<html><body>test</body></html>".getBytes();
-                case "xlsx" -> zipPrefix(); // XLSX is ZIP-based
+                case "xlsx" -> officeZip("xl/workbook.xml");
                 case "md" -> "# Title\n\nParagraph text".getBytes();
                 default -> "plain text content".getBytes();
             };

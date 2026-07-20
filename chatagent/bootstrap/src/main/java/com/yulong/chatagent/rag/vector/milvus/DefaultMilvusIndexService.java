@@ -37,6 +37,8 @@ import java.util.Map;
 public class DefaultMilvusIndexService implements MilvusIndexService {
 
     private static final int ID_MAX_LENGTH = 64;
+    private static final int SOURCE_TYPE_MAX_LENGTH = 32;
+    private static final int REVISION_MAX_LENGTH = 128;
     private static final int FILE_NAME_MAX_LENGTH = 255;
     private static final int TEXT_MAX_LENGTH = 65_535;
 
@@ -66,19 +68,34 @@ public class DefaultMilvusIndexService implements MilvusIndexService {
 
         CreateCollectionReq.CollectionSchema schema = milvusClient.createSchema();
         schema.addField(AddFieldReq.builder()
-                .fieldName(MilvusCollectionFields.CHUNK_ID)
+                .fieldName(MilvusCollectionFields.CHILD_ID)
                 .dataType(DataType.VarChar)
                 .isPrimaryKey(Boolean.TRUE)
                 .autoID(Boolean.FALSE)
                 .maxLength(ID_MAX_LENGTH)
                 .build());
         schema.addField(AddFieldReq.builder()
-                .fieldName(MilvusCollectionFields.SESSION_ID)
+                .fieldName(MilvusCollectionFields.PARENT_ID)
                 .dataType(DataType.VarChar)
                 .maxLength(ID_MAX_LENGTH)
                 .build());
         schema.addField(AddFieldReq.builder()
-                .fieldName(MilvusCollectionFields.SESSION_FILE_ID)
+                .fieldName(MilvusCollectionFields.INGESTION_REVISION)
+                .dataType(DataType.VarChar)
+                .maxLength(REVISION_MAX_LENGTH)
+                .build());
+        schema.addField(AddFieldReq.builder()
+                .fieldName(MilvusCollectionFields.SOURCE_TYPE)
+                .dataType(DataType.VarChar)
+                .maxLength(SOURCE_TYPE_MAX_LENGTH)
+                .build());
+        schema.addField(AddFieldReq.builder()
+                .fieldName(MilvusCollectionFields.SOURCE_ID)
+                .dataType(DataType.VarChar)
+                .maxLength(ID_MAX_LENGTH)
+                .build());
+        schema.addField(AddFieldReq.builder()
+                .fieldName(MilvusCollectionFields.DOCUMENT_ID)
                 .dataType(DataType.VarChar)
                 .maxLength(ID_MAX_LENGTH)
                 .build());
@@ -87,17 +104,37 @@ public class DefaultMilvusIndexService implements MilvusIndexService {
                 .dataType(DataType.Int32)
                 .build());
         schema.addField(AddFieldReq.builder()
-                .fieldName(MilvusCollectionFields.FILE_NAME)
+                .fieldName(MilvusCollectionFields.DOCUMENT_NAME)
                 .dataType(DataType.VarChar)
                 .maxLength(FILE_NAME_MAX_LENGTH)
                 .build());
         schema.addField(AddFieldReq.builder()
-                .fieldName(MilvusCollectionFields.CONTENT)
+                .fieldName(MilvusCollectionFields.SECTION_PATH)
                 .dataType(DataType.VarChar)
                 .maxLength(TEXT_MAX_LENGTH)
                 .build());
         schema.addField(AddFieldReq.builder()
-                .fieldName(MilvusCollectionFields.CONTEXT_TEXT)
+                .fieldName(MilvusCollectionFields.SOURCE_LOCATOR)
+                .dataType(DataType.VarChar)
+                .maxLength(TEXT_MAX_LENGTH)
+                .build());
+        schema.addField(AddFieldReq.builder()
+                .fieldName(MilvusCollectionFields.RAW_CHILD_CONTENT)
+                .dataType(DataType.VarChar)
+                .maxLength(TEXT_MAX_LENGTH)
+                .build());
+        schema.addField(AddFieldReq.builder()
+                .fieldName(MilvusCollectionFields.RAW_PARENT_CONTENT)
+                .dataType(DataType.VarChar)
+                .maxLength(TEXT_MAX_LENGTH)
+                .build());
+        schema.addField(AddFieldReq.builder()
+                .fieldName(MilvusCollectionFields.DOCUMENT_CONTEXT)
+                .dataType(DataType.VarChar)
+                .maxLength(TEXT_MAX_LENGTH)
+                .build());
+        schema.addField(AddFieldReq.builder()
+                .fieldName(MilvusCollectionFields.CONTEXT_PREFIX)
                 .dataType(DataType.VarChar)
                 .maxLength(TEXT_MAX_LENGTH)
                 .build());
@@ -196,7 +233,7 @@ public class DefaultMilvusIndexService implements MilvusIndexService {
         ensureCollection();
         milvusClient.delete(DeleteReq.builder()
                 .collectionName(properties.getCollection())
-                .filter(MilvusCollectionFields.SESSION_FILE_ID + " == \"" + escapeFilterValue(sessionFileId) + "\"")
+                .filter(MilvusCollectionFields.DOCUMENT_ID + " == \"" + escapeFilterValue(sessionFileId) + "\"")
                 .build());
     }
 
@@ -209,7 +246,7 @@ public class DefaultMilvusIndexService implements MilvusIndexService {
         ensureCollection();
         milvusClient.delete(DeleteReq.builder()
                 .collectionName(properties.getCollection())
-                .filter(MilvusCollectionFields.SESSION_ID + " == \"" + escapeFilterValue(sessionId) + "\"")
+                .filter(MilvusCollectionFields.SOURCE_ID + " == \"" + escapeFilterValue(sessionId) + "\"")
                 .build());
     }
 
@@ -299,13 +336,20 @@ public class DefaultMilvusIndexService implements MilvusIndexService {
 
     private JsonObject toRow(MilvusChunkDocument chunk) {
         JsonObject row = new JsonObject();
-        row.addProperty(MilvusCollectionFields.CHUNK_ID, chunk.chunkId());
-        row.addProperty(MilvusCollectionFields.SESSION_ID, chunk.sessionId());
-        row.addProperty(MilvusCollectionFields.SESSION_FILE_ID, chunk.sessionFileId());
+        row.addProperty(MilvusCollectionFields.CHILD_ID, chunk.chunkId());
+        row.addProperty(MilvusCollectionFields.PARENT_ID, chunk.parentId());
+        row.addProperty(MilvusCollectionFields.INGESTION_REVISION, chunk.ingestionRevision());
+        row.addProperty(MilvusCollectionFields.SOURCE_TYPE, "SESSION_FILE");
+        row.addProperty(MilvusCollectionFields.SOURCE_ID, chunk.sessionId());
+        row.addProperty(MilvusCollectionFields.DOCUMENT_ID, chunk.sessionFileId());
         row.addProperty(MilvusCollectionFields.CHUNK_INDEX, chunk.chunkIndex());
-        row.addProperty(MilvusCollectionFields.FILE_NAME, chunk.fileName());
-        row.addProperty(MilvusCollectionFields.CONTENT, chunk.content());
-        row.addProperty(MilvusCollectionFields.CONTEXT_TEXT, chunk.contextText() == null ? "" : chunk.contextText());
+        row.addProperty(MilvusCollectionFields.DOCUMENT_NAME, chunk.fileName());
+        row.addProperty(MilvusCollectionFields.SECTION_PATH, chunk.sectionPath() == null ? "" : chunk.sectionPath());
+        row.addProperty(MilvusCollectionFields.SOURCE_LOCATOR, chunk.sourceLocator());
+        row.addProperty(MilvusCollectionFields.RAW_CHILD_CONTENT, chunk.content());
+        row.addProperty(MilvusCollectionFields.RAW_PARENT_CONTENT, chunk.rawParentContent());
+        row.addProperty(MilvusCollectionFields.DOCUMENT_CONTEXT, chunk.documentContext());
+        row.addProperty(MilvusCollectionFields.CONTEXT_PREFIX, chunk.contextPrefix());
         row.addProperty(MilvusCollectionFields.RETRIEVAL_TEXT, chunk.retrievalText());
         if (properties.isBm25Enabled()) {
             row.addProperty(MilvusCollectionFields.BM25_TEXT, chunk.bm25Text() == null ? "" : chunk.bm25Text());
@@ -321,23 +365,29 @@ public class DefaultMilvusIndexService implements MilvusIndexService {
      */
     private List<String> outputFields() {
         return List.of(
-                MilvusCollectionFields.CHUNK_ID,
-                MilvusCollectionFields.SESSION_FILE_ID,
+                MilvusCollectionFields.CHILD_ID,
+                MilvusCollectionFields.DOCUMENT_ID,
                 MilvusCollectionFields.CHUNK_INDEX,
-                MilvusCollectionFields.FILE_NAME,
-                MilvusCollectionFields.CONTENT,
-                MilvusCollectionFields.CONTEXT_TEXT,
-                MilvusCollectionFields.RETRIEVAL_TEXT
+                MilvusCollectionFields.DOCUMENT_NAME,
+                MilvusCollectionFields.SECTION_PATH,
+                MilvusCollectionFields.SOURCE_LOCATOR,
+                MilvusCollectionFields.RAW_CHILD_CONTENT,
+                MilvusCollectionFields.RAW_PARENT_CONTENT,
+                MilvusCollectionFields.DOCUMENT_CONTEXT,
+                MilvusCollectionFields.CONTEXT_PREFIX,
+                MilvusCollectionFields.RETRIEVAL_TEXT,
+                MilvusCollectionFields.PARENT_ID,
+                MilvusCollectionFields.INGESTION_REVISION
         );
     }
 
     private String sessionFileIdsFilter(List<String> sessionFileIds) {
-        return MilvusCollectionFields.SESSION_FILE_ID + " in [" + joinQuotedValues(sessionFileIds) + "] and "
+        return MilvusCollectionFields.DOCUMENT_ID + " in [" + joinQuotedValues(sessionFileIds) + "] and "
                 + MilvusCollectionFields.ENABLED + " == true";
     }
 
     private String sessionFilter(String sessionId) {
-        return MilvusCollectionFields.SESSION_ID + " == \"" + escapeFilterValue(sessionId) + "\" and "
+        return MilvusCollectionFields.SOURCE_ID + " == \"" + escapeFilterValue(sessionId) + "\" and "
                 + MilvusCollectionFields.ENABLED + " == true";
     }
 
@@ -361,16 +411,23 @@ public class DefaultMilvusIndexService implements MilvusIndexService {
             // Both dense and BM25 search responses are normalized into the same hit model so the
             // fusion layer can treat them uniformly.
             hits.add(new MilvusSearchHit(
-                    stringifyField(entity, MilvusCollectionFields.CHUNK_ID),
-                    stringifyField(entity, MilvusCollectionFields.SESSION_FILE_ID),
-                    stringifyField(entity, MilvusCollectionFields.SESSION_FILE_ID),
+                    stringifyField(entity, MilvusCollectionFields.CHILD_ID),
+                    stringifyField(entity, MilvusCollectionFields.DOCUMENT_ID),
+                    stringifyField(entity, MilvusCollectionFields.DOCUMENT_ID),
                     intField(entity, MilvusCollectionFields.CHUNK_INDEX),
-                    stringifyField(entity, MilvusCollectionFields.FILE_NAME),
+                    stringifyField(entity, MilvusCollectionFields.DOCUMENT_NAME),
+                    stringifyField(entity, MilvusCollectionFields.SECTION_PATH),
+                    stringifyField(entity, MilvusCollectionFields.RAW_CHILD_CONTENT),
                     null,
-                    stringifyField(entity, MilvusCollectionFields.CONTENT),
-                    stringifyField(entity, MilvusCollectionFields.CONTEXT_TEXT),
                     stringifyField(entity, MilvusCollectionFields.RETRIEVAL_TEXT),
-                    (double) result.getScore()
+                    (double) result.getScore(),
+                    null,
+                    stringifyField(entity, MilvusCollectionFields.PARENT_ID),
+                    stringifyField(entity, MilvusCollectionFields.RAW_PARENT_CONTENT),
+                    stringifyField(entity, MilvusCollectionFields.DOCUMENT_CONTEXT),
+                    stringifyField(entity, MilvusCollectionFields.SOURCE_LOCATOR),
+                    stringifyField(entity, MilvusCollectionFields.INGESTION_REVISION),
+                    stringifyField(entity, MilvusCollectionFields.CONTEXT_PREFIX)
             ));
         }
         return hits;

@@ -55,8 +55,6 @@ public class SessionFileSimilaritySearcher {
     public List<RetrievalHit> searchBySessionFileIds(List<String> sessionFileIds, String queryText) {
         List<MilvusSearchHit> candidates = searchCandidateHitsBySessionFileIds(sessionFileIds, queryText);
         List<MilvusSearchHit> rerankedHits = retrievalReranker.rerank(queryText, candidates);
-        // 会话文件行在 PHASE-02 前不携带 parentId；finalizer 退化为 per-chunk 分组，
-        // 行为与旧 .limit(topK) 等价，但与知识库路径共用同一个 finalizer owner。
         List<MilvusSearchHit> finalizedHits = parentAwareRetrievalFinalizer.finalizeByParent(
                 rerankedHits, RagSourceType.SESSION_FILE, topK);
         return finalizedHits.stream()
@@ -135,8 +133,8 @@ public class SessionFileSimilaritySearcher {
     }
 
     private RetrievalHit toRetrievalHit(MilvusSearchHit hit) {
-        String content = StringUtils.hasText(hit.content()) ? hit.content() : hit.retrievalText();
-        Integer chunkIndex = hit.chunkIndex() >= 0 ? hit.chunkIndex() : null;
+        String content = hit.content();
+        Integer chunkIndex = hit.chunkIndex() != null && hit.chunkIndex() >= 0 ? hit.chunkIndex() : null;
         String scoreType = StringUtils.hasText(hit.scoreType())
                 ? hit.scoreType()
                 : (hit.score() == null ? "fallback" : "retrieval");
@@ -146,7 +144,7 @@ public class SessionFileSimilaritySearcher {
                 hit.documentId(),
                 hit.documentName(),
                 chunkIndex,
-                StringUtils.hasText(hit.sectionPath()) ? hit.sectionPath() : (chunkIndex == null ? null : "chunk[" + chunkIndex + "]"),
+                hit.sectionPath(),
                 content,
                 hit.contextText(),
                 hit.score(),

@@ -25,6 +25,9 @@ public class ChatSessionFileDTO {
     private String status;
     private String parseStatus;
     private String metadata;
+    private String contentHash;
+    private String ingestionRevision;
+    private String pipelineVersion;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
 }

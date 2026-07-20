@@ -160,9 +160,6 @@ public class RetrievalHitFormatter {
         lines.add("Matched Passage:\n" + hit.content());
         if (StringUtils.hasText(hit.parentContent())) {
             lines.add("Evidence Context:\n" + hit.parentContent());
-        } else if (StringUtils.hasText(hit.contextText())) {
-            // Session rows retain their legacy raw/structural context until PHASE-02.
-            lines.add("Chunk Context:\n" + hit.contextText());
         }
         return String.join("\n", lines);
     }

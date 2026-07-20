@@ -2,7 +2,6 @@ package com.yulong.chatagent.rag.ingestion.model;
 
 import com.yulong.chatagent.rag.parser.ParseResult;
 import com.yulong.chatagent.rag.parser.ParseSegment;
-import com.yulong.chatagent.rag.parser.SegmentType;
 import lombok.Data;
 import lombok.experimental.SuperBuilder;
 import org.springframework.util.StringUtils;
@@ -21,19 +20,16 @@ public abstract class BaseIngestionContext {
     private String fileExtension;
 
     private List<ParseSegment> segments;
-    private List<ParseSegment> enhancedSegments;
     private ParseResult parseResult;
-    private List<KnowledgeChunkDraft> chunkDrafts;
+    private Map<String, Object> enhancerMetadata;
+    private String enhancerCacheKey;
+    private String documentContext;
 
     /**
-     * Chunking entry point for the segment-native pipeline:
-     * 1. prefer enhancer-produced segments when available
-     * 2. otherwise consume parser segments
+     * Chunking entry point for the evidence-preserving segment pipeline. Parser output is
+     * authoritative; document enrichment may add metadata but never replacement segments.
      */
     public List<ParseSegment> resolveChunkSegments() {
-        if (enhancedSegments != null && !enhancedSegments.isEmpty()) {
-            return enhancedSegments;
-        }
         if (segments != null && !segments.isEmpty()) {
             return segments;
         }

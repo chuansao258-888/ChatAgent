@@ -15,6 +15,9 @@
         <result property="status" column="status" jdbcType="VARCHAR"/>
         <result property="parseStatus" column="parse_status" jdbcType="VARCHAR"/>
         <result property="metadata" column="metadata" jdbcType="VARCHAR"/>
+        <result property="contentHash" column="content_hash" jdbcType="VARCHAR"/>
+        <result property="ingestionRevision" column="ingestion_revision" jdbcType="VARCHAR"/>
+        <result property="pipelineVersion" column="pipeline_version" jdbcType="VARCHAR"/>
         <result property="createdAt" column="created_at" jdbcType="TIMESTAMP"/>
         <result property="updatedAt" column="updated_at" jdbcType="TIMESTAMP"/>
     </resultMap>
@@ -31,6 +34,9 @@
             status,
             parse_status,
             metadata,
+            content_hash,
+            ingestion_revision,
+            pipeline_version,
             created_at,
             updated_at
         )
@@ -45,6 +51,9 @@
             #{status},
             #{parseStatus},
             COALESCE(CAST(#{metadata} AS jsonb), '{}'::jsonb),
+            #{contentHash},
+            #{ingestionRevision},
+            #{pipelineVersion},
             #{createdAt},
             #{updatedAt}
         )
@@ -62,6 +71,9 @@
             status,
             parse_status,
             metadata::text AS metadata,
+            content_hash,
+            ingestion_revision,
+            pipeline_version,
             created_at,
             updated_at
         FROM chat_session_file
@@ -81,10 +93,35 @@
             status,
             parse_status,
             metadata::text AS metadata,
+            content_hash,
+            ingestion_revision,
+            pipeline_version,
             created_at,
             updated_at
         FROM chat_session_file
         WHERE id = CAST(#{id} AS uuid)
+    </select>
+
+    <select id="selectByIdForUpdate" resultMap="BaseResultMap">
+        SELECT
+            id,
+            session_id,
+            filename,
+            original_filename,
+            mime_type,
+            size_bytes,
+            storage_path,
+            status,
+            parse_status,
+            metadata::text AS metadata,
+            content_hash,
+            ingestion_revision,
+            pipeline_version,
+            created_at,
+            updated_at
+        FROM chat_session_file
+        WHERE id = CAST(#{id} AS uuid)
+        FOR UPDATE
     </select>
 
     <update id="updateById" parameterType="com.yulong.chatagent.support.dto.ChatSessionFileDTO">
@@ -116,6 +153,15 @@
             </if>
             <if test="metadata != null">
                 metadata = CAST(#{metadata} AS jsonb),
+            </if>
+            <if test="contentHash != null">
+                content_hash = #{contentHash},
+            </if>
+            <if test="ingestionRevision != null">
+                ingestion_revision = #{ingestionRevision},
+            </if>
+            <if test="pipelineVersion != null">
+                pipeline_version = #{pipelineVersion},
             </if>
             updated_at = NOW()
         </set>

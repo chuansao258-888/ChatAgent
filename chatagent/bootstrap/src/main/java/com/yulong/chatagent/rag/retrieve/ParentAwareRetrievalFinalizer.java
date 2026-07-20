@@ -25,7 +25,7 @@ import java.util.function.Function;
  * file and a knowledge document cannot collapse into the same Parent group. The caller
  * supplies the authoritative {@link RagSourceType} because each searcher owns a single
  * source type; this avoids inferring the source type from row contents. When a row carries
- * no {@code parentId} (legacy single-layer rows, or the session path until PHASE-02), the
+ * no {@code parentId} (legacy rollback-artifact rows), the
  * finalizer falls back to the existing per-chunk identity so behavior for rows outside the
  * Parent/Child contract is unchanged.</p>
  */
@@ -92,7 +92,7 @@ public class ParentAwareRetrievalFinalizer {
     }
 
     private String parentGroupKey(MilvusSearchHit hit, RagSourceType sourceType) {
-        // 没有 parentId 的行（legacy / 会话文件 PHASE-02 前）退化为 per-chunk 分组，
+        // 没有 parentId 的 legacy rollback-artifact 行退化为 per-chunk 分组，
         // 行为与旧 .limit(topK) 等价，不改变这些行的检索结果。
         if (!StringUtils.hasText(hit.parentId())) {
             return sourceType.name()

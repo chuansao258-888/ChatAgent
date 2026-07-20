@@ -1,6 +1,7 @@
 package com.yulong.chatagent.rag.vector.milvus;
 
 import com.yulong.chatagent.rag.vector.milvus.model.KnowledgeBaseMilvusChunkDocument;
+import com.yulong.chatagent.rag.vector.milvus.model.MilvusChunkDocument;
 import com.yulong.chatagent.rag.vector.milvus.model.MilvusSearchHit;
 import io.milvus.v2.client.ConnectConfig;
 import io.milvus.v2.client.MilvusClientV2;
@@ -73,7 +74,9 @@ class DefaultKnowledgeBaseMilvusIndexServiceIntegrationTest {
 
     private MilvusClientV2 client;
     private DefaultKnowledgeBaseMilvusIndexService service;
+    private DefaultMilvusIndexService sessionService;
     private String collection;
+    private String sessionCollection;
 
     @BeforeEach
     void setUp() {
@@ -81,6 +84,7 @@ class DefaultKnowledgeBaseMilvusIndexServiceIntegrationTest {
                 .uri("http://" + MILVUS.getHost() + ":" + MILVUS.getMappedPort(19530))
                 .build());
         collection = "rag_parent_child_v2_it_" + UUID.randomUUID().toString().replace("-", "");
+        sessionCollection = "rag_session_parent_child_v2_it_" + UUID.randomUUID().toString().replace("-", "");
 
         MilvusProperties properties = new MilvusProperties();
         properties.setDatabase("default");
@@ -92,6 +96,15 @@ class DefaultKnowledgeBaseMilvusIndexServiceIntegrationTest {
         KnowledgeBaseMilvusProperties knowledgeProperties = new KnowledgeBaseMilvusProperties();
         knowledgeProperties.setCollection(collection);
         service = new DefaultKnowledgeBaseMilvusIndexService(client, properties, knowledgeProperties);
+        MilvusProperties sessionProperties = new MilvusProperties();
+        sessionProperties.setDatabase("default");
+        sessionProperties.setCollection(sessionCollection);
+        sessionProperties.setDimension(4);
+        sessionProperties.setIndexType("AUTOINDEX");
+        sessionProperties.setMetricType("COSINE");
+        sessionProperties.setConsistencyLevel("STRONG");
+        sessionProperties.setBm25Enabled(true);
+        sessionService = new DefaultMilvusIndexService(client, sessionProperties);
     }
 
     @AfterEach
@@ -104,6 +117,15 @@ class DefaultKnowledgeBaseMilvusIndexServiceIntegrationTest {
                 client.dropCollection(DropCollectionReq.builder()
                         .databaseName("default")
                         .collectionName(collection)
+                        .build());
+            }
+            if (client != null && client.hasCollection(HasCollectionReq.builder()
+                    .databaseName("default")
+                    .collectionName(sessionCollection)
+                    .build())) {
+                client.dropCollection(DropCollectionReq.builder()
+                        .databaseName("default")
+                        .collectionName(sessionCollection)
                         .build());
             }
         } finally {
@@ -174,6 +196,58 @@ class DefaultKnowledgeBaseMilvusIndexServiceIntegrationTest {
                 .isEqualTo("child-bm25");
     }
 
+    @Test
+    void shouldRoundTripSessionParentChildEvidenceScopeAndDeleteThroughV2Collection() {
+        sessionService.ensureCollection();
+        sessionService.upsertChunks(List.of(
+                sessionRow("11111111-1111-5111-8111-111111111111", "session-a", "file-a",
+                        "parent-a", "leave evidence", new float[]{1F, 0F, 0F, 0F}),
+                sessionRow("22222222-2222-5222-8222-222222222222", "session-b", "file-b",
+                        "parent-b", "travel evidence", new float[]{0F, 1F, 0F, 0F})));
+
+        assertThat(sessionService.searchBySessionFileIds(
+                List.of("file-a"), new float[]{1F, 0F, 0F, 0F}, 5))
+                .singleElement()
+                .satisfies(hit -> {
+                    assertThat(hit.chunkId()).isEqualTo("11111111-1111-5111-8111-111111111111");
+                    assertThat(hit.sourceId()).isEqualTo("file-a");
+                    assertThat(hit.documentId()).isEqualTo("file-a");
+                    assertThat(hit.parentId()).isEqualTo("parent-a");
+                    assertThat(hit.content()).isEqualTo("leave evidence");
+                    assertThat(hit.rawParentContent()).isEqualTo("raw parent: leave evidence");
+                    assertThat(hit.documentContext()).isEqualTo("Document type: manual");
+                    assertThat(hit.contextPrefix()).isEqualTo("context prefix: leave evidence");
+                    assertThat(hit.sourceLocator()).isEqualTo("Slide 2 > block 1");
+                    assertThat(hit.ingestionRevision()).startsWith("rev:rag-parent-child-v1:");
+                });
+        assertThat(sessionService.searchBySessionFileIds(
+                List.of("file-b"), new float[]{1F, 0F, 0F, 0F}, 5))
+                .singleElement()
+                .extracting(MilvusSearchHit::documentId)
+                .isEqualTo("file-b");
+
+        sessionService.deleteBySessionFileId("file-a");
+
+        assertThat(sessionService.searchBySessionFileIds(
+                List.of("file-a"), new float[]{1F, 0F, 0F, 0F}, 5)).isEmpty();
+    }
+
+    @Test
+    void shouldRoundTripSessionBm25ThroughV2CollectionOnUtf8Jvm() {
+        assumeTrue(StandardCharsets.UTF_8.equals(Charset.defaultCharset()),
+                "Milvus EmbeddedText requires a UTF-8 JVM default charset");
+        sessionService.ensureCollection();
+        sessionService.upsertChunks(List.of(sessionRow(
+                "33333333-3333-5333-8333-333333333333", "session-bm25", "file-bm25",
+                "parent-bm25", "carryover policy evidence", new float[]{1F, 0F, 0F, 0F})));
+
+        assertThat(sessionService.searchBySessionFileIdsBm25(
+                List.of("file-bm25"), "carryover", 5))
+                .singleElement()
+                .extracting(MilvusSearchHit::chunkId)
+                .isEqualTo("33333333-3333-5333-8333-333333333333");
+    }
+
     private KnowledgeBaseMilvusChunkDocument row(String childId,
                                                   String knowledgeBaseId,
                                                   String documentId,
@@ -204,5 +278,33 @@ class DefaultKnowledgeBaseMilvusIndexServiceIntegrationTest {
                 sourceLocator,
                 revision,
                 "context prefix: " + sectionPath);
+    }
+
+    private MilvusChunkDocument sessionRow(String childId,
+                                            String sessionId,
+                                            String sessionFileId,
+                                            String parentId,
+                                            String rawChild,
+                                            float[] embedding) {
+        return new MilvusChunkDocument(
+                childId,
+                sessionId,
+                sessionFileId,
+                0,
+                "slides.pptx",
+                rawChild,
+                null,
+                "retrieval: " + rawChild,
+                rawChild,
+                true,
+                System.currentTimeMillis(),
+                embedding,
+                parentId,
+                "raw parent: " + rawChild,
+                "Document type: manual",
+                "Slide 2 > block 1",
+                "rev:rag-parent-child-v1:" + "a".repeat(64),
+                "context prefix: " + rawChild,
+                "Slide 2");
     }
 }

@@ -14,16 +14,15 @@ import static org.assertj.core.api.Assertions.assertThat;
 class BaseIngestionContextTest {
 
     @Test
-    void shouldPreferEnhancedSegmentsOverParserSegments() {
+    void shouldAlwaysReturnImmutableParserSegments() {
         KnowledgeIngestionContext context = KnowledgeIngestionContext.builder()
                 .segments(List.of(new ParseSegment("parser segment", 0, SegmentType.FULL, Map.of())))
-                .enhancedSegments(List.of(new ParseSegment("enhanced segment", 0, SegmentType.FULL, Map.of())))
                 .build();
 
         List<ParseSegment> resolved = context.resolveChunkSegments();
 
         assertThat(resolved).hasSize(1);
-        assertThat(resolved.get(0).text()).isEqualTo("enhanced segment");
+        assertThat(resolved.get(0).text()).isEqualTo("parser segment");
     }
 
     @Test
@@ -53,14 +52,10 @@ class BaseIngestionContextTest {
                         new ParseSegment("parser one", 0, SegmentType.PAGE, Map.of("pageNumber", 1)),
                         new ParseSegment("parser two", 1, SegmentType.PAGE, Map.of("pageNumber", 2))
                 ))
-                .enhancedSegments(List.of(
-                        new ParseSegment("enhanced one", 0, SegmentType.FULL, Map.of()),
-                        new ParseSegment("enhanced two", 1, SegmentType.FULL, Map.of())
-                ))
                 .build();
 
         String prefix = context.resolveDocumentPrefix(18);
 
-        assertThat(prefix).isEqualTo("enhanced one\n\nenha");
+        assertThat(prefix).isEqualTo("parser one\n\nparser");
     }
 }

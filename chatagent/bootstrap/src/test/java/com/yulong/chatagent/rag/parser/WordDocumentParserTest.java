@@ -24,6 +24,7 @@ class WordDocumentParserTest {
         ParseResult result = parser.parse(() -> new ByteArrayInputStream(docx), "application/vnd.openxmlformats-officedocument.wordprocessingml.document", Map.of());
 
         assertThat(result.getSegments()).hasSize(1);
+        assertThat(result.getSegments().get(0).sourceLocator()).isEqualTo("Document");
         assertThat(result.getSegments().get(0).metadata())
                 .containsEntry("contentFormat", "MARKDOWN")
                 .containsEntry("docType", "word")

@@ -40,6 +40,17 @@ public class SessionFileMilvusIndexer {
      * is reused for dense embeddings and BM25 sparse indexing to keep both retrieval paths aligned.
      */
     public void upsert(String sessionId, ChatSessionFileDTO sessionFile, List<FileChunkDTO> chunks) {
+        List<MilvusChunkDocument> documents = prepareUpsert(sessionId, sessionFile, chunks);
+        MilvusIndexService milvusIndexService = milvusIndexServiceProvider.getIfAvailable();
+        if (milvusIndexService != null && !documents.isEmpty()) {
+            milvusIndexService.upsertChunks(documents);
+        }
+    }
+
+    /** Performs retrieval-text assembly and embedding before the session-file publish lease. */
+    public List<MilvusChunkDocument> prepareUpsert(String sessionId,
+                                                   ChatSessionFileDTO sessionFile,
+                                                   List<FileChunkDTO> chunks) {
         long startTime = System.nanoTime();
         MilvusIndexService milvusIndexService = milvusIndexServiceProvider.getIfAvailable();
         if (milvusIndexService == null || chunks == null || chunks.isEmpty()) {
@@ -48,7 +59,7 @@ public class SessionFileMilvusIndexer {
                     sessionFile == null ? null : sessionFile.getId(),
                     chunks == null ? 0 : chunks.size(),
                     milvusIndexService == null ? "milvus-disabled" : "no-chunks");
-            return;
+            return List.of();
         }
 
         log.info("Milvus indexing started: sessionId={}, sessionFileId={}, chunkCount={}, filename={}",
@@ -60,12 +71,24 @@ public class SessionFileMilvusIndexer {
         List<MilvusChunkDocument> documents = new ArrayList<>(indexedChunks.size());
         embedChunksInBatches(indexedChunks, documents);
 
-        milvusIndexService.upsertChunks(documents);
-        log.info("Milvus indexing finished: sessionId={}, sessionFileId={}, chunkCount={}, durationMs={}",
+        log.info("Milvus indexing prepared: sessionId={}, sessionFileId={}, chunkCount={}, durationMs={}",
                 sessionId,
                 sessionFile.getId(),
                 documents.size(),
                 (System.nanoTime() - startTime) / 1_000_000);
+        return List.copyOf(documents);
+    }
+
+    /** Replaces already-embedded rows inside the short session-file publish lease. */
+    public void replacePrepared(String sessionFileId, List<MilvusChunkDocument> documents) {
+        MilvusIndexService milvusIndexService = milvusIndexServiceProvider.getIfAvailable();
+        if (milvusIndexService == null) {
+            return;
+        }
+        milvusIndexService.deleteBySessionFileId(sessionFileId);
+        if (documents != null && !documents.isEmpty()) {
+            milvusIndexService.upsertChunks(documents);
+        }
     }
 
     public void deleteBySessionFileId(String sessionFileId) {

@@ -9,14 +9,15 @@ import java.util.List;
 /**
  * Segment-aware chunking contract.
  *
- * <p>The legacy single-layer {@link #chunk(List)} path remains for session-file
- * ingestion until PHASE-02. The Parent/Child {@link #chunkParentChild(List)} path is
- * the authoritative knowledge-base contract from PHASE-01 onward.</p>
+ * <p>{@link #chunkParentChild(String, com.yulong.chatagent.rag.model.RagSourceType,
+ * String, String, List)} is the only production ingestion contract. The single-layer
+ * helper remains temporarily for parser/chunker regression fixtures and is not called by
+ * knowledge or session ingestion.</p>
  */
 public interface DocumentChunker {
 
     /**
-     * Legacy single-layer chunking used by session-file ingestion.
+     * Single-layer compatibility helper used only by lower-level chunker fixtures.
      */
     List<KnowledgeChunkDraft> chunk(List<ParseSegment> segments);
 

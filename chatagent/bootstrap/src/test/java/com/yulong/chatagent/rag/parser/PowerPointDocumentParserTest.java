@@ -26,6 +26,8 @@ class PowerPointDocumentParserTest {
         ParseResult result = parser.parse(() -> new ByteArrayInputStream(pptx), null, Map.of());
 
         assertThat(result.getSegments()).hasSize(3);
+        assertThat(result.getSegments()).extracting(ParseSegment::sourceLocator)
+                .containsExactly("Slide 1", "Slide 2", "Slide 3");
         assertThat(result.getParserType()).isEqualTo(ParserType.POWERPOINT.getType());
     }
 

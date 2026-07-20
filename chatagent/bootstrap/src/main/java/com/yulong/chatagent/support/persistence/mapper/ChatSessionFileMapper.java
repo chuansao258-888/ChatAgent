@@ -17,6 +17,8 @@ public interface ChatSessionFileMapper {
 
     ChatSessionFileDTO selectById(String id);
 
+    ChatSessionFileDTO selectByIdForUpdate(String id);
+
     int updateById(ChatSessionFileDTO chatSessionFile);
 
     int deleteById(@Param("id") String id);

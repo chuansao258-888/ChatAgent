@@ -132,7 +132,7 @@ public class HtmlDocumentParser implements DocumentParser {
             metadata.put("htmlSourceLength", sourceLength);
 
             return ParseResult.builder()
-                    .segments(List.of(new ParseSegment(tikaText, 0, SegmentType.FULL, metadata)))
+                    .segments(List.of(new ParseSegment(tikaText, 0, SegmentType.FULL, "HTML", metadata)))
                     .parserType(ParserType.TIKA.getType())
                     .qualityLevel(tikaResult.getQualityLevel())
                     .diagnostics(Map.of("htmlFallback", true, "fallbackReason", reason))
@@ -150,7 +150,7 @@ public class HtmlDocumentParser implements DocumentParser {
         metadata.put("htmlSourceLength", sourceLength);
 
         ParseResult.ParseResultBuilder builder = ParseResult.builder()
-                .segments(List.of(new ParseSegment(cleaned, 0, SegmentType.FULL, metadata)))
+                .segments(List.of(new ParseSegment(cleaned, 0, SegmentType.FULL, "HTML", metadata)))
                 .parserType(ParserType.HTML.getType());
 
         if (fallback && fallbackReason != null) {

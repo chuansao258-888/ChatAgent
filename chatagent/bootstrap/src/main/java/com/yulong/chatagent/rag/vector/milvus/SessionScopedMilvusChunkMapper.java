@@ -32,7 +32,14 @@ public class SessionScopedMilvusChunkMapper {
                 retrievalText,
                 document.enabled(),
                 document.createdAtEpochMillis(),
-                embedding
+                embedding,
+                document.parentId(),
+                document.rawParentContent(),
+                document.documentContext(),
+                document.sourceLocator(),
+                document.ingestionRevision(),
+                document.contextPrefix(),
+                document.sectionPath()
         );
     }
 }

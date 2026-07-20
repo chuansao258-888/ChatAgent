@@ -26,6 +26,7 @@ public class TikaDocumentParser implements DocumentParser {
      * formation will scope into (e.g. {@code "Text block 1"}).
      */
     private static final String TXT_LOCATOR = "Text";
+    private static final String DOCUMENT_LOCATOR = "Document";
 
     @Override
     public String getParserType() {
@@ -90,9 +91,13 @@ public class TikaDocumentParser implements DocumentParser {
     private String resolveSourceLocator(String mimeType, Map<String, Object> options) {
         String baseMimeType = mimeType == null ? "" : mimeType.split(";", 2)[0].trim();
         Object fileExtension = options == null ? null : options.get("fileExtension");
-        return "text/plain".equalsIgnoreCase(baseMimeType)
-                || "txt".equalsIgnoreCase(String.valueOf(fileExtension))
-                ? TXT_LOCATOR
+        if ("text/plain".equalsIgnoreCase(baseMimeType)
+                || "txt".equalsIgnoreCase(String.valueOf(fileExtension))) {
+            return TXT_LOCATOR;
+        }
+        return "application/msword".equalsIgnoreCase(baseMimeType)
+                || "doc".equalsIgnoreCase(String.valueOf(fileExtension))
+                ? DOCUMENT_LOCATOR
                 : null;
     }
 }

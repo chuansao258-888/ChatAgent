@@ -5,6 +5,7 @@ import org.apache.tika.Tika;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 
+import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 import java.util.Set;
 
@@ -53,6 +54,13 @@ public class FileTypeDetector {
             "image/webp",
             "image/bmp"
     );
+    private static final String PDF_MIME = "application/pdf";
+    private static final String DOC_MIME = "application/msword";
+    private static final String DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+    private static final String PPT_MIME = "application/vnd.ms-powerpoint";
+    private static final String PPTX_MIME = "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+    private static final String XLS_MIME = "application/vnd.ms-excel";
+    private static final String XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 
     private final Tika tika = new Tika();
 
@@ -68,6 +76,26 @@ public class FileTypeDetector {
         String normalizedDeclaredMime = normalizeMime(declaredMimeType);
         String detectedMime = detectMime(prefix, originalFilename);
         PipelineSource source = pipelineSource == null ? PipelineSource.KNOWLEDGE : pipelineSource;
+
+        String strongContentMime = detectStrongContentMime(prefix);
+        if (StringUtils.hasText(strongContentMime)) {
+            String conflictingClaim = conflictingBinaryClaim(extension, normalizedDeclaredMime, strongContentMime);
+            if (StringUtils.hasText(conflictingClaim)) {
+                return DetectedFileType.rejected(
+                        extension,
+                        strongContentMime,
+                        "Strong file content type " + strongContentMime + " conflicts with claimed type " + conflictingClaim
+                );
+            }
+            if (!SUPPORTED_MIMES.contains(strongContentMime)) {
+                return DetectedFileType.rejected(
+                        extension,
+                        strongContentMime,
+                        "Unsupported binary mime type: " + strongContentMime
+                );
+            }
+            return DetectedFileType.accepted(canonicalExtension(strongContentMime), strongContentMime);
+        }
 
         boolean imageCandidate = SESSION_IMAGE_EXTENSIONS.contains(extension)
                 || SESSION_IMAGE_MIMES.contains(normalizedDeclaredMime)
@@ -149,6 +177,145 @@ public class FileTypeDetector {
                     originalFilename, e.getMessage());
             return "application/octet-stream";
         }
+    }
+
+    /**
+     * Returns a type only when the uploaded bytes contain deterministic format evidence.
+     * ZIP magic alone is deliberately insufficient because arbitrary archives are not Office documents.
+     */
+    private String detectStrongContentMime(byte[] prefix) {
+        if (startsWith(prefix, "%PDF-".getBytes(StandardCharsets.US_ASCII))) {
+            return PDF_MIME;
+        }
+        if (isZip(prefix) && containsAscii(prefix, "[Content_Types].xml")) {
+            if (containsAscii(prefix, "word/document.xml")) {
+                return DOCX_MIME;
+            }
+            if (containsAscii(prefix, "ppt/presentation.xml")) {
+                return PPTX_MIME;
+            }
+            if (containsAscii(prefix, "xl/workbook.xml")) {
+                return XLSX_MIME;
+            }
+        }
+        if (isOle2(prefix)) {
+            if (containsUtf16Le(prefix, "WordDocument")) {
+                return DOC_MIME;
+            }
+            if (containsUtf16Le(prefix, "Workbook") || containsUtf16Le(prefix, "Book")) {
+                return XLS_MIME;
+            }
+            if (containsUtf16Le(prefix, "PowerPoint Document")) {
+                return PPT_MIME;
+            }
+        }
+        return "";
+    }
+
+    private String conflictingBinaryClaim(String extension, String declaredMime, String contentMime) {
+        String extensionClaim = binaryMimeForExtension(extension);
+        if (StringUtils.hasText(extensionClaim) && !extensionClaim.equals(contentMime)) {
+            return extensionClaim;
+        }
+        String mimeClaim = normalizeBinaryClaim(declaredMime);
+        if (StringUtils.hasText(mimeClaim) && !mimeClaim.equals(contentMime)) {
+            return mimeClaim;
+        }
+        return "";
+    }
+
+    private String binaryMimeForExtension(String extension) {
+        return switch (extension) {
+            case "pdf" -> PDF_MIME;
+            case "doc" -> DOC_MIME;
+            case "docx" -> DOCX_MIME;
+            case "ppt" -> PPT_MIME;
+            case "pptx" -> PPTX_MIME;
+            case "xls" -> XLS_MIME;
+            case "xlsx" -> XLSX_MIME;
+            case "jpg", "jpeg" -> "image/jpeg";
+            case "png" -> "image/png";
+            case "gif" -> "image/gif";
+            case "webp" -> "image/webp";
+            case "bmp" -> "image/bmp";
+            default -> "";
+        };
+    }
+
+    private String normalizeBinaryClaim(String mimeType) {
+        if (Set.of(PDF_MIME, DOC_MIME, DOCX_MIME, PPT_MIME, PPTX_MIME, XLS_MIME, XLSX_MIME).contains(mimeType)
+                || mimeType.startsWith("image/")
+                || mimeType.startsWith("audio/")
+                || mimeType.startsWith("video/")) {
+            return mimeType;
+        }
+        return "";
+    }
+
+    private String canonicalExtension(String mimeType) {
+        return switch (mimeType) {
+            case PDF_MIME -> "pdf";
+            case DOC_MIME -> "doc";
+            case DOCX_MIME -> "docx";
+            case PPTX_MIME -> "pptx";
+            case XLSX_MIME -> "xlsx";
+            default -> "";
+        };
+    }
+
+    private boolean isZip(byte[] bytes) {
+        return bytes != null
+                && bytes.length >= 4
+                && bytes[0] == 0x50
+                && bytes[1] == 0x4B
+                && (bytes[2] == 0x03 || bytes[2] == 0x05 || bytes[2] == 0x07)
+                && (bytes[3] == 0x04 || bytes[3] == 0x06 || bytes[3] == 0x08);
+    }
+
+    private boolean isOle2(byte[] bytes) {
+        return startsWith(bytes, new byte[]{
+                (byte) 0xD0, (byte) 0xCF, 0x11, (byte) 0xE0,
+                (byte) 0xA1, (byte) 0xB1, 0x1A, (byte) 0xE1
+        });
+    }
+
+    private boolean containsAscii(byte[] bytes, String value) {
+        return contains(bytes, value.getBytes(StandardCharsets.US_ASCII));
+    }
+
+    private boolean containsUtf16Le(byte[] bytes, String value) {
+        return contains(bytes, value.getBytes(StandardCharsets.UTF_16LE));
+    }
+
+    private boolean startsWith(byte[] bytes, byte[] expected) {
+        if (bytes == null || bytes.length < expected.length) {
+            return false;
+        }
+        for (int i = 0; i < expected.length; i++) {
+            if (bytes[i] != expected[i]) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private boolean contains(byte[] bytes, byte[] expected) {
+        if (bytes == null || expected.length == 0 || bytes.length < expected.length) {
+            return false;
+        }
+        for (int offset = 0; offset <= bytes.length - expected.length; offset++) {
+            boolean matched = true;
+            for (int i = 0; i < expected.length; i++) {
+                if (bytes[offset + i] != expected[i]) {
+                    matched = false;
+                    break;
+                }
+            }
+            if (matched) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private boolean isStrongBinaryMime(String mimeType) {

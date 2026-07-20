@@ -7,10 +7,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.yulong.chatagent.chat.ChatModelRouter;
 import com.yulong.chatagent.rag.ingestion.enhance.DocumentEnhancerProperties;
 import com.yulong.chatagent.rag.ingestion.model.BaseIngestionContext;
-import com.yulong.chatagent.rag.ingestion.model.KnowledgeIngestionContext;
 import com.yulong.chatagent.rag.parser.ParseSegment;
-import com.yulong.chatagent.rag.parser.QualityLevel;
-import com.yulong.chatagent.rag.parser.SegmentType;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.beans.factory.annotation.Value;
@@ -30,7 +27,7 @@ import java.util.Map;
 import java.util.Objects;
 
 /**
- * Segment-native knowledge document enhancer. Session-file ingestion must never trigger this path.
+ * Required segment-native document metadata enhancer shared by knowledge and session ingestion.
  */
 @Component
 @Primary
@@ -60,9 +57,6 @@ public class LlmDocumentEnhancer implements DocumentEnhancer {
 
     @Override
     public DocumentEnhancementResult enhance(BaseIngestionContext context) {
-        if (!(context instanceof KnowledgeIngestionContext knowledgeContext)) {
-            return DocumentEnhancementResult.empty();
-        }
         List<ParseSegment> segments = safeSegments(context.getSegments());
         if (segments.isEmpty()) {
             return DocumentEnhancementResult.empty();
@@ -70,29 +64,13 @@ public class LlmDocumentEnhancer implements DocumentEnhancer {
 
         String cacheKey = buildCacheKey(segments, "meta_only");
         DocumentEnhancementResult result = extractMetaOnly(segments, cacheKey);
-        log.info("Document enhancement completed: documentId={}, mode=meta_only, keywords={}, questions={}, modelId={}, promptVersion={}",
-                knowledgeContext.getDocumentId(),
+        log.info("Document enhancement completed: sourceId={}, mode=meta_only, keywords={}, questions={}, modelId={}, promptVersion={}",
+                resolveContextOwnerId(context),
                 result.keywords().size(),
                 result.questions().size(),
                 properties.getModelId(),
                 properties.getPromptVersion());
         return result;
-    }
-
-    private DocumentEnhancementResult enhanceShortFullDocument(ParseSegment segment, String cacheKey) {
-        String rawText = segment.text();
-        String enhancedBody = runContextEnhance(rawText);
-        if (!passesLengthGuard(rawText, enhancedBody)) {
-            enhancedBody = rawText;
-        }
-        DocMetaExtractResult meta = runDocMetaExtract(enhancedBody);
-        return new DocumentEnhancementResult(
-                List.of(new ParseSegment(enhancedBody, segment.index(), SegmentType.FULL, segment.metadata())),
-                normalizeList(meta.keywords(), properties.getMaxKeywords(), properties.getMaxKeywordChars()),
-                normalizeList(meta.questions(), properties.getMaxQuestions(), properties.getMaxQuestionChars()),
-                normalizeMetadata(meta.metadata()),
-                cacheKey
-        );
     }
 
     private DocumentEnhancementResult extractMetaOnly(List<ParseSegment> segments, String cacheKey) {
@@ -111,22 +89,11 @@ public class LlmDocumentEnhancer implements DocumentEnhancer {
         metadata.put("documentModelId", properties.getModelId());
         metadata.put("documentPromptVersion", properties.getPromptVersion());
         return new DocumentEnhancementResult(
-                null,
                 normalizeList(reduced.keywords(), properties.getMaxKeywords(), properties.getMaxKeywordChars()),
                 normalizeList(reduced.questions(), properties.getMaxQuestions(), properties.getMaxQuestionChars()),
                 Map.copyOf(metadata),
                 cacheKey
         );
-    }
-
-    private String runContextEnhance(String rawText) {
-        ChatClient chatClient = chatModelRouter.route(properties.getModelId());
-        String response = chatClient.prompt()
-                .system(promptLoader.load(PromptConstants.RAG_DOC_CLEANUP))
-                .user(rawText)
-                .call()
-                .content();
-        return StringUtils.hasText(response) ? response.trim() : rawText;
     }
 
     DocMetaExtractResult runDocMetaExtract(String text) {
@@ -302,12 +269,14 @@ public class LlmDocumentEnhancer implements DocumentEnhancer {
         return windows;
     }
 
-    private boolean passesLengthGuard(String rawText, String enhancedBody) {
-        if (!StringUtils.hasText(rawText) || !StringUtils.hasText(enhancedBody)) {
-            return false;
+    private String resolveContextOwnerId(BaseIngestionContext context) {
+        if (context instanceof com.yulong.chatagent.rag.ingestion.model.KnowledgeIngestionContext knowledgeContext) {
+            return knowledgeContext.getDocumentId();
         }
-        double ratio = (double) enhancedBody.length() / (double) rawText.length();
-        return ratio >= properties.getMinEnhancedLengthRatio() && ratio <= properties.getMaxEnhancedLengthRatio();
+        if (context instanceof com.yulong.chatagent.rag.ingestion.model.SessionIngestionContext sessionContext) {
+            return sessionContext.getSessionFile() == null ? null : sessionContext.getSessionFile().getId();
+        }
+        return null;
     }
 
     private List<String> normalizeList(List<String> values, int maxItems, int maxChars) {

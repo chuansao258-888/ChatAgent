@@ -27,7 +27,13 @@ class SessionScopedMilvusChunkMapperTest {
                 "Paid leave policy",
                 "Paid leave policy\n\nEmployees receive 14 days of annual leave.",
                 true,
-                123456789L
+                123456789L,
+                "parent-1",
+                "# Leave\nEmployees receive 14 days of annual leave.",
+                "Document type: policy",
+                "Policies / Leave > block 1",
+                "rev-1",
+                "This passage states annual leave entitlement."
         );
 
         MilvusChunkDocument mapped = mapper.toMilvusDocument(document, new float[]{0.1f, 0.2f});
@@ -37,6 +43,12 @@ class SessionScopedMilvusChunkMapperTest {
         assertThat(mapped.fileName()).isEqualTo("Handbook.md");
         assertThat(mapped.chunkIndex()).isEqualTo(5);
         assertThat(mapped.contextText()).isEqualTo("Paid leave policy");
+        assertThat(mapped.parentId()).isEqualTo("parent-1");
+        assertThat(mapped.rawParentContent()).startsWith("# Leave");
+        assertThat(mapped.documentContext()).isEqualTo("Document type: policy");
+        assertThat(mapped.sourceLocator()).isEqualTo("Policies / Leave > block 1");
+        assertThat(mapped.ingestionRevision()).isEqualTo("rev-1");
+        assertThat(mapped.contextPrefix()).contains("entitlement");
         assertThat(mapped.retrievalText()).contains("annual leave");
         assertThat(mapped.bm25Text()).isEqualTo(mapped.retrievalText());
     }

@@ -24,4 +24,10 @@ public class FileChunkDTO {
     private Boolean enabled;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
+    private String parentId;
+    private String parentContent;
+    private String documentContext;
+    private String contextPrefix;
+    private String sourceLocator;
+    private String ingestionRevision;
 }

@@ -5,6 +5,7 @@ import com.yulong.chatagent.knowledge.port.KnowledgeDocumentRepository;
 import com.yulong.chatagent.rag.ingestion.model.ParentChildChunkDraft;
 import com.yulong.chatagent.rag.parser.DocumentParser;
 import com.yulong.chatagent.rag.parser.DocumentParserSelector;
+import com.yulong.chatagent.rag.parser.DetectedFileType;
 import com.yulong.chatagent.rag.parser.FileRejectedException;
 import com.yulong.chatagent.rag.parser.ParseResult;
 import com.yulong.chatagent.rag.parser.ParseSegment;
@@ -97,6 +98,18 @@ class KnowledgeDocumentIngestionServiceImplTest {
         );
         lenient().when(knowledgeDocumentPublishLease.beginAttempt(anyString(), anyString(), anyString()))
                 .thenReturn(KnowledgeDocumentDTO.builder().parseStatus("PENDING").build());
+        lenient().when(documentParserSelector.detectFileType(
+                        any(), anyString(), anyString(), eq(PipelineSource.KNOWLEDGE)))
+                .thenAnswer(invocation -> {
+                    String filename = invocation.getArgument(1);
+                    String mimeType = invocation.getArgument(2);
+                    String extension = filename.contains(".")
+                            ? filename.substring(filename.lastIndexOf('.') + 1)
+                            : "";
+                    return DetectedFileType.accepted(extension, mimeType);
+                });
+        lenient().when(documentParserSelector.selectParser(any(DetectedFileType.class)))
+                .thenReturn(documentParser);
     }
 
     @Test
@@ -123,7 +136,6 @@ class KnowledgeDocumentIngestionServiceImplTest {
                 .extractionMode("NATIVE_TEXT")
                 .build();
         DocumentEnhancementResult enhancementResult = new DocumentEnhancementResult(
-                null,
                 List.of("leave policy"),
                 List.of("How many leave days can be carried over?"),
                 Map.of("doc_type", "policy", "contains_pii", false),
@@ -133,8 +145,6 @@ class KnowledgeDocumentIngestionServiceImplTest {
         when(documentStorageService.fileExists("knowledge/doc-1")).thenReturn(true);
         when(documentStorageService.getFileSize("knowledge/doc-1")).thenReturn((long) Files.size(storedFile));
         when(documentStorageService.readPrefix(eq("knowledge/doc-1"), anyInt())).thenReturn("leave policy".getBytes());
-        when(documentParserSelector.selectParser(any(), eq("doc.md"), eq("text/markdown"), eq(PipelineSource.KNOWLEDGE)))
-                .thenReturn(documentParser);
         when(documentParser.parse(org.mockito.ArgumentMatchers.<java.util.function.Supplier<java.io.InputStream>>any(),
                 eq("text/markdown"),
                 any())).thenReturn(parseResult);
@@ -211,13 +221,11 @@ class KnowledgeDocumentIngestionServiceImplTest {
         when(documentStorageService.fileExists("knowledge/doc-null")).thenReturn(true);
         when(documentStorageService.getFileSize("knowledge/doc-null")).thenReturn((long) Files.size(storedFile));
         when(documentStorageService.readPrefix(eq("knowledge/doc-null"), anyInt())).thenReturn("pdf".getBytes());
-        when(documentParserSelector.selectParser(any(), eq("doc.txt"), eq("text/plain"), eq(PipelineSource.KNOWLEDGE)))
-                .thenReturn(documentParser);
         when(documentParser.parse(org.mockito.ArgumentMatchers.<java.util.function.Supplier<InputStream>>any(),
                 eq("text/plain"),
                 any())).thenReturn(parseResult);
         when(documentEnhancer.enhance(any())).thenReturn(new DocumentEnhancementResult(
-                null, List.of("null cleanup"), List.of(), Map.of("doc_type", "other"), "cache-null"));
+                List.of("null cleanup"), List.of(), Map.of("doc_type", "other"), "cache-null"));
         when(documentChunker.chunkParentChild(anyString(), any(), eq("kb-1"), eq("doc-null"), any())).thenReturn(drafts);
         when(chunkEnricher.enrichParentChild(any(), eq(drafts))).thenReturn(drafts);
         when(knowledgeDocumentRepository.findById("doc-null")).thenReturn(document);
@@ -266,8 +274,6 @@ class KnowledgeDocumentIngestionServiceImplTest {
         when(documentStorageService.fileExists("knowledge/doc-1")).thenReturn(true);
         when(documentStorageService.getFileSize("knowledge/doc-1")).thenReturn((long) Files.size(storedFile));
         when(documentStorageService.readPrefix(eq("knowledge/doc-1"), anyInt())).thenReturn("bad pdf".getBytes());
-        when(documentParserSelector.selectParser(any(), eq("doc.pdf"), eq("application/pdf"), eq(PipelineSource.KNOWLEDGE)))
-                .thenReturn(documentParser);
         when(documentParser.parse(org.mockito.ArgumentMatchers.<java.util.function.Supplier<java.io.InputStream>>any(),
                 eq("application/pdf"),
                 any())).thenReturn(parseResult);
@@ -305,7 +311,6 @@ class KnowledgeDocumentIngestionServiceImplTest {
                 .extractionMode("NATIVE_TEXT")
                 .build();
         DocumentEnhancementResult enhancementResult = new DocumentEnhancementResult(
-                null,
                 List.of(),
                 List.of(),
                 Map.of("doc_type", "other"),
@@ -316,8 +321,6 @@ class KnowledgeDocumentIngestionServiceImplTest {
         when(documentStorageService.getFileSize("knowledge/doc-no-hash")).thenReturn((long) Files.size(storedFile));
         when(documentStorageService.readPrefix(eq("knowledge/doc-no-hash"), anyInt())).thenReturn("pdf".getBytes());
         when(documentStorageService.openInputStream("knowledge/doc-no-hash")).thenAnswer(invocation -> Files.newInputStream(storedFile));
-        when(documentParserSelector.selectParser(any(), eq("doc.pdf"), eq("application/pdf"), eq(PipelineSource.KNOWLEDGE)))
-                .thenReturn(documentParser);
         when(documentParser.parse(org.mockito.ArgumentMatchers.<java.util.function.Supplier<InputStream>>any(),
                 eq("application/pdf"),
                 any())).thenReturn(parseResult);
@@ -365,8 +368,6 @@ class KnowledgeDocumentIngestionServiceImplTest {
         when(documentStorageService.fileExists("knowledge/doc-empty")).thenReturn(true);
         when(documentStorageService.getFileSize("knowledge/doc-empty")).thenReturn(2L);
         when(documentStorageService.readPrefix(eq("knowledge/doc-empty"), anyInt())).thenReturn(new byte[]{' ', '\n'});
-        when(documentParserSelector.selectParser(any(), eq("empty.txt"), eq("text/plain"), eq(PipelineSource.KNOWLEDGE)))
-                .thenReturn(documentParser);
         when(documentParser.parse(org.mockito.ArgumentMatchers.<java.util.function.Supplier<InputStream>>any(),
                 eq("text/plain"), any())).thenReturn(parseResult);
         when(knowledgeDocumentPublishLease.markRejected(
@@ -401,12 +402,10 @@ class KnowledgeDocumentIngestionServiceImplTest {
         when(documentStorageService.fileExists("knowledge/doc-unsupported")).thenReturn(true);
         when(documentStorageService.getFileSize("knowledge/doc-unsupported")).thenReturn(7L);
         when(documentStorageService.readPrefix(eq("knowledge/doc-unsupported"), anyInt())).thenReturn("content".getBytes());
-        when(documentParserSelector.selectParser(any(), eq("doc.md"), eq("text/markdown"), eq(PipelineSource.KNOWLEDGE)))
-                .thenReturn(documentParser);
         when(documentParser.parse(org.mockito.ArgumentMatchers.<java.util.function.Supplier<InputStream>>any(),
                 eq("text/markdown"), any())).thenReturn(parseResult);
         when(documentEnhancer.enhance(any())).thenReturn(new DocumentEnhancementResult(
-                null, List.of("content"), List.of(), Map.of("doc_type", "other"), "cache"));
+                List.of("content"), List.of(), Map.of("doc_type", "other"), "cache"));
         when(documentChunker.chunkParentChild(anyString(), any(), eq("kb-1"), eq("doc-unsupported"), any()))
                 .thenThrow(new UnsupportedOperationException("unsupported contract"));
         when(knowledgeDocumentPublishLease.markFailed(
@@ -461,7 +460,8 @@ class KnowledgeDocumentIngestionServiceImplTest {
         when(documentStorageService.fileExists(document.getStoragePath())).thenReturn(true);
         when(documentStorageService.getFileSize(document.getStoragePath())).thenReturn(7L);
         when(documentStorageService.readPrefix(eq(document.getStoragePath()), anyInt())).thenReturn("content".getBytes());
-        when(documentParserSelector.selectParser(any(), eq("doc.txt"), eq("text/plain"), eq(PipelineSource.KNOWLEDGE)))
+        when(documentParserSelector.detectFileType(
+                any(), eq("doc.txt"), eq("text/plain"), eq(PipelineSource.KNOWLEDGE)))
                 .thenThrow(new FileRejectedException("unsupported source"));
         when(knowledgeDocumentPublishLease.markRejected(
                 "kb-1", document.getId(), document.getIngestionRevision(), "unsupported source"))
@@ -484,8 +484,6 @@ class KnowledgeDocumentIngestionServiceImplTest {
         when(documentStorageService.fileExists(document.getStoragePath())).thenReturn(true);
         when(documentStorageService.getFileSize(document.getStoragePath())).thenReturn(7L);
         when(documentStorageService.readPrefix(eq(document.getStoragePath()), anyInt())).thenReturn("content".getBytes());
-        when(documentParserSelector.selectParser(any(), eq("doc.txt"), eq("text/plain"), eq(PipelineSource.KNOWLEDGE)))
-                .thenReturn(documentParser);
         when(documentParser.parse(org.mockito.ArgumentMatchers.<java.util.function.Supplier<InputStream>>any(),
                 eq("text/plain"), any())).thenReturn(parseResult);
         when(documentEnhancer.enhance(any()))

@@ -7,6 +7,7 @@ import com.yulong.chatagent.rag.ingestion.model.ParentChildChunkDraft;
 import com.yulong.chatagent.rag.model.RagSourceType;
 import com.yulong.chatagent.rag.parser.DocumentParser;
 import com.yulong.chatagent.rag.parser.DocumentParserSelector;
+import com.yulong.chatagent.rag.parser.DetectedFileType;
 import com.yulong.chatagent.rag.parser.FileRejectedException;
 import com.yulong.chatagent.rag.parser.ParseResult;
 import com.yulong.chatagent.rag.parser.PipelineSource;
@@ -125,20 +126,17 @@ public class KnowledgeDocumentIngestionServiceImpl implements KnowledgeDocumentI
                 return;
             }
 
-            KnowledgeIngestionContext context = buildIngestionContext(knowledgeBaseId, knowledgeDocument, fileExtension, parseResult);
+            KnowledgeIngestionContext context = buildIngestionContext(
+                    knowledgeBaseId,
+                    knowledgeDocument,
+                    loadedSource.detectedFileType().extension(),
+                    parseResult);
             DocumentEnhancementResult enhancement = documentEnhancer.enhance(context);
-            // PHASE-01 knowledge-scope cleanup: the knowledge path must not consume
-            // enhancedSegments-as-source. It chunks immutable parser segments directly via
-            // context.resolveChunkSegments() (which now never sees a non-null enhancedSegments
-            // on the knowledge path), and only the metadata fields (keywords/questions/
-            // metadata/cacheKey) flow into documentContext. The enhancedSegments field and
-            // DocumentEnhancementResult component remain in tree as scoped PHASE-02 legacy
-            // surfaces for the session path; the knowledge path simply stops setting them.
             context.setKeywords(enhancement.keywords());
             context.setQuestions(enhancement.questions());
             context.setEnhancerMetadata(enhancement.metadata());
             context.setEnhancerCacheKey(enhancement.cacheKey());
-            String documentContext = buildDocumentContext(enhancement, knowledgeDocument);
+            String documentContext = enhancement.documentContext();
             if (!StringUtils.hasText(documentContext)) {
                 throw new IllegalStateException("Document LLM did not produce a valid documentContext");
             }
@@ -245,27 +243,24 @@ public class KnowledgeDocumentIngestionServiceImpl implements KnowledgeDocumentI
                 knowledgeDocument.getOriginalFilename()
         );
         byte[] prefix = documentStorageService.readPrefix(storagePath, DETECTION_PREFIX_BYTES);
-        DocumentParser parser = documentParserSelector.selectParser(
+        DetectedFileType detectedFileType = documentParserSelector.detectFileType(
                 prefix,
                 knowledgeDocument.getOriginalFilename(),
                 knowledgeDocument.getMimeType(),
                 PipelineSource.KNOWLEDGE
         );
-        return new LoadedDocumentSource(parser, storagePath, fileSize);
+        DocumentParser parser = documentParserSelector.selectParser(detectedFileType);
+        return new LoadedDocumentSource(parser, detectedFileType, storagePath, fileSize);
     }
 
     private ParseResult parseDocument(LoadedDocumentSource loadedSource, KnowledgeDocumentDTO knowledgeDocument) {
-        String mimeType = knowledgeDocument.getMimeType();
-        if (!StringUtils.hasText(mimeType)) {
-            mimeType = "application/octet-stream";
-        }
         return loadedSource.parser().parse(
                 () -> openStoredStream(loadedSource.storagePath()),
-                mimeType,
+                loadedSource.detectedFileType().mimeType(),
                 Map.of(
                         "fileSizeBytes", loadedSource.fileSizeBytes(),
                         "pipelineSource", PipelineSource.KNOWLEDGE,
-                        "fileExtension", getFileExtension(knowledgeDocument.getOriginalFilename()),
+                        "fileExtension", loadedSource.detectedFileType().extension(),
                         "documentCacheKey", buildDocumentCacheKey(knowledgeDocument, loadedSource.storagePath())
                 )
         );
@@ -311,39 +306,6 @@ public class KnowledgeDocumentIngestionServiceImpl implements KnowledgeDocumentI
                     .build());
         }
         return chunks;
-    }
-
-    /**
-     * Builds the document-level context string repeated on every Child row. Per plan §13.5 it
-     * is derived from the document type, keywords and candidate questions produced by the
-     * document LLM; it is generated metadata, never a rewritten document body, and never enters
-     * citation evidence.
-     */
-    private String buildDocumentContext(DocumentEnhancementResult enhancement, KnowledgeDocumentDTO document) {
-        if (enhancement == null) {
-            return null;
-        }
-        List<String> keywords = enhancement.keywords();
-        List<String> questions = enhancement.questions();
-        Map<String, Object> metadata = enhancement.metadata();
-        StringBuilder builder = new StringBuilder();
-        if (metadata != null) {
-            Object docType = metadata.get("doc_type");
-            if (docType instanceof String value && StringUtils.hasText(value)) {
-                builder.append("Document type: ").append(value).append('\n');
-            }
-        }
-        if (keywords != null && !keywords.isEmpty()) {
-            builder.append("Keywords: ").append(String.join(", ", keywords)).append('\n');
-        }
-        if (questions != null && !questions.isEmpty()) {
-            builder.append("Candidate questions:");
-            for (String question : questions) {
-                builder.append("\n- ").append(question);
-            }
-        }
-        String result = builder.toString().trim();
-        return result.isEmpty() ? null : result;
     }
 
     private boolean isCurrentRevision(KnowledgeDocumentDTO document,
@@ -414,6 +376,9 @@ public class KnowledgeDocumentIngestionServiceImpl implements KnowledgeDocumentI
         }
     }
 
-    private record LoadedDocumentSource(DocumentParser parser, String storagePath, long fileSizeBytes) {
+    private record LoadedDocumentSource(DocumentParser parser,
+                                        DetectedFileType detectedFileType,
+                                        String storagePath,
+                                        long fileSizeBytes) {
     }
 }

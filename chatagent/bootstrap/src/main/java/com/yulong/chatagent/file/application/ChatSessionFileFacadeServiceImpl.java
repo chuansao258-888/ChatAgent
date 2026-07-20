@@ -22,8 +22,11 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 import org.springframework.web.multipart.MultipartFile;
 
 import java.io.IOException;
+import java.io.InputStream;
+import java.security.MessageDigest;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.UUID;
 
@@ -67,6 +70,7 @@ public class ChatSessionFileFacadeServiceImpl implements ChatSessionFileFacadeSe
 
         LocalDateTime now = LocalDateTime.now();
         String sessionFileId = UUID.randomUUID().toString();
+        String contentHash = sha256(file);
         String storedPath = null;
 
         try {
@@ -86,6 +90,11 @@ public class ChatSessionFileFacadeServiceImpl implements ChatSessionFileFacadeSe
                 .status("UPLOADED")
                 .parseStatus("PENDING")
                 .metadata("{}")
+                .contentHash(contentHash)
+                .ingestionRevision(com.yulong.chatagent.rag.ingestion.ParentChildIdentity.ingestionRevision(
+                        contentHash,
+                        com.yulong.chatagent.rag.ingestion.ParentChildIdentity.PIPELINE_VERSION))
+                .pipelineVersion(com.yulong.chatagent.rag.ingestion.ParentChildIdentity.PIPELINE_VERSION)
                 .createdAt(now)
                 .updatedAt(now)
                 .build();
@@ -170,10 +179,26 @@ public class ChatSessionFileFacadeServiceImpl implements ChatSessionFileFacadeSe
     }
 
     private ChatSessionFileDTO requireOwnedSessionFile(String sessionId, String sessionFileId) {
-        ChatSessionFileDTO sessionFile = chatSessionFileRepository.findById(sessionFileId);
+        ChatSessionFileDTO sessionFile = chatSessionFileRepository.findByIdForUpdate(sessionFileId);
         if (sessionFile == null || !sessionId.equals(sessionFile.getSessionId())) {
             throw new BizException("Session file not found: " + sessionFileId);
         }
         return sessionFile;
+    }
+
+    private String sha256(MultipartFile file) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            try (InputStream inputStream = file.getInputStream()) {
+                byte[] buffer = new byte[8192];
+                int read;
+                while ((read = inputStream.read(buffer)) != -1) {
+                    digest.update(buffer, 0, read);
+                }
+            }
+            return HexFormat.of().formatHex(digest.digest());
+        } catch (Exception e) {
+            throw new ServiceException("Failed to calculate session file hash");
+        }
     }
 }

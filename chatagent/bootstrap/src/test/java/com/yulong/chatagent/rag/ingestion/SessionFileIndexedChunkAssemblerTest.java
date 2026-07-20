@@ -82,4 +82,45 @@ class SessionFileIndexedChunkAssemblerTest {
                 "VPN access requires MFA."));
         assertThat(document.enabled()).isTrue();
     }
+
+    @Test
+    void shouldAssembleExplicitParentChildEvidenceAndControlledRetrievalText() {
+        ChatSessionFileDTO sessionFile = ChatSessionFileDTO.builder()
+                .id("file-v2")
+                .originalFilename("Operations Playbook.docx")
+                .build();
+        FileChunkDTO chunk = FileChunkDTO.builder()
+                .id("11111111-1111-5111-8111-111111111111")
+                .chunkIndex(1)
+                .content("Escalate to on-call within 15 minutes.")
+                .metadata("{\"sectionPath\":\"Runbook / Escalation\"}")
+                .parentId("parent-1")
+                .parentContent("# Escalation\nEscalate to on-call within 15 minutes.")
+                .documentContext("Document type: manual")
+                .contextPrefix("This passage defines the escalation SLA.")
+                .sourceLocator("Runbook / Escalation > block 1")
+                .ingestionRevision("rev-1")
+                .enabled(true)
+                .build();
+
+        IndexedChunkDocument document = assembler.assemble(
+                "session-1", sessionFile, List.of(chunk)).get(0);
+
+        assertThat(document.contextText()).isNull();
+        assertThat(document.parentId()).isEqualTo("parent-1");
+        assertThat(document.rawParentContent()).startsWith("# Escalation");
+        assertThat(document.documentContext()).isEqualTo("Document type: manual");
+        assertThat(document.contextPrefix()).contains("escalation SLA");
+        assertThat(document.sourceLocator()).isEqualTo("Runbook / Escalation > block 1");
+        assertThat(document.ingestionRevision()).isEqualTo("rev-1");
+        assertThat(document.retrievalText()).isEqualTo(String.join(
+                System.lineSeparator() + System.lineSeparator(),
+                "Document: Operations Playbook.docx",
+                "Section: Runbook / Escalation",
+                "Location: Runbook / Escalation > block 1",
+                "Document context: Document type: manual",
+                "Context prefix: This passage defines the escalation SLA.",
+                "Content: Escalate to on-call within 15 minutes."));
+        assertThat(document.retrievalText()).doesNotContain(chunk.getParentContent());
+    }
 }

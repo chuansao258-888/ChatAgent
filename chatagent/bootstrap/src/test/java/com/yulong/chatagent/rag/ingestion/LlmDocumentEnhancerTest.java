@@ -27,20 +27,30 @@ import static org.mockito.Mockito.when;
 class LlmDocumentEnhancerTest {
 
     @Test
-    void shouldNeverEnhanceSessionPipeline() {
+    void shouldRunRequiredMetadataEnhancementForSessionPipeline() {
         LlmDocumentEnhancer enhancer = new LlmDocumentEnhancer(
                 TestPromptLoader.create(),
                 null,
                 new DocumentEnhancerProperties(),
                 new ObjectMapper()
-        );
+        ) {
+            @Override
+            DocMetaExtractResult runDocMetaExtract(String text) {
+                return new DocMetaExtractResult(
+                        List.of("session"),
+                        List.of("What is in the session note?"),
+                        Map.of("doc_type", "manual", "contains_pii", false));
+            }
+        };
+        ReflectionTestUtils.setField(enhancer, "documentWindowMaxChars", 6000);
         SessionIngestionContext context = SessionIngestionContext.builder()
                 .segments(List.of(new ParseSegment("session note", 0, SegmentType.FULL, Map.of())))
                 .build();
 
         DocumentEnhancementResult result = enhancer.enhance(context);
 
-        assertThat(result).isEqualTo(DocumentEnhancementResult.empty());
+        assertThat(result.keywords()).containsExactly("session");
+        assertThat(result.documentContext()).contains("Document type: manual", "Keywords: session");
     }
 
     @Test

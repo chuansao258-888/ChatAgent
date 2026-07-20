@@ -505,13 +505,18 @@ public class SearchScopeResolver {
         MilvusSearchHit hit = scopedHit.hit();
         Integer chunkIndex = hit.chunkIndex() >= 0 ? hit.chunkIndex() : null;
         String sectionPath = hit.sectionPath();
-        if (scopedHit.sourceType() == RagSourceType.SESSION_FILE && !StringUtils.hasText(sectionPath) && chunkIndex != null) {
-            // 会话文件的解析结果不一定有章节路径；用 chunk[n] 给模型和引用面板一个可读位置。
+        if (scopedHit.sourceType() == RagSourceType.SESSION_FILE
+                && !StringUtils.hasText(sectionPath)
+                && !StringUtils.hasText(hit.parentId())
+                && !StringUtils.hasText(hit.sourceLocator())
+                && chunkIndex != null) {
+            // Historical single-layer rows have no parser locator or Parent identity; retain
+            // their old readable location without inventing chunk[n] for new v2 evidence rows.
             sectionPath = "chunk[" + chunkIndex + "]";
         }
-        String content = scopedHit.sourceType() == RagSourceType.KNOWLEDGE_BASE
-                ? hit.content()
-                : (StringUtils.hasText(hit.content()) ? hit.content() : hit.retrievalText());
+        // Raw Child content is the only evidence/citation authority. retrievalText may contain
+        // generated documentContext/contextPrefix and is retained only as rerank context.
+        String content = hit.content();
         Double finalScore = rerankedHit.score();
         String scoreType = normalizeScoreType(rerankedHit.scoreType(), finalScore);
 

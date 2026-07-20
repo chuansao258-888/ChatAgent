@@ -150,7 +150,7 @@ class SegmentAwareChunkerRouterParentChildTest {
         assertThatThrownBy(() -> router.chunkParentChild(
                 "rev-1", RagSourceType.KNOWLEDGE_BASE, "kb-1", "doc-1", pageSegments))
                 .isInstanceOf(UnsupportedOperationException.class)
-                .hasMessageContaining("PHASE-01");
+                .hasMessageContaining("current phase");
     }
 
     @Test
