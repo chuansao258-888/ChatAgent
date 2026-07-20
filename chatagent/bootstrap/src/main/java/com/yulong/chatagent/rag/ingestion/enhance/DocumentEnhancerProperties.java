@@ -13,7 +13,7 @@ import org.springframework.stereotype.Component;
 public class DocumentEnhancerProperties {
 
     private boolean enabled = false;
-    private String modelId;
+    private String modelId = "";
     private String promptVersion = "v1";
     private int shortDocCharLimit = 12_000;
     private int mapWindowMaxChars = 6_000;

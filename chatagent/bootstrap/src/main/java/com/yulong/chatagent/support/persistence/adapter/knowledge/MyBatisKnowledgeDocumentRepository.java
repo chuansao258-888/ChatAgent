@@ -31,6 +31,11 @@ public class MyBatisKnowledgeDocumentRepository implements KnowledgeDocumentRepo
     }
 
     @Override
+    public KnowledgeDocumentDTO findByIdForUpdate(String id) {
+        return knowledgeDocumentMapper.selectByIdForUpdate(id);
+    }
+
+    @Override
     public boolean save(KnowledgeDocumentDTO knowledgeDocument) {
         return knowledgeDocumentMapper.insert(knowledgeDocument) > 0;
     }

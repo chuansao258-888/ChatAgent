@@ -13,7 +13,6 @@ import com.yulong.chatagent.mq.outbox.OutboxEventPublisher;
 import com.yulong.chatagent.mq.support.MqMessageIdentity;
 import com.yulong.chatagent.rag.ingestion.KnowledgeDocumentIngestionService;
 import com.yulong.chatagent.rag.parser.FileTypeDetector;
-import com.yulong.chatagent.rag.retrieve.KnowledgeDocumentSignalService;
 import com.yulong.chatagent.rag.application.DocumentStorageService;
 import com.yulong.chatagent.rag.vector.milvus.KnowledgeBaseMilvusIndexer;
 import com.yulong.chatagent.support.dto.KnowledgeBaseDTO;
@@ -69,16 +68,10 @@ class KnowledgeDocumentFacadeServiceImplTest {
     private KnowledgeBaseMilvusIndexer knowledgeBaseMilvusIndexer;
 
     @Mock
-    private KnowledgeDocumentStatusSseService knowledgeDocumentStatusSseService;
-
-    @Mock
     private ResourceAccessGuard resourceAccessGuard;
 
     @Mock
     private OutboxEventPublisher outboxEventPublisher;
-
-    @Mock
-    private KnowledgeDocumentSignalService knowledgeDocumentSignalService;
 
     private ChatAgentMqProperties mqProperties;
     private final FileTypeDetector fileTypeDetector = new FileTypeDetector();
@@ -96,10 +89,8 @@ class KnowledgeDocumentFacadeServiceImplTest {
                 documentStorageService,
                 knowledgeDocumentIngestionService,
                 knowledgeBaseMilvusIndexer,
-                knowledgeDocumentStatusSseService,
                 resourceAccessGuard,
                 mqProperties,
-                knowledgeDocumentSignalService,
                 fileTypeDetector
         );
     }
@@ -151,7 +142,7 @@ class KnowledgeDocumentFacadeServiceImplTest {
     }
 
     @Test
-    void shouldClearExistingIndexedContentBeforeReingestingReplacementDocument() throws IOException {
+    void shouldLeaveReplacementCleanupToIngestionStateOwner() throws IOException {
         LoginUser adminUser = LoginUser.builder()
                 .userId("admin-1")
                 .role("admin")
@@ -162,14 +153,16 @@ class KnowledgeDocumentFacadeServiceImplTest {
                 .id("kb-1")
                 .status("ACTIVE")
                 .build());
-        when(knowledgeDocumentRepository.findById("doc-1")).thenReturn(KnowledgeDocumentDTO.builder()
+        KnowledgeDocumentDTO existing = KnowledgeDocumentDTO.builder()
                 .id("doc-1")
                 .knowledgeBaseId("kb-1")
                 .storagePath("knowledge-bases/kb-1/doc-1/old.md")
                 .parseStatus("COMPLETED")
                 .retryCount(1)
                 .createdAt(LocalDateTime.now().minusDays(1))
-                .build());
+                .build();
+        when(knowledgeDocumentRepository.findById("doc-1")).thenReturn(existing);
+        when(knowledgeDocumentRepository.findByIdForUpdate("doc-1")).thenReturn(existing);
         when(documentStorageService.saveKnowledgeDocument(eq("kb-1"), eq("doc-1"), any()))
                 .thenReturn("knowledge-bases/kb-1/doc-1/new.md");
         when(knowledgeDocumentRepository.update(any())).thenReturn(true);
@@ -183,10 +176,9 @@ class KnowledgeDocumentFacadeServiceImplTest {
 
         facadeService.replaceKnowledgeDocument("kb-1", "doc-1", file);
 
-        InOrder inOrder = inOrder(knowledgeChunkRepository, knowledgeBaseMilvusIndexer, knowledgeDocumentIngestionService);
-        inOrder.verify(knowledgeChunkRepository).deleteByKnowledgeDocumentId("doc-1");
-        inOrder.verify(knowledgeBaseMilvusIndexer).deleteByKnowledgeDocumentId("doc-1");
-        inOrder.verify(knowledgeDocumentIngestionService).ingest(eq("kb-1"), any(KnowledgeDocumentDTO.class));
+        verify(knowledgeChunkRepository, never()).deleteByKnowledgeDocumentId("doc-1");
+        verify(knowledgeBaseMilvusIndexer, never()).deleteByKnowledgeDocumentId("doc-1");
+        verify(knowledgeDocumentIngestionService).ingest(eq("kb-1"), any(KnowledgeDocumentDTO.class));
         verify(knowledgeDocumentRepository).update(any(KnowledgeDocumentDTO.class));
     }
 
@@ -274,13 +266,15 @@ class KnowledgeDocumentFacadeServiceImplTest {
                 .id("kb-1")
                 .status("ACTIVE")
                 .build());
-        when(knowledgeDocumentRepository.findById("doc-1")).thenReturn(KnowledgeDocumentDTO.builder()
+        KnowledgeDocumentDTO existing = KnowledgeDocumentDTO.builder()
                 .id("doc-1")
                 .knowledgeBaseId("kb-1")
                 .storagePath("knowledge-bases/kb-1/doc-1/old.pdf")
                 .parseStatus("COMPLETED")
                 .createdAt(LocalDateTime.now().minusDays(1))
-                .build());
+                .build();
+        when(knowledgeDocumentRepository.findById("doc-1")).thenReturn(existing);
+        when(knowledgeDocumentRepository.findByIdForUpdate("doc-1")).thenReturn(existing);
         when(documentStorageService.saveKnowledgeDocument(eq("kb-1"), eq("doc-1"), any()))
                 .thenReturn("knowledge-bases/kb-1/doc-1/new.pdf");
         when(knowledgeDocumentRepository.update(any())).thenReturn(true);
@@ -296,13 +290,16 @@ class KnowledgeDocumentFacadeServiceImplTest {
         facadeService.replaceKnowledgeDocument("kb-1", "doc-1", file);
 
         String expectedContentHash = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(content));
+        String expectedRevision = com.yulong.chatagent.rag.ingestion.ParentChildIdentity.ingestionRevision(
+                expectedContentHash,
+                com.yulong.chatagent.rag.ingestion.ParentChildIdentity.PIPELINE_VERSION);
         verify(outboxEventPublisher).publish(
                 eq("knowledge.ingest"),
                 eq(mqProperties.getExchanges().getChatDirect()),
                 eq(mqProperties.getRoutingKeys().getIngestTask()),
                 any(),
                 argThat((MqMessageIdentity identity) -> {
-                    assertThat(identity.idempotencyKey()).isEqualTo("doc-1:" + expectedContentHash);
+                    assertThat(identity.idempotencyKey()).isEqualTo("doc-1:" + expectedRevision);
                     return true;
                 })
         );
@@ -327,7 +324,7 @@ class KnowledgeDocumentFacadeServiceImplTest {
 
         byte[] content = "same knowledge content".getBytes();
         String existingHash = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(content));
-        when(knowledgeDocumentRepository.findById("doc-1")).thenReturn(KnowledgeDocumentDTO.builder()
+        KnowledgeDocumentDTO existing = KnowledgeDocumentDTO.builder()
                 .id("doc-1")
                 .knowledgeBaseId("kb-1")
                 .storagePath("knowledge-bases/kb-1/doc-1/source.pdf")
@@ -336,7 +333,8 @@ class KnowledgeDocumentFacadeServiceImplTest {
                 .indexedAt(LocalDateTime.now().minusMinutes(1))
                 .createdAt(LocalDateTime.now().minusDays(1))
                 .updatedAt(LocalDateTime.now().minusMinutes(1))
-                .build());
+                .build();
+        when(knowledgeDocumentRepository.findById("doc-1")).thenReturn(existing);
 
         MockMultipartFile file = new MockMultipartFile(
                 "file",
@@ -367,7 +365,7 @@ class KnowledgeDocumentFacadeServiceImplTest {
                 .id("kb-1")
                 .status("ACTIVE")
                 .build());
-        when(knowledgeDocumentRepository.findById("doc-1")).thenReturn(KnowledgeDocumentDTO.builder()
+        when(knowledgeDocumentRepository.findByIdForUpdate("doc-1")).thenReturn(KnowledgeDocumentDTO.builder()
                 .id("doc-1")
                 .knowledgeBaseId("kb-1")
                 .storagePath("knowledge-bases/kb-1/doc-1/source.pdf")
@@ -383,7 +381,6 @@ class KnowledgeDocumentFacadeServiceImplTest {
         inOrder.verify(knowledgeBaseMilvusIndexer).deleteByKnowledgeDocumentId("doc-1");
         inOrder.verify(knowledgeDocumentRepository).deleteById("doc-1");
         inOrder.verify(documentStorageService).deleteFile("knowledge-bases/kb-1/doc-1/source.pdf");
-        verify(knowledgeDocumentSignalService).evictCache("doc-1");
         verify(knowledgeDocumentIngestionService, never()).ingest(eq("kb-1"), any(KnowledgeDocumentDTO.class));
     }
 }

@@ -25,6 +25,13 @@ export interface CitationMetadata {
   score?: number | null;
   scoreType?: "reranker" | "fallback" | "retrieval" | "filtered";
   isFallback?: boolean;
+  // Evidence-preserving Parent/Child citation fields (ADR 0009 / PHASE-01). Optional so
+  // historical assistant messages that predate the refactor still render through
+  // sectionPath/chunkIndex. New citations populate sourceLocator and prefer it for the
+  // source-panel label.
+  childId?: string;
+  parentId?: string;
+  sourceLocator?: string;
 }
 
 export interface AgentTraceMetadata {

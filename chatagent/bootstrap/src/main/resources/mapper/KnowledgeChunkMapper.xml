@@ -14,6 +14,12 @@
         <result property="enabled" column="enabled" jdbcType="BOOLEAN"/>
         <result property="createdAt" column="created_at" jdbcType="TIMESTAMP"/>
         <result property="updatedAt" column="updated_at" jdbcType="TIMESTAMP"/>
+        <result property="parentId" column="parent_id" jdbcType="VARCHAR"/>
+        <result property="parentContent" column="parent_content" jdbcType="VARCHAR"/>
+        <result property="documentContext" column="document_context" jdbcType="VARCHAR"/>
+        <result property="contextPrefix" column="context_prefix" jdbcType="VARCHAR"/>
+        <result property="sourceLocator" column="source_locator" jdbcType="VARCHAR"/>
+        <result property="ingestionRevision" column="ingestion_revision" jdbcType="VARCHAR"/>
     </resultMap>
 
     <insert id="insert" parameterType="com.yulong.chatagent.support.dto.KnowledgeChunkDTO">
@@ -26,7 +32,13 @@
          metadata,
          enabled,
          created_at,
-         updated_at)
+         updated_at,
+         parent_id,
+         parent_content,
+         document_context,
+         context_prefix,
+         source_locator,
+         ingestion_revision)
         VALUES (CAST(#{id} AS uuid),
                 CAST(#{knowledgeDocumentId} AS uuid),
                 #{chunkIndex},
@@ -35,7 +47,13 @@
                 CAST(#{metadata} AS jsonb),
                 #{enabled},
                 #{createdAt},
-                #{updatedAt})
+                #{updatedAt},
+                #{parentId},
+                #{parentContent},
+                #{documentContext},
+                #{contextPrefix},
+                #{sourceLocator},
+                #{ingestionRevision})
     </insert>
 
     <select id="selectByKnowledgeDocumentId" resultMap="BaseResultMap">
@@ -47,7 +65,13 @@
                metadata::text AS metadata,
                enabled,
                created_at,
-               updated_at
+               updated_at,
+               parent_id,
+               parent_content,
+               document_context,
+               context_prefix,
+               source_locator,
+               ingestion_revision
         FROM knowledge_chunk
         WHERE knowledge_document_id = CAST(#{knowledgeDocumentId} AS uuid)
         ORDER BY chunk_index ASC

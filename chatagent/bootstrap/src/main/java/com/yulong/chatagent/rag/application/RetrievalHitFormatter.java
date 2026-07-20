@@ -137,7 +137,9 @@ public class RetrievalHitFormatter {
 
     private boolean shouldIncludeInPrompt(RetrievalHit hit) {
         // filtered 命中可以保留在内部流程中，但不能出现在给模型的证据块里。
-        return hit != null && !"filtered".equals(hit.scoreType());
+        return hit != null
+                && !"filtered".equals(hit.scoreType())
+                && StringUtils.hasText(hit.content());
     }
 
     /**
@@ -147,18 +149,20 @@ public class RetrievalHitFormatter {
         List<String> lines = new ArrayList<>();
         // 第一行必须稳定包含 [n] 和 Source，模型引用时就用这个编号。
         lines.add("[" + citationNumber + "] Source: " + buildSourceLabel(hit));
+        if (StringUtils.hasText(hit.sourceLocator())) {
+            // sourceLocator 是 parser 派生的原文位置（PDF 页/slide/section/range），
+            // 让模型在回答中给出可核对的定位，而不只是 chunk 序号。
+            lines.add("Location: " + hit.sourceLocator());
+        }
         if (StringUtils.hasText(hit.sectionPath())) {
             lines.add("Section: " + hit.sectionPath());
         }
-        if (StringUtils.hasText(hit.contextText())) {
-            // contextText 通常是父章节/相邻片段等上下文，帮助模型理解 chunk 的位置和语义。
+        lines.add("Matched Passage:\n" + hit.content());
+        if (StringUtils.hasText(hit.parentContent())) {
+            lines.add("Evidence Context:\n" + hit.parentContent());
+        } else if (StringUtils.hasText(hit.contextText())) {
+            // Session rows retain their legacy raw/structural context until PHASE-02.
             lines.add("Chunk Context:\n" + hit.contextText());
-        }
-        if (StringUtils.hasText(hit.content())) {
-            lines.add("Chunk Content:\n" + hit.content());
-        } else {
-            // 即使正文为空也保留字段名，保证 prompt 结构稳定，便于模型和测试断言处理。
-            lines.add("Chunk Content:\n");
         }
         return String.join("\n", lines);
     }
@@ -166,6 +170,8 @@ public class RetrievalHitFormatter {
     private CitationMetadata toCitationMetadata(RetrievalHit hit) {
         // CitationMetadata 是最终 assistant message.metadata.citations 的元素，
         // 前端可以用它渲染来源名称、章节、snippet、分数和 fallback 状态。
+        // Parent/Child 身份与 sourceLocator 为新 citation 提供精确原文溯源；
+        // 历史消息仍可通过 sectionPath/chunkIndex 渲染（additive optional 字段）。
         return new CitationMetadata(
                 hit.sourceType(),
                 hit.sourceId(),
@@ -176,13 +182,17 @@ public class RetrievalHitFormatter {
                 buildSnippet(hit),
                 hit.score(),
                 hit.scoreType(),
-                hit.isFallback()
+                hit.isFallback(),
+                hit.childId(),
+                hit.parentId(),
+                hit.sourceLocator()
         );
     }
 
     private String buildSnippet(RetrievalHit hit) {
-        // snippet 优先取 chunk 正文；如果正文为空，再退回 contextText。
-        String snippet = StringUtils.hasText(hit.content()) ? hit.content() : hit.contextText();
+        // RAG-AC-019: citation snippet 只能来自原始 Child 正文。空 Child 不允许回退到
+        // 生成的 contextText/contextPrefix，否则生成内容会冒充原文证据。
+        String snippet = hit.content();
         if (!StringUtils.hasText(snippet)) {
             return "";
         }

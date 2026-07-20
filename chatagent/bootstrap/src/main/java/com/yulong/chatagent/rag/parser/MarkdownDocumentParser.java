@@ -2,20 +2,19 @@ package com.yulong.chatagent.rag.parser;
 
 import org.springframework.stereotype.Component;
 
-import java.io.BufferedReader;
 import java.io.InputStream;
-import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Supplier;
-import java.util.stream.Collectors;
 
 /**
  * Parser for markdown uploads that preserves the original markdown content.
  */
 @Component
 public class MarkdownDocumentParser implements DocumentParser {
+
+    private static final String MARKDOWN_LOCATOR = "Markdown document";
 
     private static final Map<String, Object> MARKDOWN_METADATA = Map.of(
             "contentFormat", "MARKDOWN",
@@ -35,7 +34,7 @@ public class MarkdownDocumentParser implements DocumentParser {
 
         String text = new String(content, StandardCharsets.UTF_8);
         return ParseResult.builder()
-                .segments(List.of(new ParseSegment(text, 0, SegmentType.FULL, MARKDOWN_METADATA)))
+                .segments(List.of(new ParseSegment(text, 0, SegmentType.FULL, MARKDOWN_LOCATOR, MARKDOWN_METADATA)))
                 .parserType(ParserType.MARKDOWN.getType())
                 .build();
     }
@@ -46,11 +45,9 @@ public class MarkdownDocumentParser implements DocumentParser {
             if (stream == null) {
                 return ParseResult.ofText("");
             }
-            String text = new BufferedReader(new InputStreamReader(stream, StandardCharsets.UTF_8))
-                    .lines()
-                    .collect(Collectors.joining("\n"));
+            String text = new String(stream.readAllBytes(), StandardCharsets.UTF_8);
             return ParseResult.builder()
-                    .segments(List.of(new ParseSegment(text, 0, SegmentType.FULL, MARKDOWN_METADATA)))
+                    .segments(List.of(new ParseSegment(text, 0, SegmentType.FULL, MARKDOWN_LOCATOR, MARKDOWN_METADATA)))
                     .parserType(ParserType.MARKDOWN.getType())
                     .build();
         } catch (Exception e) {
@@ -60,8 +57,8 @@ public class MarkdownDocumentParser implements DocumentParser {
 
     @Override
     public String extractText(InputStream stream, String fileName) {
-        try (BufferedReader reader = new BufferedReader(new InputStreamReader(stream, StandardCharsets.UTF_8))) {
-            return reader.lines().collect(Collectors.joining("\n"));
+        try {
+            return new String(stream.readAllBytes(), StandardCharsets.UTF_8);
         } catch (Exception e) {
             throw new RuntimeException("Failed to parse markdown file: " + fileName, e);
         }

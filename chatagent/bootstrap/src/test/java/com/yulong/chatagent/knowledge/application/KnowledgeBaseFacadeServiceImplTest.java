@@ -11,7 +11,6 @@ import com.yulong.chatagent.knowledge.model.vo.KnowledgeBaseVO;
 import com.yulong.chatagent.knowledge.port.KnowledgeBaseRepository;
 import com.yulong.chatagent.knowledge.port.KnowledgeChunkRepository;
 import com.yulong.chatagent.knowledge.port.KnowledgeDocumentRepository;
-import com.yulong.chatagent.rag.retrieve.KnowledgeDocumentSignalService;
 import com.yulong.chatagent.rag.application.DocumentStorageService;
 import com.yulong.chatagent.rag.vector.milvus.KnowledgeBaseMilvusIndexer;
 import com.yulong.chatagent.support.dto.KnowledgeBaseDTO;
@@ -60,9 +59,6 @@ class KnowledgeBaseFacadeServiceImplTest {
     private KnowledgeBaseMilvusIndexer knowledgeBaseMilvusIndexer;
 
     @Mock
-    private KnowledgeDocumentSignalService knowledgeDocumentSignalService;
-
-    @Mock
     private DocumentStorageService documentStorageService;
 
     @Mock
@@ -80,7 +76,6 @@ class KnowledgeBaseFacadeServiceImplTest {
                 knowledgeDocumentRepository,
                 knowledgeChunkRepository,
                 knowledgeBaseMilvusIndexer,
-                knowledgeDocumentSignalService,
                 documentStorageService,
                 new KnowledgeBaseConverter(),
                 resourceAccessGuard
@@ -154,18 +149,20 @@ class KnowledgeBaseFacadeServiceImplTest {
                 .updatedAt(LocalDateTime.now().minusDays(1))
                 .build();
         when(resourceAccessGuard.assertCanManageKnowledgeBase(adminUser, "kb-1")).thenReturn(knowledgeBase);
-        when(knowledgeDocumentRepository.findByKnowledgeBaseId("kb-1")).thenReturn(List.of(
-                KnowledgeDocumentDTO.builder()
+        KnowledgeDocumentDTO documentOne = KnowledgeDocumentDTO.builder()
                         .id("doc-1")
                         .knowledgeBaseId("kb-1")
                         .storagePath("knowledge-bases/kb-1/doc-1/a.pdf")
-                        .build(),
-                KnowledgeDocumentDTO.builder()
+                        .build();
+        KnowledgeDocumentDTO documentTwo = KnowledgeDocumentDTO.builder()
                         .id("doc-2")
                         .knowledgeBaseId("kb-1")
                         .storagePath("knowledge-bases/kb-1/doc-2/b.pdf")
-                        .build()
-        ));
+                        .build();
+        when(knowledgeDocumentRepository.findByKnowledgeBaseId("kb-1"))
+                .thenReturn(List.of(documentOne, documentTwo));
+        when(knowledgeDocumentRepository.findByIdForUpdate("doc-1")).thenReturn(documentOne);
+        when(knowledgeDocumentRepository.findByIdForUpdate("doc-2")).thenReturn(documentTwo);
         when(knowledgeDocumentRepository.deleteById("doc-1")).thenReturn(true);
         when(knowledgeDocumentRepository.deleteById("doc-2")).thenReturn(true);
         when(knowledgeBaseRepository.deleteById("kb-1")).thenReturn(true);
@@ -176,7 +173,6 @@ class KnowledgeBaseFacadeServiceImplTest {
                 knowledgeChunkRepository,
                 knowledgeDocumentRepository,
                 knowledgeBaseMilvusIndexer,
-                knowledgeDocumentSignalService,
                 agentKnowledgeBaseRepository,
                 intentKnowledgeBaseRepository,
                 knowledgeBaseRepository,
@@ -190,7 +186,6 @@ class KnowledgeBaseFacadeServiceImplTest {
         inOrder.verify(agentKnowledgeBaseRepository).deleteByKnowledgeBaseId("kb-1");
         inOrder.verify(intentKnowledgeBaseRepository).deleteByKnowledgeBaseId("kb-1");
         inOrder.verify(knowledgeBaseRepository).deleteById("kb-1");
-        inOrder.verify(knowledgeDocumentSignalService).evictCaches(List.of("doc-1", "doc-2"));
         inOrder.verify(documentStorageService).deleteFile("knowledge-bases/kb-1/doc-1/a.pdf");
         inOrder.verify(documentStorageService).deleteFile("knowledge-bases/kb-1/doc-2/b.pdf");
         verify(documentStorageService, never()).deleteFile((String) null);

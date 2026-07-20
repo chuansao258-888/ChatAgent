@@ -20,5 +20,4 @@ public interface KnowledgeDocumentFacadeService {
 
     void ingestKnowledgeDocument(KnowledgeDocumentDTO document);
 
-    void markIngestionFailed(String documentId, String error);
 }

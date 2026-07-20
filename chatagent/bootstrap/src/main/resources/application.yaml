@@ -293,27 +293,18 @@ chatagent: # Groups chatagent configuration.
         max-pool-size: 2 # Sets the upper bound for max pool size under vdp vlm.
         queue-capacity: 0 # Sets queue capacity for vdp vlm.
         failure-placeholder: "" # Sets failure placeholder for vdp vlm.
-    retrieval: # Groups retrieval configuration.
-      document-signals: # Groups document signals configuration.
-        cache-ttl-minutes: 30 # Sets the cache time-to-live in minutes for retrieval document signals.
     ingestion: # Groups ingestion configuration.
+      document-window-max-chars: 6000 # Bounds required document LLM windows and oversized Parent formation.
       document-enhancer: # Groups document enhancer configuration.
-        enabled: true # Controls whether ingestion document enhancer is enabled.
-        model-id: "" # Selects model id for ingestion document enhancer.
+        model-id: "${chat.routing.default-model}" # Uses the effective default chat model and persists that id as provenance.
         prompt-version: v2 # Sets the prompt version identifier for ingestion document enhancer.
-        short-doc-char-limit: 12000 # Sets short doc char limit for ingestion document enhancer.
-        map-window-max-chars: 6000 # Sets the upper bound for map window max chars under ingestion document enhancer.
         max-keywords: 10 # Sets the upper bound for max keywords under ingestion document enhancer.
         max-questions: 5 # Sets the upper bound for max questions under ingestion document enhancer.
         max-keyword-chars: 80 # Sets the upper bound for max keyword chars under ingestion document enhancer.
         max-question-chars: 180 # Sets the upper bound for max question chars under ingestion document enhancer.
-        min-enhanced-length-ratio: 0.5 # Sets the lower bound for min enhanced length ratio under ingestion document enhancer.
-        max-enhanced-length-ratio: 2.0 # Sets the upper bound for max enhanced length ratio under ingestion document enhancer.
       contextual-enricher: # Groups contextual enricher configuration.
-        enabled: true # Controls whether ingestion contextual enricher is enabled.
-        model-id: "" # Selects model id for ingestion contextual enricher.
-        max-chunks-per-file: 12 # Sets the upper bound for max chunks per file under ingestion contextual enricher.
-        min-chunk-chars: 160 # Sets the lower bound for min chunk chars under ingestion contextual enricher.
+        model-id: "${chat.routing.default-model}" # Uses the effective default chat model and persists that id as provenance.
+        prompt-version: v2 # Sets the prompt version persisted with contextual Child artifacts.
         max-context-chars: 600 # Sets the upper bound for max context chars under ingestion contextual enricher.
   mq: # Groups mq configuration.
     enabled: true # Controls whether chatagent mq is enabled.

@@ -17,6 +17,8 @@ public interface KnowledgeDocumentMapper {
 
     KnowledgeDocumentDTO selectById(@Param("id") String id);
 
+    KnowledgeDocumentDTO selectByIdForUpdate(@Param("id") String id);
+
     int updateById(KnowledgeDocumentDTO knowledgeDocument);
 
     int deleteById(@Param("id") String id);

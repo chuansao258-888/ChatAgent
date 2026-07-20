@@ -5,8 +5,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.yulong.chatagent.eval.v2.EvalArtifactWriter;
 import com.yulong.chatagent.rag.embedding.OllamaEmbeddingClient;
 import com.yulong.chatagent.rag.retrieve.KnowledgeBaseSimilaritySearcher;
-import com.yulong.chatagent.rag.retrieve.KnowledgeDocumentSignalService;
 import com.yulong.chatagent.rag.retrieve.NoopRetrievalReranker;
+import com.yulong.chatagent.rag.retrieve.ParentAwareRetrievalFinalizer;
 import com.yulong.chatagent.rag.vector.milvus.KnowledgeBaseMilvusIndexService;
 import com.yulong.chatagent.rag.vector.milvus.model.KnowledgeBaseMilvusChunkDocument;
 import org.junit.jupiter.api.Test;
@@ -207,8 +207,6 @@ class RagRetrievalExportRunnerTest {
         OllamaEmbeddingClient embeddingClient = mock(OllamaEmbeddingClient.class);
         when(embeddingClient.embed(org.mockito.ArgumentMatchers.anyString()))
                 .thenAnswer(invocation -> EvalOwnedKnowledgeBaseFixture.embedText(invocation.getArgument(0)));
-        KnowledgeDocumentSignalService signalService = mock(KnowledgeDocumentSignalService.class);
-        when(signalService.attachSignals(anyList())).thenAnswer(invocation -> invocation.getArgument(0));
         ObjectProvider<KnowledgeBaseMilvusIndexService> provider = mock(ObjectProvider.class);
         when(provider.getIfAvailable()).thenReturn(fixture);
         return new KnowledgeBaseSimilaritySearcher(
@@ -216,8 +214,8 @@ class RagRetrievalExportRunnerTest {
                 config.topK(),
                 config.candidateK(),
                 config.rrfK(),
-                signalService,
                 new NoopRetrievalReranker(),
+                new ParentAwareRetrievalFinalizer(),
                 provider
         );
     }

@@ -13,7 +13,7 @@ milvus: # Groups milvus configuration.
   enabled: true # Controls whether milvus is enabled.
   bm25-enabled: true # Controls whether bm25 is enabled for milvus.
   knowledge-base: # Groups knowledge base configuration.
-    collection: chat_knowledge_chunk_eval_bm25_v3 # Names the collection resource for milvus knowledge base.
+    collection: chat_knowledge_parent_child_v2_eval # Isolates the Phase-01 v2 knowledge schema from normal runtime.
 
 chatagent: # Groups chatagent configuration.
   mq: # Groups mq configuration.

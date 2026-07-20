@@ -2,7 +2,6 @@ package com.yulong.chatagent.mq.consumer;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.rabbitmq.client.Channel;
-import com.yulong.chatagent.knowledge.port.KnowledgeChunkRepository;
 import com.yulong.chatagent.knowledge.port.KnowledgeDocumentRepository;
 import com.yulong.chatagent.mq.config.ChatAgentMqProperties;
 import com.yulong.chatagent.mq.lock.DistributedLockManager;
@@ -12,7 +11,6 @@ import com.yulong.chatagent.mq.support.MqMessageIdentity;
 import com.yulong.chatagent.mq.support.RabbitMqMessagePublisher;
 import com.yulong.chatagent.rag.ingestion.KnowledgeDocumentIngestionService;
 import com.yulong.chatagent.rag.ingestion.RetryableKnowledgeDocumentIngestionException;
-import com.yulong.chatagent.rag.vector.milvus.KnowledgeBaseMilvusIndexer;
 import com.yulong.chatagent.support.dto.KnowledgeDocumentDTO;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.amqp.core.Message;
@@ -37,8 +35,6 @@ public class KnowledgeIngestTaskListener extends AbstractRetryingMqConsumer<Know
     private final ObjectMapper objectMapper;
     private final ChatAgentMqProperties properties;
     private final KnowledgeDocumentRepository knowledgeDocumentRepository;
-    private final KnowledgeChunkRepository knowledgeChunkRepository;
-    private final KnowledgeBaseMilvusIndexer knowledgeBaseMilvusIndexer;
     private final KnowledgeDocumentIngestionService knowledgeDocumentIngestionService;
 
     public KnowledgeIngestTaskListener(ObjectMapper objectMapper,
@@ -47,15 +43,11 @@ public class KnowledgeIngestTaskListener extends AbstractRetryingMqConsumer<Know
                                        DistributedLockManager distributedLockManager,
                                        LockWatchdog lockWatchdog,
                                        KnowledgeDocumentRepository knowledgeDocumentRepository,
-                                       KnowledgeChunkRepository knowledgeChunkRepository,
-                                       KnowledgeBaseMilvusIndexer knowledgeBaseMilvusIndexer,
                                        KnowledgeDocumentIngestionService knowledgeDocumentIngestionService) {
         super(properties, rabbitMqMessagePublisher, distributedLockManager, lockWatchdog);
         this.objectMapper = objectMapper;
         this.properties = properties;
         this.knowledgeDocumentRepository = knowledgeDocumentRepository;
-        this.knowledgeChunkRepository = knowledgeChunkRepository;
-        this.knowledgeBaseMilvusIndexer = knowledgeBaseMilvusIndexer;
         this.knowledgeDocumentIngestionService = knowledgeDocumentIngestionService;
     }
 
@@ -98,33 +90,39 @@ public class KnowledgeIngestTaskListener extends AbstractRetryingMqConsumer<Know
 
     @Override
     protected void processTask(KnowledgeIngestTaskPayload payload, MqMessageIdentity identity) {
-        KnowledgeDocumentDTO knowledgeDocument = loadDocument(payload);
-        if (payload.clearExistingContentFirst()) {
-            // 重新入库时先清旧 chunk 和 Milvus 向量，避免同一文档重复检索出旧内容。
-            knowledgeChunkRepository.deleteByKnowledgeDocumentId(knowledgeDocument.getId());
-            knowledgeBaseMilvusIndexer.deleteByKnowledgeDocumentId(knowledgeDocument.getId());
-        }
-        // ingestSync 是真正的同步入库流程；MQ 只是把这个耗时动作异步化。
-        knowledgeDocumentIngestionService.ingestSync(payload.knowledgeBaseId(), knowledgeDocument);
-        log.info("Knowledge ingest task processed: eventId={}, documentId={}",
-                identity.eventId(), knowledgeDocument.getId());
-    }
-
-    private KnowledgeDocumentDTO loadDocument(KnowledgeIngestTaskPayload payload) {
-        if (payload == null || !StringUtils.hasText(payload.knowledgeBaseId()) || !StringUtils.hasText(payload.documentId())) {
+        if (payload == null
+                || !StringUtils.hasText(payload.knowledgeBaseId())
+                || !StringUtils.hasText(payload.documentId())
+                || !StringUtils.hasText(payload.ingestionRevision())) {
             throw new IllegalArgumentException("Invalid knowledge ingest payload");
         }
-        // 当前是单库场景：文档缺失/已删除/知识库不匹配不是临时错误，重试也不会恢复，所以直接终局失败。
+        // PHASE-01 (RAG-DEC-025 / RAG-AC-024): a stale-revision, missing or deleted task is
+        // ACK + SKIP — return without invoking ingestion. The newer revision or the delete
+        // is the authoritative state; replaying an old task must not overwrite it.
         KnowledgeDocumentDTO knowledgeDocument = knowledgeDocumentRepository.findById(payload.documentId());
         if (knowledgeDocument == null) {
-            throw new IllegalArgumentException("Knowledge document not found: " + payload.documentId());
+            log.info("Knowledge ingest task skipped (document missing): eventId={}, documentId={}",
+                    identity.eventId(), payload.documentId());
+            return;
         }
         if (Boolean.TRUE.equals(knowledgeDocument.getDeleted())) {
-            throw new IllegalArgumentException("Knowledge document is deleted: " + payload.documentId());
+            log.info("Knowledge ingest task skipped (document deleted): eventId={}, documentId={}",
+                    identity.eventId(), payload.documentId());
+            return;
         }
         if (!payload.knowledgeBaseId().equals(knowledgeDocument.getKnowledgeBaseId())) {
-            throw new IllegalArgumentException("Knowledge document does not belong to knowledge base: " + payload.documentId());
+            throw new IllegalArgumentException(
+                    "Knowledge document does not belong to payload knowledge base: " + payload.documentId());
         }
-        return knowledgeDocument;
+        if (!payload.ingestionRevision().equals(knowledgeDocument.getIngestionRevision())) {
+            log.info("Knowledge ingest task skipped (stale revision): eventId={}, documentId={}, payloadRevision={}, currentRevision={}",
+                    identity.eventId(), payload.documentId(), payload.ingestionRevision(), knowledgeDocument.getIngestionRevision());
+            return;
+        }
+        // PHASE-01: cleanup is owned by the ingestion state owner under a revision-scoped
+        // replace; the transport layer no longer deletes chunks/index before ingestion.
+        knowledgeDocumentIngestionService.ingestSync(payload.knowledgeBaseId(), knowledgeDocument);
+        log.info("Knowledge ingest task processed: eventId={}, documentId={}, revision={}",
+                identity.eventId(), payload.documentId(), payload.ingestionRevision());
     }
 }

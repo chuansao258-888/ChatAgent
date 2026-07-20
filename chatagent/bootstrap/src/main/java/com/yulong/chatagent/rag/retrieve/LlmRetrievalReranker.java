@@ -95,16 +95,8 @@ public class LlmRetrievalReranker implements RetrievalReranker {
             builder.append("- chunkId: ").append(candidate.chunkId()).append("\n");
             builder.append("  documentName: ").append(nullToEmpty(candidate.documentName())).append("\n");
             builder.append("  chunkIndex: ").append(candidate.chunkIndex()).append("\n");
-            if (!candidate.documentKeywords().isEmpty()) {
-                builder.append("  documentKeywords: ")
-                        .append(toSingleLine(String.join(", ", candidate.documentKeywords())))
-                        .append("\n");
-            }
-            if (!candidate.documentQuestions().isEmpty()) {
-                builder.append("  documentQuestions: ")
-                        .append(toSingleLine(String.join(" | ", candidate.documentQuestions())))
-                        .append("\n");
-            }
+            // PHASE-01: documentKeywords/documentQuestions 信号已移除；documentContext 通过
+            // retrievalText 进入 rerank 输入，无需运行时信号附加。
             if (StringUtils.hasText(candidate.contextText())) {
                 builder.append("  context: ").append(toSingleLine(truncate(candidate.contextText()))).append("\n");
             }
@@ -114,10 +106,10 @@ public class LlmRetrievalReranker implements RetrievalReranker {
     }
 
     private String resolveCandidateText(MilvusSearchHit candidate) {
-        if (StringUtils.hasText(candidate.content())) {
-            return candidate.content();
+        if (StringUtils.hasText(candidate.retrievalText())) {
+            return candidate.retrievalText();
         }
-        return candidate.retrievalText();
+        return candidate.content();
     }
 
     private String truncate(String text) {

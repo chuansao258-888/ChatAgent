@@ -26,8 +26,8 @@ public class KnowledgeBaseSimilaritySearcher {
     private final int topK;
     private final int candidateK;
     private final int rrfK;
-    private final KnowledgeDocumentSignalService knowledgeDocumentSignalService;
     private final RetrievalReranker retrievalReranker;
+    private final ParentAwareRetrievalFinalizer parentAwareRetrievalFinalizer;
     private final ObjectProvider<KnowledgeBaseMilvusIndexService> knowledgeBaseMilvusIndexServiceProvider;
     private final com.yulong.chatagent.rag.embedding.OllamaEmbeddingClient embeddingClient;
 
@@ -35,26 +35,28 @@ public class KnowledgeBaseSimilaritySearcher {
                                            @Value("${rag.retrieval.top-k:3}") int topK,
                                            @Value("${rag.retrieval.candidate-k:12}") int candidateK,
                                            @Value("${rag.retrieval.rrf-k:60}") int rrfK,
-                                           KnowledgeDocumentSignalService knowledgeDocumentSignalService,
                                            RetrievalReranker retrievalReranker,
+                                           ParentAwareRetrievalFinalizer parentAwareRetrievalFinalizer,
                                            ObjectProvider<KnowledgeBaseMilvusIndexService> knowledgeBaseMilvusIndexServiceProvider) {
         this.embeddingClient = embeddingClient;
         this.topK = topK;
         this.candidateK = candidateK;
         this.rrfK = rrfK;
-        this.knowledgeDocumentSignalService = knowledgeDocumentSignalService;
         this.retrievalReranker = retrievalReranker;
+        this.parentAwareRetrievalFinalizer = parentAwareRetrievalFinalizer;
         this.knowledgeBaseMilvusIndexServiceProvider = knowledgeBaseMilvusIndexServiceProvider;
     }
 
     public List<RetrievalHit> searchByKnowledgeBaseIds(List<String> knowledgeBaseIds, String queryText) {
         List<MilvusSearchHit> candidates = searchCandidateHitsByKnowledgeBaseIds(knowledgeBaseIds, queryText);
-        List<MilvusSearchHit> rerankedHits = retrievalReranker.rerank(
-                queryText,
-                knowledgeDocumentSignalService.attachSignals(candidates)
-        );
-        return rerankedHits.stream()
-                .limit(topK)
+        // PHASE-01: 查询时不再附加 KnowledgeDocumentSignal；documentContext 已随每条 Child 持久化，
+        // 由 retrievalText 进入 rerank，不需要运行时 Redis/PG 信号查找。
+        List<MilvusSearchHit> rerankedHits = retrievalReranker.rerank(queryText, candidates);
+        // Parent-aware finalization: rerank → 按 Parent 分组保留最佳 Child → TopK 数 Parent。
+        // 与 SearchScopeResolver 共用同一个 finalizer，保证单源与混合源只做一次聚合。
+        List<MilvusSearchHit> finalizedHits = parentAwareRetrievalFinalizer.finalizeByParent(
+                rerankedHits, RagSourceType.KNOWLEDGE_BASE, topK);
+        return finalizedHits.stream()
                 .map(this::toRetrievalHit)
                 .toList();
     }
@@ -115,7 +117,10 @@ public class KnowledgeBaseSimilaritySearcher {
             }
             int rank = i + 1;
             double rrfScore = 1.0d / (rrfK + i + 1);
-            fused.compute(hit.chunkId(), (chunkId, existing) -> {
+            String fusionKey = RagSourceType.KNOWLEDGE_BASE.name()
+                    + "::" + nullToEmpty(hit.sourceId())
+                    + "::" + hit.chunkId();
+            fused.compute(fusionKey, (ignored, existing) -> {
                 if (existing == null) {
                     return new RankedCandidateHit(
                             hit,
@@ -138,8 +143,12 @@ public class KnowledgeBaseSimilaritySearcher {
         }
     }
 
+    private String nullToEmpty(String value) {
+        return value == null ? "" : value;
+    }
+
     private RetrievalHit toRetrievalHit(MilvusSearchHit hit) {
-        String content = StringUtils.hasText(hit.content()) ? hit.content() : hit.retrievalText();
+        String content = hit.content();
         Integer chunkIndex = hit.chunkIndex() >= 0 ? hit.chunkIndex() : null;
         String scoreType = StringUtils.hasText(hit.scoreType())
                 ? hit.scoreType()
@@ -155,7 +164,12 @@ public class KnowledgeBaseSimilaritySearcher {
                 hit.contextText(),
                 hit.score(),
                 scoreType,
-                "fallback".equals(scoreType)
+                "fallback".equals(scoreType),
+                hit.chunkId(),
+                hit.parentId(),
+                hit.sourceLocator(),
+                hit.rawParentContent(),
+                hit.retrievalText()
         );
     }
 

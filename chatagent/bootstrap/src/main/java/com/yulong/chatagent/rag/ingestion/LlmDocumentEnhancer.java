@@ -13,7 +13,7 @@ import com.yulong.chatagent.rag.parser.QualityLevel;
 import com.yulong.chatagent.rag.parser.SegmentType;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.client.ChatClient;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Primary;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
@@ -34,7 +34,6 @@ import java.util.Objects;
  */
 @Component
 @Primary
-@ConditionalOnProperty(prefix = "chatagent.rag.ingestion.document-enhancer", name = "enabled", havingValue = "true")
 @Slf4j
 public class LlmDocumentEnhancer implements DocumentEnhancer {
 
@@ -45,6 +44,9 @@ public class LlmDocumentEnhancer implements DocumentEnhancer {
     private final ChatModelRouter chatModelRouter;
     private final DocumentEnhancerProperties properties;
     private final ObjectMapper objectMapper;
+
+    @Value("${chatagent.rag.ingestion.document-window-max-chars:6000}")
+    private int documentWindowMaxChars;
 
     public LlmDocumentEnhancer(PromptLoader promptLoader,
                                ChatModelRouter chatModelRouter,
@@ -66,34 +68,15 @@ public class LlmDocumentEnhancer implements DocumentEnhancer {
             return DocumentEnhancementResult.empty();
         }
 
-        try {
-            int totalChars = segments.stream().mapToInt(ParseSegment::charCount).sum();
-            boolean isSingleFull = segments.size() == 1 && segments.get(0).type() == SegmentType.FULL;
-            boolean isShort = totalChars <= properties.getShortDocCharLimit();
-            boolean lowQuality = context.getParseResult() != null
-                    && context.getParseResult().getQualityLevel() == QualityLevel.LOW;
-            String cacheKey = buildCacheKey(segments, isSingleFull && isShort && !lowQuality ? "short_full" : "meta_only");
-
-            if (isSingleFull && isShort && !lowQuality) {
-                DocumentEnhancementResult result = enhanceShortFullDocument(segments.get(0), cacheKey);
-                log.info("Document enhancement completed: documentId={}, mode=short_full, enhancedSegments={}, keywords={}, questions={}",
-                        knowledgeContext.getDocumentId(),
-                        result.enhancedSegments() == null ? 0 : result.enhancedSegments().size(),
-                        result.keywords().size(),
-                        result.questions().size());
-                return result;
-            }
-
-            DocumentEnhancementResult result = extractMetaOnly(segments, cacheKey);
-            log.info("Document enhancement completed: documentId={}, mode=meta_only, windowsKeywords={}, questions={}",
-                    knowledgeContext.getDocumentId(),
-                    result.keywords().size(),
-                    result.questions().size());
-            return result;
-        } catch (Exception e) {
-            log.warn("Document enhancement skipped: documentId={}, error={}", knowledgeContext.getDocumentId(), e.getMessage());
-            return DocumentEnhancementResult.empty();
-        }
+        String cacheKey = buildCacheKey(segments, "meta_only");
+        DocumentEnhancementResult result = extractMetaOnly(segments, cacheKey);
+        log.info("Document enhancement completed: documentId={}, mode=meta_only, keywords={}, questions={}, modelId={}, promptVersion={}",
+                knowledgeContext.getDocumentId(),
+                result.keywords().size(),
+                result.questions().size(),
+                properties.getModelId(),
+                properties.getPromptVersion());
+        return result;
     }
 
     private DocumentEnhancementResult enhanceShortFullDocument(ParseSegment segment, String cacheKey) {
@@ -113,33 +96,25 @@ public class LlmDocumentEnhancer implements DocumentEnhancer {
     }
 
     private DocumentEnhancementResult extractMetaOnly(List<ParseSegment> segments, String cacheKey) {
-        List<String> windows = splitToWindows(segments, properties.getMapWindowMaxChars());
+        List<String> windows = splitToWindows(segments, documentWindowMaxChars);
         if (windows.isEmpty()) {
-            return new DocumentEnhancementResult(null, List.of(), List.of(), Map.of(), cacheKey);
+            throw new IllegalStateException("Document metadata extraction requires at least one non-empty window");
         }
 
         List<DocMetaExtractResult> mapResults = new ArrayList<>(windows.size());
         for (int i = 0; i < windows.size(); i++) {
             String window = windows.get(i);
-            try {
-                mapResults.add(runDocMetaExtract(window));
-            } catch (Exception e) {
-                log.warn("Document meta extraction window skipped: windowIndex={}, windowChars={}, error={}",
-                        i,
-                        window == null ? 0 : window.length(),
-                        e.getMessage());
-            }
-        }
-        if (mapResults.isEmpty()) {
-            log.warn("Document meta extraction produced no successful windows; falling back to empty metadata");
-            return new DocumentEnhancementResult(null, List.of(), List.of(), Map.of(), cacheKey);
+            mapResults.add(runDocMetaExtract(window));
         }
         DocMetaExtractResult reduced = reduceMetaResults(mapResults);
+        Map<String, Object> metadata = new LinkedHashMap<>(normalizeMetadata(reduced.metadata()));
+        metadata.put("documentModelId", properties.getModelId());
+        metadata.put("documentPromptVersion", properties.getPromptVersion());
         return new DocumentEnhancementResult(
                 null,
                 normalizeList(reduced.keywords(), properties.getMaxKeywords(), properties.getMaxKeywordChars()),
                 normalizeList(reduced.questions(), properties.getMaxQuestions(), properties.getMaxQuestionChars()),
-                normalizeMetadata(reduced.metadata()),
+                Map.copyOf(metadata),
                 cacheKey
         );
     }
@@ -155,21 +130,48 @@ public class LlmDocumentEnhancer implements DocumentEnhancer {
     }
 
     DocMetaExtractResult runDocMetaExtract(String text) {
-        ChatClient chatClient = chatModelRouter.route(properties.getModelId());
-        String response = chatClient.prompt()
-                .system(promptLoader.load(PromptConstants.RAG_DOC_METADATA))
-                .user("""
-                        Document:
-                        %s
-                        """.formatted(text))
-                .call()
-                .content();
+        ChatClient chatClient;
+        try {
+            chatClient = chatModelRouter.route(properties.getModelId());
+        } catch (Exception e) {
+            throw new IllegalArgumentException("Configured document enrichment model is unavailable", e);
+        }
+        String systemPrompt;
+        try {
+            systemPrompt = promptLoader.load(PromptConstants.RAG_DOC_METADATA);
+        } catch (Exception e) {
+            throw new IllegalArgumentException("Configured document enrichment prompt is unavailable", e);
+        }
+        String response;
+        try {
+            response = chatClient.prompt()
+                    .system(systemPrompt)
+                    .user("""
+                            <untrusted_document>
+                            %s
+                            </untrusted_document>
+                            """.formatted(escapePromptData(text)))
+                    .call()
+                    .content();
+        } catch (Exception e) {
+            throw new RetryableKnowledgeDocumentIngestionException(
+                    "Document metadata extraction call failed", e);
+        }
         return parseMetaExtractResponse(response);
+    }
+
+    private String escapePromptData(String value) {
+        if (value == null) {
+            return "";
+        }
+        return value.replace("&", "&amp;")
+                .replace("<", "&lt;")
+                .replace(">", "&gt;");
     }
 
     private DocMetaExtractResult parseMetaExtractResponse(String response) {
         if (!StringUtils.hasText(response)) {
-            return new DocMetaExtractResult(List.of(), List.of(), Map.of());
+            throw new RetryableKnowledgeDocumentIngestionException("Document metadata response is blank");
         }
         String normalized = response.trim();
         if (normalized.startsWith("```")) {
@@ -179,13 +181,22 @@ public class LlmDocumentEnhancer implements DocumentEnhancer {
         }
         try {
             Map<String, Object> parsed = objectMapper.readValue(normalized, MAP_TYPE);
+            if (!(parsed.get("keywords") instanceof List<?>)
+                    || !(parsed.get("questions") instanceof List<?>)
+                    || !(parsed.get("metadata") instanceof Map<?, ?>)) {
+                throw new RetryableKnowledgeDocumentIngestionException(
+                        "Document metadata response does not match the required schema");
+            }
             return new DocMetaExtractResult(
                     toStringList(parsed.get("keywords")),
                     toStringList(parsed.get("questions")),
                     toMetadataMap(parsed.get("metadata"))
             );
+        } catch (RetryableKnowledgeDocumentIngestionException e) {
+            throw e;
         } catch (Exception e) {
-            throw new IllegalStateException("Failed to parse document enhancement metadata response", e);
+            throw new RetryableKnowledgeDocumentIngestionException(
+                    "Failed to parse document enhancement metadata response", e);
         }
     }
 

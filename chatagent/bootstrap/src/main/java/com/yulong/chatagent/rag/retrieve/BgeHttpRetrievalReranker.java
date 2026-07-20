@@ -374,19 +374,11 @@ public class BgeHttpRetrievalReranker implements RetrievalReranker {
     }
 
     String buildDocument(MilvusSearchHit hit) {
-        String content = StringUtils.hasText(hit.content()) ? hit.content() : hit.retrievalText();
+        String content = StringUtils.hasText(hit.retrievalText()) ? hit.retrievalText() : hit.content();
         content = content == null ? "" : content;
         StringBuilder builder = new StringBuilder();
-        if (!hit.documentKeywords().isEmpty()) {
-            builder.append("Document Keywords: ")
-                    .append(String.join(", ", hit.documentKeywords()))
-                    .append("\n");
-        }
-        if (!hit.documentQuestions().isEmpty()) {
-            builder.append("Document Questions: ")
-                    .append(String.join(" | ", hit.documentQuestions()))
-                    .append("\n");
-        }
+        // PHASE-01: documentKeywords/documentQuestions 信号已移除；documentContext 通过
+        // retrievalText 进入 rerank 输入，无需运行时信号附加。
         if (!StringUtils.hasText(hit.contextText())) {
             builder.append(content);
             return truncate(builder.toString());

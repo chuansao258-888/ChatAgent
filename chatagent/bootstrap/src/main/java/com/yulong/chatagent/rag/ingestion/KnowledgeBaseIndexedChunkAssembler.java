@@ -51,6 +51,7 @@ public class KnowledgeBaseIndexedChunkAssembler {
                                                         KnowledgeChunkDTO chunk) {
         Map<String, Object> metadata = parseMetadata(chunk == null ? null : chunk.getMetadata());
         String content = chunk == null || chunk.getContent() == null ? "" : chunk.getContent();
+        boolean parentChild = isParentChild(chunk);
         return new IndexedChunkDocument(
                 chunk == null ? null : chunk.getId(),
                 RagSourceType.KNOWLEDGE_BASE,
@@ -61,12 +62,18 @@ public class KnowledgeBaseIndexedChunkAssembler {
                 chunk == null ? null : chunk.getChunkIndex(),
                 resolveSectionPath(metadata),
                 content,
-                metadataString(metadata, "contextText"),
-                resolveRetrievalText(content, metadata),
+                parentChild ? null : metadataString(metadata, "contextText"),
+                resolveRetrievalText(knowledgeDocument, chunk, content, metadata),
                 chunk == null || chunk.getEnabled() == null || chunk.getEnabled(),
                 chunk == null || chunk.getCreatedAt() == null
                         ? System.currentTimeMillis()
-                        : chunk.getCreatedAt().toInstant(ZoneOffset.UTC).toEpochMilli()
+                        : chunk.getCreatedAt().toInstant(ZoneOffset.UTC).toEpochMilli(),
+                chunk == null ? null : chunk.getParentId(),
+                chunk == null ? null : chunk.getParentContent(),
+                chunk == null ? null : chunk.getDocumentContext(),
+                chunk == null ? null : chunk.getSourceLocator(),
+                chunk == null ? null : chunk.getIngestionRevision(),
+                chunk == null ? null : chunk.getContextPrefix()
         );
     }
 
@@ -107,7 +114,21 @@ public class KnowledgeBaseIndexedChunkAssembler {
         return null;
     }
 
-    private String resolveRetrievalText(String content, Map<String, Object> metadata) {
+    private String resolveRetrievalText(KnowledgeDocumentDTO document,
+                                        KnowledgeChunkDTO chunk,
+                                        String content,
+                                        Map<String, Object> metadata) {
+        if (isParentChild(chunk)) {
+            List<String> parts = new ArrayList<>();
+            addLabeled(parts, "Document", resolveDocumentName(document));
+            addLabeled(parts, "Section", resolveSectionPath(metadata));
+            addLabeled(parts, "Location", chunk.getSourceLocator());
+            addLabeled(parts, "Document context", chunk.getDocumentContext());
+            addLabeled(parts, "Context prefix", chunk.getContextPrefix());
+            addLabeled(parts, "Content", content);
+            return String.join(System.lineSeparator() + System.lineSeparator(), parts);
+        }
+
         String retrievalText = metadataString(metadata, "retrievalText");
         if (StringUtils.hasText(retrievalText)) {
             return retrievalText;
@@ -129,6 +150,17 @@ public class KnowledgeBaseIndexedChunkAssembler {
 
         addIfPresent(parts, content);
         return String.join(System.lineSeparator() + System.lineSeparator(), parts);
+    }
+
+    private boolean isParentChild(KnowledgeChunkDTO chunk) {
+        return chunk != null
+                && (StringUtils.hasText(chunk.getParentId()) || StringUtils.hasText(chunk.getIngestionRevision()));
+    }
+
+    private void addLabeled(List<String> parts, String label, String value) {
+        if (StringUtils.hasText(value)) {
+            parts.add(label + ": " + value);
+        }
     }
 
     private String resolveLocationLabel(Map<String, Object> metadata, String docType) {

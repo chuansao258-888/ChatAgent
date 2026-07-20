@@ -8,4 +8,8 @@ public class RetryableKnowledgeDocumentIngestionException extends RuntimeExcepti
     public RetryableKnowledgeDocumentIngestionException(String message, Throwable cause) {
         super(message, cause);
     }
+
+    public RetryableKnowledgeDocumentIngestionException(String message) {
+        super(message);
+    }
 }

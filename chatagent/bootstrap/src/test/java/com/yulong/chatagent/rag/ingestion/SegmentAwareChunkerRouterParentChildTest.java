@@ -1,0 +1,164 @@
+package com.yulong.chatagent.rag.ingestion;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.yulong.chatagent.rag.ingestion.model.ParentChildChunkDraft;
+import com.yulong.chatagent.rag.model.RagSourceType;
+import com.yulong.chatagent.rag.parser.ParseSegment;
+import com.yulong.chatagent.rag.parser.SegmentType;
+import org.junit.jupiter.api.Test;
+import org.springframework.test.util.ReflectionTestUtils;
+
+import java.util.List;
+import java.util.Map;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+/**
+ * Regression coverage for the PHASE-01 FULL-segment Parent/Child formation algorithm
+ * (plan §13.6). TXT/Markdown FULL segments are the only format owned by PHASE-01; PAGE,
+ * TABLE, FIGURE and SECTION are owned by later phases and must not be silently flattened.
+ */
+class SegmentAwareChunkerRouterParentChildTest {
+
+    private final ObjectMapper objectMapper = new ObjectMapper();
+
+    private SegmentAwareChunkerRouter routerWithSmallWindow() {
+        PlainTextChunker plainTextChunker = new PlainTextChunker(objectMapper);
+        ReflectionTestUtils.setField(plainTextChunker, "targetChars", 40);
+        ReflectionTestUtils.setField(plainTextChunker, "maxChars", 60);
+        ReflectionTestUtils.setField(plainTextChunker, "minChars", 1);
+        ReflectionTestUtils.setField(plainTextChunker, "overlapChars", 0);
+
+        StructureAwareMarkdownChunker markdownChunker = new StructureAwareMarkdownChunker(objectMapper);
+        ReflectionTestUtils.setField(markdownChunker, "targetChars", 40);
+        ReflectionTestUtils.setField(markdownChunker, "maxChars", 60);
+        ReflectionTestUtils.setField(markdownChunker, "minChars", 1);
+        ReflectionTestUtils.setField(markdownChunker, "overlapChars", 0);
+
+        TableAwareChunker tableChunker = new TableAwareChunker(objectMapper);
+        ReflectionTestUtils.setField(tableChunker, "maxRowsPerChunk", 50);
+        ReflectionTestUtils.setField(tableChunker, "overlapRows", 0);
+        ReflectionTestUtils.setField(tableChunker, "maxChars", 3000);
+
+        SegmentAwareChunkerRouter router = new SegmentAwareChunkerRouter(
+                markdownChunker, plainTextChunker, tableChunker, objectMapper);
+        ReflectionTestUtils.setField(router, "pageTargetChars", 120);
+        ReflectionTestUtils.setField(router, "pageMaxChars", 160);
+        ReflectionTestUtils.setField(router, "documentWindowMaxChars", 120);
+        return router;
+    }
+
+    @Test
+    void shouldFormParentAndChildrenForTxtFullSegmentWithChildScopedLocator() {
+        SegmentAwareChunkerRouter router = routerWithSmallWindow();
+        String text = "First paragraph that is long enough to stand on its own.\n\n"
+                + "Second paragraph that also carries enough text to chunk separately.";
+
+        List<ParentChildChunkDraft> drafts = router.chunkParentChild(
+                "rev-1",
+                RagSourceType.KNOWLEDGE_BASE,
+                "kb-1",
+                "doc-1",
+                List.of(new ParseSegment(text, 0, SegmentType.FULL, "Text", Map.of()))
+        );
+
+        assertThat(drafts).isNotEmpty();
+        // Every Child must repeat its raw Parent content, carry deterministic identities
+        // and a Child-scoped locator derived from the Parent locator.
+        for (ParentChildChunkDraft draft : drafts) {
+            assertThatCode(() -> java.util.UUID.fromString(draft.childId())).doesNotThrowAnyException();
+            assertThat(draft.parentId()).hasSize(64);
+            assertThat(draft.rawParentContent()).isNotBlank();
+            assertThat(draft.rawChildContent()).isNotBlank();
+            assertThat(draft.sourceLocator()).startsWith("Text > block ");
+            assertThat(draft.contextPrefix()).isNull();
+        }
+        // Child ordinals are globally unique and increasing.
+        for (int i = 0; i < drafts.size(); i++) {
+            assertThat(drafts.get(i).childOrdinal()).isEqualTo(i);
+        }
+    }
+
+    @Test
+    void shouldProduceByteIdenticalBoundariesOnReplayOfSameRevision() {
+        SegmentAwareChunkerRouter router = routerWithSmallWindow();
+        String text = "Repeatable paragraph one.\n\nRepeatable paragraph two with extra words.";
+
+        List<ParentChildChunkDraft> first = router.chunkParentChild(
+                "rev-1", RagSourceType.KNOWLEDGE_BASE, "kb-1", "doc-1",
+                List.of(new ParseSegment(text, 0, SegmentType.FULL, "Text", Map.of())));
+        List<ParentChildChunkDraft> second = router.chunkParentChild(
+                "rev-1", RagSourceType.KNOWLEDGE_BASE, "kb-1", "doc-1",
+                List.of(new ParseSegment(text, 0, SegmentType.FULL, "Text", Map.of())));
+
+        assertThat(second.size()).isEqualTo(first.size());
+        for (int i = 0; i < first.size(); i++) {
+            assertThat(second.get(i).childId()).isEqualTo(first.get(i).childId());
+            assertThat(second.get(i).parentId()).isEqualTo(first.get(i).parentId());
+            assertThat(second.get(i).rawChildContent()).isEqualTo(first.get(i).rawChildContent());
+            assertThat(second.get(i).rawParentContent()).isEqualTo(first.get(i).rawParentContent());
+            assertThat(second.get(i).sourceLocator()).isEqualTo(first.get(i).sourceLocator());
+        }
+    }
+
+    @Test
+    void shouldUseMarkdownHeadingSectionsAsParentsBeforeApplyingWindowBound() {
+        SegmentAwareChunkerRouter router = routerWithSmallWindow();
+        String markdown = """
+                # Alpha
+
+                Alpha policy details stay with the Alpha heading.
+
+                # Beta
+
+                Beta policy details stay with the Beta heading.
+                """;
+
+        List<ParentChildChunkDraft> drafts = router.chunkParentChild(
+                "rev-1", RagSourceType.KNOWLEDGE_BASE, "kb-1", "doc-1",
+                List.of(new ParseSegment(
+                        markdown,
+                        0,
+                        SegmentType.FULL,
+                        "Markdown document",
+                        Map.of("contentFormat", "MARKDOWN"))));
+
+        assertThat(drafts).isNotEmpty();
+        assertThat(drafts.stream().map(ParentChildChunkDraft::parentId).distinct()).hasSize(2);
+        assertThat(drafts).allSatisfy(draft -> {
+            assertThat(draft.rawParentContent()).contains(draft.rawChildContent().trim());
+            assertThat(draft.sourceLocator()).matches("(Alpha|Beta) > block 1");
+        });
+        assertThat(drafts.stream().filter(draft -> draft.sourceLocator().startsWith("Alpha")))
+                .allSatisfy(draft -> assertThat(draft.rawParentContent())
+                        .contains("# Alpha")
+                        .doesNotContain("# Beta"));
+        assertThat(drafts.stream().filter(draft -> draft.sourceLocator().startsWith("Beta")))
+                .allSatisfy(draft -> assertThat(draft.rawParentContent())
+                        .contains("# Beta")
+                        .doesNotContain("# Alpha"));
+    }
+
+    @Test
+    void shouldRejectNonFullSegmentTypesAsOutOfPhaseScope() {
+        SegmentAwareChunkerRouter router = routerWithSmallWindow();
+        List<ParseSegment> pageSegments = List.of(
+                new ParseSegment("page text", 0, SegmentType.PAGE, Map.of("pageNumber", 1)));
+
+        assertThatThrownBy(() -> router.chunkParentChild(
+                "rev-1", RagSourceType.KNOWLEDGE_BASE, "kb-1", "doc-1", pageSegments))
+                .isInstanceOf(UnsupportedOperationException.class)
+                .hasMessageContaining("PHASE-01");
+    }
+
+    @Test
+    void shouldReturnEmptyForBlankSegment() {
+        SegmentAwareChunkerRouter router = routerWithSmallWindow();
+        List<ParentChildChunkDraft> drafts = router.chunkParentChild(
+                "rev-1", RagSourceType.KNOWLEDGE_BASE, "kb-1", "doc-1",
+                List.of(new ParseSegment("", 0, SegmentType.FULL, "Text", Map.of())));
+        assertThat(drafts).isEmpty();
+    }
+}

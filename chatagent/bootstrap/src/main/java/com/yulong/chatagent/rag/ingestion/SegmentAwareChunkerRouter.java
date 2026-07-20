@@ -4,6 +4,8 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.yulong.chatagent.rag.ingestion.model.KnowledgeChunkDraft;
+import com.yulong.chatagent.rag.ingestion.model.ParentChildChunkDraft;
+import com.yulong.chatagent.rag.model.RagSourceType;
 import com.yulong.chatagent.rag.parser.ParseSegment;
 import com.yulong.chatagent.rag.parser.SegmentType;
 import lombok.RequiredArgsConstructor;
@@ -39,6 +41,35 @@ public class SegmentAwareChunkerRouter implements DocumentChunker {
 
     @Value("${chatagent.rag.chunk.page.max-chars:1800}")
     private int pageMaxChars;
+
+    /**
+     * Unified document window bound: limits both the document LLM input window and the
+     * deterministic size of an oversized/structureless Parent. It does not decide whether
+     * an LLM is called and introduces no new gate; it only bounds already-required input.
+     */
+    @Value("${chatagent.rag.ingestion.document-window-max-chars:6000}")
+    private int documentWindowMaxChars;
+
+    @Override
+    public List<ParentChildChunkDraft> chunkParentChild(String ingestionRevision,
+                                                         RagSourceType sourceType,
+                                                         String sourceId,
+                                                         String documentId,
+                                                         List<ParseSegment> segments) {
+        if (segments == null || segments.isEmpty()) {
+            return List.of();
+        }
+        SegmentType dominantType = segments.get(0).type();
+        if (dominantType != SegmentType.FULL) {
+            // PHASE-01 owns TXT/Markdown FULL-segment Parent/Child formation. PAGE/TABLE/
+            // FIGURE/SECTION formats are owned by later phases and must not be silently
+            // flattened into a single text Parent here.
+            throw new UnsupportedOperationException(
+                    "Parent/Child formation for segment type " + dominantType
+                            + " is not part of PHASE-01; route through the phase that owns this format.");
+        }
+        return formFullSegmentParentChild(ingestionRevision, sourceType, sourceId, documentId, segments.get(0));
+    }
 
     @Override
     public List<KnowledgeChunkDraft> chunk(List<ParseSegment> segments) {
@@ -447,5 +478,235 @@ public class SegmentAwareChunkerRouter implements DocumentChunker {
     }
 
     private record PageTextRange(int start, int end, ParseSegment segment) {
+    }
+
+    // ── Parent/Child formation (PHASE-01: TXT/Markdown FULL segment) ─────────
+
+    /**
+     * Deterministic Parent/Child formation for a single FULL segment per plan §13.6.
+     *
+     * <p>Each FULL segment is one semantic container. If it fits the document window it is
+     * a single Parent; otherwise it is greedily split at paragraph boundaries into multiple
+     * Parents, each no larger than the window. Inside each Parent the existing format
+     * chunker (plain text for TXT, structure-aware markdown for MD) creates Children with
+     * its current target/max behaviour. Every Child repeats its raw Parent text and carries
+     * a Child-scoped source locator derived from the Parent locator.</p>
+     */
+    private List<ParentChildChunkDraft> formFullSegmentParentChild(String ingestionRevision,
+                                                                    RagSourceType sourceType,
+                                                                    String sourceId,
+                                                                    String documentId,
+                                                                    ParseSegment segment) {
+        String text = segment == null ? null : segment.text();
+        if (!StringUtils.hasText(text)) {
+            return List.of();
+        }
+        String parentLocator = segment.sourceLocator();
+        boolean markdown = isMarkdownSegment(segment) || looksLikeMarkdown(text);
+        if (markdown) {
+            return formMarkdownParentChild(
+                    ingestionRevision, sourceType, sourceId, documentId, segment, text);
+        }
+        List<String> parentTexts = splitIntoParentWindows(text);
+        List<ParentChildChunkDraft> drafts = new ArrayList<>();
+        int childOrdinalGlobal = 0;
+        for (int parentOrdinal = 0; parentOrdinal < parentTexts.size(); parentOrdinal++) {
+            String parentText = parentTexts.get(parentOrdinal).trim();
+            if (!StringUtils.hasText(parentText)) {
+                continue;
+            }
+            String parentId = ParentChildIdentity.parentId(sourceType, sourceId, documentId,
+                    ingestionRevision, parentOrdinal, parentLocator, parentText);
+            List<KnowledgeChunkDraft> childDrafts = plainTextChunker.chunk(parentText);
+            if (childDrafts.isEmpty()) {
+                continue;
+            }
+            int localChildOrdinal = 0;
+            for (KnowledgeChunkDraft child : childDrafts) {
+                String childContent = child.content() == null ? "" : child.content();
+                if (!StringUtils.hasText(childContent)) {
+                    continue;
+                }
+                Map<String, Object> childMetadata = parseMetadata(child.metadata());
+                String childLocator = childScopedLocator(parentLocator, childMetadata, localChildOrdinal);
+                String childId = ParentChildIdentity.childId(parentId, childOrdinalGlobal, childLocator, childContent);
+                childMetadata.put("chunkStrategy", "plain_parent_child");
+                childMetadata.put("parentOrdinal", parentOrdinal);
+                childMetadata.put("childOrdinal", childOrdinalGlobal);
+                childMetadata.put("childOrdinalInParent", localChildOrdinal);
+                childMetadata.put("sourceLocator", childLocator);
+                childMetadata.put("parentId", parentId);
+                childMetadata.put("ingestionRevision", ingestionRevision);
+                drafts.add(new ParentChildChunkDraft(
+                        childId,
+                        parentId,
+                        parentOrdinal,
+                        childOrdinalGlobal,
+                        childLocator,
+                        childContent,
+                        parentText,
+                        null,
+                        writeMetadata(childMetadata)
+                ));
+                localChildOrdinal++;
+                childOrdinalGlobal++;
+            }
+        }
+        return drafts;
+    }
+
+    /**
+     * Uses the existing Markdown AST chunker as the block-boundary authority. Consecutive
+     * Children with the same heading path form one semantic Parent until adding the next
+     * Child's source range would exceed the shared document window. This preserves heading
+     * sections and applies the size bound after semantic parsing instead of cutting Markdown
+     * source at an arbitrary character first.
+     */
+    private List<ParentChildChunkDraft> formMarkdownParentChild(String ingestionRevision,
+                                                                 RagSourceType sourceType,
+                                                                 String sourceId,
+                                                                 String documentId,
+                                                                 ParseSegment segment,
+                                                                 String text) {
+        List<KnowledgeChunkDraft> children = markdownChunker.chunk(text);
+        if (children.isEmpty()) {
+            return List.of();
+        }
+        List<ParentChildChunkDraft> result = new ArrayList<>(children.size());
+        int parentOrdinal = 0;
+        int childOrdinal = 0;
+        int cursor = 0;
+        while (cursor < children.size()) {
+            Map<String, Object> firstMetadata = parseMetadata(children.get(cursor).metadata());
+            Integer parentStart = metadataInt(firstMetadata, "sourceStart");
+            Integer parentEnd = metadataInt(firstMetadata, "sourceEnd");
+            if (!validSourceRange(parentStart, parentEnd, text.length())) {
+                // The AST chunker always emits source ranges. Treat their absence as an
+                // invalid deterministic contract instead of inventing a second grouping rule.
+                throw new IllegalStateException("Markdown Child is missing a valid source range");
+            }
+            String sectionPath = metadataText(firstMetadata, "sectionPath");
+            int groupEnd = cursor + 1;
+            int boundedEnd = parentEnd;
+            while (groupEnd < children.size()) {
+                Map<String, Object> candidateMetadata = parseMetadata(children.get(groupEnd).metadata());
+                Integer candidateStart = metadataInt(candidateMetadata, "sourceStart");
+                Integer candidateEnd = metadataInt(candidateMetadata, "sourceEnd");
+                if (!validSourceRange(candidateStart, candidateEnd, text.length())
+                        || !java.util.Objects.equals(sectionPath, metadataText(candidateMetadata, "sectionPath"))
+                        || candidateStart < parentStart
+                        || candidateEnd - parentStart > Math.max(1, documentWindowMaxChars)) {
+                    break;
+                }
+                boundedEnd = candidateEnd;
+                groupEnd++;
+            }
+
+            String rawParent = text.substring(parentStart, boundedEnd).trim();
+            if (!StringUtils.hasText(rawParent)) {
+                throw new IllegalStateException("Markdown Parent source range is empty");
+            }
+            String parentLocator = StringUtils.hasText(sectionPath) ? sectionPath : segment.sourceLocator();
+            String parentId = ParentChildIdentity.parentId(
+                    sourceType, sourceId, documentId, ingestionRevision,
+                    parentOrdinal, parentLocator, rawParent);
+            int childOrdinalInParent = 0;
+            for (int i = cursor; i < groupEnd; i++) {
+                KnowledgeChunkDraft child = children.get(i);
+                String rawChild = child.content() == null ? "" : child.content();
+                if (!StringUtils.hasText(rawChild)) {
+                    continue;
+                }
+                if (!rawParent.contains(rawChild.trim())) {
+                    throw new IllegalStateException("Markdown Child is not contained in its raw Parent");
+                }
+                Map<String, Object> childMetadata = parseMetadata(child.metadata());
+                String childLocator = childScopedLocator(parentLocator, childMetadata, childOrdinalInParent);
+                String childId = ParentChildIdentity.childId(parentId, childOrdinal, childLocator, rawChild);
+                childMetadata.put("chunkStrategy", "markdown_parent_child");
+                childMetadata.put("parentOrdinal", parentOrdinal);
+                childMetadata.put("childOrdinal", childOrdinal);
+                childMetadata.put("childOrdinalInParent", childOrdinalInParent);
+                childMetadata.put("sourceLocator", childLocator);
+                childMetadata.put("parentId", parentId);
+                childMetadata.put("ingestionRevision", ingestionRevision);
+                result.add(new ParentChildChunkDraft(
+                        childId,
+                        parentId,
+                        parentOrdinal,
+                        childOrdinal,
+                        childLocator,
+                        rawChild,
+                        rawParent,
+                        null,
+                        writeMetadata(childMetadata)
+                ));
+                childOrdinalInParent++;
+                childOrdinal++;
+            }
+            parentOrdinal++;
+            cursor = groupEnd;
+        }
+        return result;
+    }
+
+    private boolean validSourceRange(Integer start, Integer end, int textLength) {
+        return start != null && end != null && start >= 0 && end > start && end <= textLength;
+    }
+
+    /**
+     * Greedily splits the FULL-segment text into Parent windows no larger than the document
+     * window, preferring paragraph boundaries. A single indivisible block larger than the
+     * window remains one Parent (the format chunker will hard-split it into Children).
+     */
+    private List<String> splitIntoParentWindows(String text) {
+        int window = Math.max(1, documentWindowMaxChars);
+        if (text.length() <= window) {
+            return List.of(text);
+        }
+        List<String> windows = new ArrayList<>();
+        int start = 0;
+        while (start < text.length()) {
+            int candidateEnd = Math.min(start + window, text.length());
+            if (candidateEnd == text.length()) {
+                windows.add(text.substring(start, candidateEnd));
+                break;
+            }
+            int boundary = text.lastIndexOf("\n\n", candidateEnd);
+            if (boundary <= start) {
+                boundary = text.lastIndexOf('\n', candidateEnd);
+            }
+            if (boundary <= start) {
+                // No soft boundary available; keep the hard window so a Parent never exceeds
+                // the document window. The format chunker will still split this into Children.
+                windows.add(text.substring(start, candidateEnd));
+                start = candidateEnd;
+            } else {
+                windows.add(text.substring(start, boundary));
+                start = boundary + 1;
+            }
+        }
+        return windows;
+    }
+
+    private String childScopedLocator(String parentLocator,
+                                      Map<String, Object> childMetadata,
+                                      int childOrdinalInParent) {
+        String sectionPath = metadataText(childMetadata, "sectionPath");
+        if (!StringUtils.hasText(sectionPath)) {
+            sectionPath = metadataText(childMetadata, "headingPath");
+        }
+        if (StringUtils.hasText(sectionPath)) {
+            return sectionPath + " > block " + (childOrdinalInParent + 1);
+        }
+        if (!StringUtils.hasText(parentLocator)) {
+            return "Text block " + (childOrdinalInParent + 1);
+        }
+        return parentLocator + " > block " + (childOrdinalInParent + 1);
+    }
+
+    private String metadataText(Map<String, Object> metadata, String key) {
+        Object value = metadata == null ? null : metadata.get(key);
+        return value == null ? null : String.valueOf(value);
     }
 }

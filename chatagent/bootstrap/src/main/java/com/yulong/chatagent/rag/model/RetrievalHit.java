@@ -34,6 +34,51 @@ public record RetrievalHit(
         String contextText,
         Double score,
         String scoreType,
-        boolean isFallback
+        boolean isFallback,
+        String childId,
+        String parentId,
+        String sourceLocator,
+        String parentContent,
+        String retrievalContext
 ) {
+
+    /** Backwards-compatible constructor preserving the original 11-argument shape. */
+    public RetrievalHit(
+            RagSourceType sourceType,
+            String sourceId,
+            String documentId,
+            String documentName,
+            Integer chunkIndex,
+            String sectionPath,
+            String content,
+            String contextText,
+            Double score,
+            String scoreType,
+            boolean isFallback
+    ) {
+        this(sourceType, sourceId, documentId, documentName, chunkIndex, sectionPath,
+                content, contextText, score, scoreType, isFallback, null, null, null, null, null);
+    }
+
+    /** Additive citation constructor retained for callers that only know identity/locator. */
+    public RetrievalHit(
+            RagSourceType sourceType,
+            String sourceId,
+            String documentId,
+            String documentName,
+            Integer chunkIndex,
+            String sectionPath,
+            String content,
+            String contextText,
+            Double score,
+            String scoreType,
+            boolean isFallback,
+            String childId,
+            String parentId,
+            String sourceLocator
+    ) {
+        this(sourceType, sourceId, documentId, documentName, chunkIndex, sectionPath,
+                content, contextText, score, scoreType, isFallback, childId, parentId,
+                sourceLocator, null, null);
+    }
 }

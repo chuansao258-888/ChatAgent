@@ -183,7 +183,7 @@ class MqAdminFacadeServiceImplTest {
         byte[] body = objectMapper.writeValueAsBytes(Map.of(
                 "knowledgeBaseId", "kb-1",
                 "documentId", "doc-1",
-                "clearExistingContentFirst", false
+                "ingestionRevision", "rev-1"
         ));
         AMQP.BasicProperties basicProperties = new AMQP.BasicProperties.Builder()
                 .contentType("application/json")

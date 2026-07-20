@@ -36,6 +36,17 @@ public class KnowledgeBaseMilvusIndexer {
     }
 
     public void upsert(String knowledgeBaseId, KnowledgeDocumentDTO knowledgeDocument, List<KnowledgeChunkDTO> chunks) {
+        List<KnowledgeBaseMilvusChunkDocument> documents = prepareUpsert(knowledgeBaseId, knowledgeDocument, chunks);
+        KnowledgeBaseMilvusIndexService indexService = knowledgeBaseMilvusIndexServiceProvider.getIfAvailable();
+        if (indexService != null && !documents.isEmpty()) {
+            indexService.upsertChunks(documents);
+        }
+    }
+
+    /** Performs retrieval-text assembly and embedding before the document publish lease. */
+    public List<KnowledgeBaseMilvusChunkDocument> prepareUpsert(String knowledgeBaseId,
+                                                                 KnowledgeDocumentDTO knowledgeDocument,
+                                                                 List<KnowledgeChunkDTO> chunks) {
         long startTime = System.nanoTime();
         KnowledgeBaseMilvusIndexService indexService = knowledgeBaseMilvusIndexServiceProvider.getIfAvailable();
         if (indexService == null || chunks == null || chunks.isEmpty()) {
@@ -44,7 +55,7 @@ public class KnowledgeBaseMilvusIndexer {
                     knowledgeDocument == null ? null : knowledgeDocument.getId(),
                     chunks == null ? 0 : chunks.size(),
                     indexService == null ? "milvus-disabled" : "no-chunks");
-            return;
+            return List.of();
         }
 
         log.info("Knowledge-base Milvus indexing started: knowledgeBaseId={}, documentId={}, chunkCount={}",
@@ -55,12 +66,25 @@ public class KnowledgeBaseMilvusIndexer {
         List<KnowledgeBaseMilvusChunkDocument> documents = new ArrayList<>(indexedChunks.size());
         embedChunksInBatches(indexedChunks, documents);
 
-        indexService.upsertChunks(documents);
-        log.info("Knowledge-base Milvus indexing finished: knowledgeBaseId={}, documentId={}, chunkCount={}, durationMs={}",
+        log.info("Knowledge-base Milvus indexing prepared: knowledgeBaseId={}, documentId={}, chunkCount={}, durationMs={}",
                 knowledgeBaseId,
                 knowledgeDocument == null ? null : knowledgeDocument.getId(),
                 documents.size(),
                 (System.nanoTime() - startTime) / 1_000_000);
+        return List.copyOf(documents);
+    }
+
+    /** Replaces already-embedded rows inside the short document publish lease. */
+    public void replacePrepared(String knowledgeDocumentId,
+                                List<KnowledgeBaseMilvusChunkDocument> documents) {
+        KnowledgeBaseMilvusIndexService indexService = knowledgeBaseMilvusIndexServiceProvider.getIfAvailable();
+        if (indexService == null) {
+            return;
+        }
+        indexService.deleteByKnowledgeDocumentId(knowledgeDocumentId);
+        if (documents != null && !documents.isEmpty()) {
+            indexService.upsertChunks(documents);
+        }
     }
 
     public void deleteByKnowledgeDocumentId(String knowledgeDocumentId) {

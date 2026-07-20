@@ -4,7 +4,6 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.rabbitmq.client.Channel;
 import com.yulong.chatagent.eval.support.ReportArtifactWriter;
-import com.yulong.chatagent.knowledge.port.KnowledgeChunkRepository;
 import com.yulong.chatagent.knowledge.port.KnowledgeDocumentRepository;
 import com.yulong.chatagent.mq.config.ChatAgentMqProperties;
 import com.yulong.chatagent.mq.consumer.KnowledgeIngestTaskListener;
@@ -22,7 +21,6 @@ import com.yulong.chatagent.mq.support.MqMessageIdentity;
 import com.yulong.chatagent.mq.support.RabbitMqMessagePublisher;
 import com.yulong.chatagent.rag.ingestion.KnowledgeDocumentIngestionService;
 import com.yulong.chatagent.rag.ingestion.RetryableKnowledgeDocumentIngestionException;
-import com.yulong.chatagent.rag.vector.milvus.KnowledgeBaseMilvusIndexer;
 import com.yulong.chatagent.support.dto.KnowledgeDocumentDTO;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
@@ -83,7 +81,7 @@ class MqChaosReliabilityTest {
                             harness.givenDocument();
                             harness.givenRetryableIngestionFailure();
 
-                            harness.listener().handle(harness.message(identity, true), harness.channel);
+                            harness.listener().handle(harness.message(identity, "rev-1"), harness.channel);
 
                             harness.verifyRetryPublishedWithRetryCount(1);
                             verify(harness.distributedLockManager).releaseRunning(any());
@@ -105,7 +103,7 @@ class MqChaosReliabilityTest {
                             }).when(harness.rabbitMqMessagePublisher)
                                     .publish(anyString(), anyString(), any(), anyString());
 
-                            harness.listener().handle(harness.message(identity, false), harness.channel);
+                            harness.listener().handle(harness.message(identity, "rev-1"), harness.channel);
 
                             verify(harness.distributedLockManager).releaseRunning(any());
                             verify(harness.channel).basicNack(7L, false, true);
@@ -122,7 +120,7 @@ class MqChaosReliabilityTest {
                             harness.givenDocument();
                             harness.givenRetryableIngestionFailure();
 
-                            harness.listener().handle(harness.message(identity, false), harness.channel);
+                            harness.listener().handle(harness.message(identity, "rev-1"), harness.channel);
 
                             verify(harness.distributedLockManager).markFailed(any(), anyString());
                             verify(harness.channel).basicReject(7L, false);
@@ -140,7 +138,7 @@ class MqChaosReliabilityTest {
                             harness.givenAcquired(identity);
                             when(harness.knowledgeDocumentRepository.findById("doc-1")).thenReturn(null);
 
-                            harness.listener().handle(harness.message(identity, false), harness.channel);
+                            harness.listener().handle(harness.message(identity, "rev-1"), harness.channel);
 
                             verify(harness.distributedLockManager).markFailed(any(), anyString());
                             verify(harness.channel).basicReject(7L, false);
@@ -160,7 +158,7 @@ class MqChaosReliabilityTest {
                                             MqTaskLockState.COMPLETED
                                     ));
 
-                            harness.listener().handle(harness.message(harness.identity(0, null), false), harness.channel);
+                            harness.listener().handle(harness.message(harness.identity(0, null), "rev-1"), harness.channel);
 
                             verify(harness.channel).basicAck(7L, false);
                             verify(harness.knowledgeDocumentIngestionService, never()).ingestSync(anyString(), any());
@@ -179,7 +177,7 @@ class MqChaosReliabilityTest {
                                             MqTaskLockState.RUNNING
                                     ));
 
-                            harness.listener().handle(harness.message(harness.identity(0, null), false), harness.channel);
+                            harness.listener().handle(harness.message(harness.identity(0, null), "rev-1"), harness.channel);
 
                             verify(harness.rabbitMqMessagePublisher)
                                     .publish(eq("retry.direct"), eq("retry.ingest"), any(), anyString());
@@ -203,7 +201,7 @@ class MqChaosReliabilityTest {
                             }).when(harness.rabbitMqMessagePublisher)
                                     .publish(anyString(), anyString(), any(), anyString());
 
-                            harness.listener().handle(harness.message(harness.identity(0, null), false), harness.channel);
+                            harness.listener().handle(harness.message(harness.identity(0, null), "rev-1"), harness.channel);
 
                             verify(harness.channel).basicNack(7L, false, true);
                             verify(harness.knowledgeDocumentIngestionService, never()).ingestSync(anyString(), any());
@@ -220,7 +218,7 @@ class MqChaosReliabilityTest {
                             when(harness.distributedLockManager.tryAcquire(any(), anyString()))
                                     .thenThrow(new RuntimeException("redis down"));
 
-                            harness.listener().handle(harness.message(harness.identity(0, null), false), harness.channel);
+                            harness.listener().handle(harness.message(harness.identity(0, null), "rev-1"), harness.channel);
 
                             verify(harness.channel).basicNack(7L, false, true);
                             verify(harness.knowledgeDocumentIngestionService, never()).ingestSync(anyString(), any());
@@ -238,7 +236,7 @@ class MqChaosReliabilityTest {
                                     .thenThrow(new RuntimeException("redis down"));
                             harness.givenDocument();
 
-                            harness.listener().handle(harness.message(harness.identity(0, null), false), harness.channel);
+                            harness.listener().handle(harness.message(harness.identity(0, null), "rev-1"), harness.channel);
 
                             verify(harness.knowledgeDocumentIngestionService).ingestSync(eq("kb-1"), any());
                             verify(harness.channel).basicAck(7L, false);
@@ -260,7 +258,7 @@ class MqChaosReliabilityTest {
                                     ));
                             when(harness.distributedLockManager.releaseRunning(any())).thenReturn(true);
 
-                            harness.listener().handle(harness.message(identity, false), harness.channel);
+                            harness.listener().handle(harness.message(identity, "rev-1"), harness.channel);
 
                             verify(harness.distributedLockManager).releaseRunning(any());
                             verify(harness.rabbitMqMessagePublisher)
@@ -378,8 +376,6 @@ class MqChaosReliabilityTest {
         private final DistributedLockManager distributedLockManager = mock(DistributedLockManager.class);
         private final LockWatchdog lockWatchdog = mock(LockWatchdog.class);
         private final KnowledgeDocumentRepository knowledgeDocumentRepository = mock(KnowledgeDocumentRepository.class);
-        private final KnowledgeChunkRepository knowledgeChunkRepository = mock(KnowledgeChunkRepository.class);
-        private final KnowledgeBaseMilvusIndexer knowledgeBaseMilvusIndexer = mock(KnowledgeBaseMilvusIndexer.class);
         private final KnowledgeDocumentIngestionService knowledgeDocumentIngestionService =
                 mock(KnowledgeDocumentIngestionService.class);
         private final Channel channel = mock(Channel.class);
@@ -398,8 +394,6 @@ class MqChaosReliabilityTest {
                     distributedLockManager,
                     lockWatchdog,
                     knowledgeDocumentRepository,
-                    knowledgeChunkRepository,
-                    knowledgeBaseMilvusIndexer,
                     knowledgeDocumentIngestionService
             );
         }
@@ -438,11 +432,11 @@ class MqChaosReliabilityTest {
                     .containsEntry(MqMessageHeaders.RETRY_COUNT, retryCount);
         }
 
-        private Message message(MqMessageIdentity identity, boolean clearExistingContentFirst) throws Exception {
+        private Message message(MqMessageIdentity identity, String ingestionRevision) throws Exception {
             KnowledgeIngestTaskPayload payload = new KnowledgeIngestTaskPayload(
                     "kb-1",
                     "doc-1",
-                    clearExistingContentFirst
+                    ingestionRevision
             );
             MessageProperties messageProperties = new MessageProperties();
             messageProperties.setDeliveryTag(7L);

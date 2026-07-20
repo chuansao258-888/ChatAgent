@@ -134,7 +134,7 @@ class BgeHttpRetrievalRerankerTest {
     }
 
     @Test
-    void testBuildDocumentIncludesDocumentSignals() {
+    void testBuildDocumentIncludesContextAndContent() {
         BgeHttpRetrievalReranker reranker = createReranker(request -> Mono.just(jsonResponse("""
                 {"results":[{"index":0,"relevance_score":0.95}]}
                 """)));
@@ -143,12 +143,12 @@ class BgeHttpRetrievalRerankerTest {
                 .chunkId("id0")
                 .content("Employees may carry over up to five days.")
                 .contextText("Annual leave section")
-                .documentKeywords(List.of("leave policy"))
-                .documentQuestions(List.of("How many leave days can be carried over?"))
                 .build());
 
-        assertTrue(document.contains("Document Keywords: leave policy"));
-        assertTrue(document.contains("Document Questions: How many leave days can be carried over?"));
+        // PHASE-01: documentKeywords/documentQuestions 信号已移除；buildDocument 现在只组装
+        // context + content。documentContext 通过 retrievalText 进入 rerank 输入。
+        assertTrue(document.contains("Annual leave section"));
+        assertTrue(document.contains("Employees may carry over up to five days."));
     }
 
     @Test

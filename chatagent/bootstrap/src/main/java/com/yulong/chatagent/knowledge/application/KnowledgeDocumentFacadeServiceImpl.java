@@ -19,7 +19,6 @@ import com.yulong.chatagent.rag.ingestion.KnowledgeDocumentIngestionService;
 import com.yulong.chatagent.rag.parser.DetectedFileType;
 import com.yulong.chatagent.rag.parser.FileTypeDetector;
 import com.yulong.chatagent.rag.parser.PipelineSource;
-import com.yulong.chatagent.rag.retrieve.KnowledgeDocumentSignalService;
 import com.yulong.chatagent.rag.application.DocumentStorageService;
 import com.yulong.chatagent.support.dto.KnowledgeBaseDTO;
 import com.yulong.chatagent.support.dto.KnowledgeDocumentDTO;
@@ -60,10 +59,8 @@ public class KnowledgeDocumentFacadeServiceImpl implements KnowledgeDocumentFaca
     private final DocumentStorageService documentStorageService;
     private final KnowledgeDocumentIngestionService knowledgeDocumentIngestionService;
     private final com.yulong.chatagent.rag.vector.milvus.KnowledgeBaseMilvusIndexer knowledgeBaseMilvusIndexer;
-    private final KnowledgeDocumentStatusSseService knowledgeDocumentStatusSseService;
     private final ResourceAccessGuard resourceAccessGuard;
     private final ChatAgentMqProperties mqProperties;
-    private final KnowledgeDocumentSignalService knowledgeDocumentSignalService;
     private final FileTypeDetector fileTypeDetector;
 
     // Absent when chatagent.mq.enabled=false; present when true.
@@ -112,13 +109,12 @@ public class KnowledgeDocumentFacadeServiceImpl implements KnowledgeDocumentFaca
     public void deleteKnowledgeDocument(String knowledgeBaseId, String documentId) {
         adminAccessService.requireAdmin();
         resourceAccessGuard.assertCanManageKnowledgeBase(UserContext.requireUser(), knowledgeBaseId);
-        KnowledgeDocumentDTO document = requireKnowledgeDocument(knowledgeBaseId, documentId);
+        KnowledgeDocumentDTO document = requireKnowledgeDocumentForUpdate(knowledgeBaseId, documentId);
         knowledgeChunkRepository.deleteByKnowledgeDocumentId(documentId);
         knowledgeBaseMilvusIndexer.deleteByKnowledgeDocumentId(documentId);
         if (!knowledgeDocumentRepository.deleteById(documentId)) {
             throw new BizException("Failed to delete knowledge document");
         }
-        scheduleSignalCacheEvictionAfterCommit(documentId);
         scheduleStoredFileDeletionAfterCommit(documentId, document.getStoragePath());
     }
 
@@ -133,26 +129,6 @@ public class KnowledgeDocumentFacadeServiceImpl implements KnowledgeDocumentFaca
             throw new BizException("Knowledge document is invalid for ingestion");
         }
         knowledgeDocumentIngestionService.ingestSync(document.getKnowledgeBaseId(), document);
-    }
-
-    @Override
-    public void markIngestionFailed(String documentId, String error) {
-        if (!StringUtils.hasText(documentId)) {
-            throw new BizException("Knowledge document id is required");
-        }
-        KnowledgeDocumentDTO document = knowledgeDocumentRepository.findById(documentId);
-        if (document == null) {
-            log.warn("Skip marking knowledge ingestion as failed because document does not exist: documentId={}", documentId);
-            return;
-        }
-        document.setParseStatus("FAILED");
-        document.setFailedReason(error);
-        document.setRetryCount((document.getRetryCount() == null ? 0 : document.getRetryCount()) + 1);
-        document.setUpdatedAt(LocalDateTime.now());
-        if (!knowledgeDocumentRepository.update(document)) {
-            throw new BizException("Failed to update knowledge document failure status: " + documentId);
-        }
-        knowledgeDocumentStatusSseService.publishStatusUpdated(document);
     }
 
     private UploadKnowledgeDocumentResponse createOrReplaceDocument(KnowledgeBaseDTO knowledgeBase,
@@ -184,10 +160,10 @@ public class KnowledgeDocumentFacadeServiceImpl implements KnowledgeDocumentFaca
             throw new ServiceException("Failed to store knowledge document");
         }
 
-        String previousStoragePath = existingDocument == null ? null : existingDocument.getStoragePath();
         KnowledgeDocumentDTO document = existingDocument == null
                 ? KnowledgeDocumentDTO.builder().id(documentId).knowledgeBaseId(knowledgeBase.getId()).build()
-                : existingDocument;
+                : requireKnowledgeDocumentForUpdate(knowledgeBase.getId(), documentId);
+        String previousStoragePath = existingDocument == null ? null : document.getStoragePath();
         try {
             document.setFilename(defaultFilename(file.getOriginalFilename()));
             document.setOriginalFilename(defaultFilename(file.getOriginalFilename()));
@@ -196,6 +172,16 @@ public class KnowledgeDocumentFacadeServiceImpl implements KnowledgeDocumentFaca
             document.setStoragePath(storedPath);
             document.setParseStatus("PENDING");
             document.setContentHash(incomingContentHash);
+            // PHASE-01 (RAG-DEC-024): pin the target ingestion revision in the upload
+            // transaction so the document row, the outbox payload and the eventual indexed
+            // rows all share one revision identity. The MQ consumer SKIPs tasks whose
+            // payload revision no longer matches the document's current revision.
+            document.setIngestionRevision(
+                    com.yulong.chatagent.rag.ingestion.ParentChildIdentity.ingestionRevision(
+                            incomingContentHash,
+                            com.yulong.chatagent.rag.ingestion.ParentChildIdentity.PIPELINE_VERSION));
+            document.setPipelineVersion(
+                    com.yulong.chatagent.rag.ingestion.ParentChildIdentity.PIPELINE_VERSION);
             document.setFailedReason(null);
             document.setIndexedAt(null);
             document.setRetryCount(0);
@@ -211,10 +197,10 @@ public class KnowledgeDocumentFacadeServiceImpl implements KnowledgeDocumentFaca
                 throw new BizException("Failed to replace knowledge document");
             }
 
-            scheduleIngestionAfterCommit(knowledgeBase.getId(), document, existingDocument != null);
+            scheduleIngestionAfterCommit(knowledgeBase.getId(), document);
 
             if (existingDocument != null && previousStoragePath != null && !previousStoragePath.equals(storedPath)) {
-                cleanupStoredFileQuietly(documentId, previousStoragePath, "replace");
+                scheduleStoredFileDeletionAfterCommit(documentId, previousStoragePath);
             }
 
             return UploadKnowledgeDocumentResponse.builder()
@@ -247,44 +233,34 @@ public class KnowledgeDocumentFacadeServiceImpl implements KnowledgeDocumentFaca
     }
 
     private void scheduleIngestionAfterCommit(String knowledgeBaseId,
-                                              KnowledgeDocumentDTO knowledgeDocument,
-                                              boolean clearExistingContentFirst) {
+                                              KnowledgeDocumentDTO knowledgeDocument) {
+        // PHASE-01 (ADR 0009 / RAG-DEC-021..025): the Facade no longer pre-clears chunks or
+        // index on replace. Cleanup is owned by the ingestion state owner under a
+        // revision-scoped replace. The upload transaction has already persisted the target
+        // ingestionRevision on the document; the MQ payload carries it so the consumer can
+        // SKIP stale-revision tasks.
         if (mqProperties.isEnabled() && outboxEventPublisher != null) {
-            publishToOutbox(knowledgeBaseId, knowledgeDocument, clearExistingContentFirst);
-            if (TransactionSynchronizationManager.isSynchronizationActive()) {
-                TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-                    @Override
-                    public void afterCommit() {
-                        clearIndexedContentForReplace(knowledgeDocument, clearExistingContentFirst);
-                    }
-                });
-            } else {
-                clearIndexedContentForReplace(knowledgeDocument, clearExistingContentFirst);
-            }
+            publishToOutbox(knowledgeBaseId, knowledgeDocument);
             return;
         }
-
         if (TransactionSynchronizationManager.isSynchronizationActive()) {
             TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
                 @Override
                 public void afterCommit() {
-                    clearIndexedContentForReplace(knowledgeDocument, clearExistingContentFirst);
                     knowledgeDocumentIngestionService.ingest(knowledgeBaseId, knowledgeDocument);
                 }
             });
             return;
         }
-        clearIndexedContentForReplace(knowledgeDocument, clearExistingContentFirst);
         knowledgeDocumentIngestionService.ingest(knowledgeBaseId, knowledgeDocument);
     }
 
     private void publishToOutbox(String knowledgeBaseId,
-                                 KnowledgeDocumentDTO knowledgeDocument,
-                                 boolean clearExistingContentFirst) {
+                                 KnowledgeDocumentDTO knowledgeDocument) {
         KnowledgeIngestTaskPayload payload = new KnowledgeIngestTaskPayload(
                 knowledgeBaseId,
                 knowledgeDocument.getId(),
-                clearExistingContentFirst
+                knowledgeDocument.getIngestionRevision()
         );
         MqMessageIdentity identity = MqMessageIdentity.initial(
                 "knowledge.ingest",
@@ -300,28 +276,21 @@ public class KnowledgeDocumentFacadeServiceImpl implements KnowledgeDocumentFaca
                 payload,
                 identity
         );
-        log.info("Knowledge ingest task published to outbox: documentId={}, eventId={}",
-                knowledgeDocument.getId(), identity.eventId());
+        log.info("Knowledge ingest task published to outbox: documentId={}, revision={}, eventId={}",
+                knowledgeDocument.getId(), knowledgeDocument.getIngestionRevision(), identity.eventId());
     }
 
     private String buildKnowledgeIngestIdempotencyKey(KnowledgeDocumentDTO knowledgeDocument) {
         if (knowledgeDocument == null || !StringUtils.hasText(knowledgeDocument.getId())) {
             throw new BizException("Knowledge document is invalid for MQ ingestion");
         }
-        if (StringUtils.hasText(knowledgeDocument.getContentHash())) {
-            return knowledgeDocument.getId() + ":" + knowledgeDocument.getContentHash().trim();
+        // PHASE-01 (RAG-DEC-024): idempotency key is documentId:ingestionRevision so a
+        // retry of the same revision deduplicates, while a newer revision produces a new key.
+        String revision = knowledgeDocument.getIngestionRevision();
+        if (StringUtils.hasText(revision)) {
+            return knowledgeDocument.getId() + ":" + revision;
         }
-        return knowledgeDocument.getId();
-    }
-
-    private void clearIndexedContentForReplace(KnowledgeDocumentDTO knowledgeDocument, boolean clearExistingContentFirst) {
-        if (!clearExistingContentFirst || knowledgeDocument == null || !StringUtils.hasText(knowledgeDocument.getId())) {
-            return;
-        }
-        if ("PENDING".equalsIgnoreCase(knowledgeDocument.getParseStatus())) {
-            knowledgeChunkRepository.deleteByKnowledgeDocumentId(knowledgeDocument.getId());
-            knowledgeBaseMilvusIndexer.deleteByKnowledgeDocumentId(knowledgeDocument.getId());
-        }
+        throw new BizException("Knowledge document ingestion revision is required for MQ ingestion");
     }
 
     private void requireActiveKnowledgeBase(KnowledgeBaseDTO knowledgeBase) {
@@ -333,6 +302,16 @@ public class KnowledgeDocumentFacadeServiceImpl implements KnowledgeDocumentFaca
     private KnowledgeDocumentDTO requireKnowledgeDocument(String knowledgeBaseId, String documentId) {
         KnowledgeDocumentDTO document = knowledgeDocumentRepository.findById(documentId);
         if (document == null || !knowledgeBaseId.equals(document.getKnowledgeBaseId())) {
+            throw new BizException("Knowledge document not found: " + documentId);
+        }
+        return document;
+    }
+
+    private KnowledgeDocumentDTO requireKnowledgeDocumentForUpdate(String knowledgeBaseId, String documentId) {
+        KnowledgeDocumentDTO document = knowledgeDocumentRepository.findByIdForUpdate(documentId);
+        if (document == null
+                || Boolean.TRUE.equals(document.getDeleted())
+                || !knowledgeBaseId.equals(document.getKnowledgeBaseId())) {
             throw new BizException("Knowledge document not found: " + documentId);
         }
         return document;
@@ -409,20 +388,8 @@ public class KnowledgeDocumentFacadeServiceImpl implements KnowledgeDocumentFaca
         cleanupStoredFileQuietly(documentId, storagePath, "delete");
     }
 
-    private void scheduleSignalCacheEvictionAfterCommit(String documentId) {
-        if (!StringUtils.hasText(documentId)) {
-            return;
-        }
-        if (TransactionSynchronizationManager.isSynchronizationActive()) {
-            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-                @Override
-                public void afterCommit() {
-                    knowledgeDocumentSignalService.evictCache(documentId);
-                }
-            });
-            return;
-        }
-        knowledgeDocumentSignalService.evictCache(documentId);
-    }
+    // PHASE-01: knowledge document signals were removed (ADR 0009). documentContext is now
+    // persisted on each Child row, so there is no Redis/PG signal cache to evict on delete.
+
 
 }

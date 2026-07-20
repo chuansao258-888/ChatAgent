@@ -2,7 +2,6 @@ package com.yulong.chatagent.mq.consumer;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.rabbitmq.client.Channel;
-import com.yulong.chatagent.knowledge.port.KnowledgeChunkRepository;
 import com.yulong.chatagent.knowledge.port.KnowledgeDocumentRepository;
 import com.yulong.chatagent.mq.config.ChatAgentMqProperties;
 import com.yulong.chatagent.mq.lock.DistributedLockManager;
@@ -16,7 +15,6 @@ import com.yulong.chatagent.mq.support.MqMessageHeaders;
 import com.yulong.chatagent.mq.support.MqMessageIdentity;
 import com.yulong.chatagent.mq.support.RabbitMqMessagePublisher;
 import com.yulong.chatagent.rag.ingestion.KnowledgeDocumentIngestionService;
-import com.yulong.chatagent.rag.vector.milvus.KnowledgeBaseMilvusIndexer;
 import com.yulong.chatagent.support.dto.KnowledgeDocumentDTO;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -50,12 +48,6 @@ class KnowledgeIngestTaskListenerTest {
     private KnowledgeDocumentRepository knowledgeDocumentRepository;
 
     @Mock
-    private KnowledgeChunkRepository knowledgeChunkRepository;
-
-    @Mock
-    private KnowledgeBaseMilvusIndexer knowledgeBaseMilvusIndexer;
-
-    @Mock
     private KnowledgeDocumentIngestionService knowledgeDocumentIngestionService;
 
     @Mock
@@ -70,6 +62,7 @@ class KnowledgeIngestTaskListenerTest {
                 .id("doc-1")
                 .knowledgeBaseId("kb-1")
                 .deleted(false)
+                .ingestionRevision("rev-1")
                 .build();
 
         when(distributedLockManager.tryAcquire(any(), anyString())).thenReturn(acquiredLock());
@@ -77,14 +70,59 @@ class KnowledgeIngestTaskListenerTest {
         });
         when(knowledgeDocumentRepository.findById("doc-1")).thenReturn(document);
 
-        listener.handle(buildMessage(0, true), channel);
+        listener.handle(buildMessage(0, "rev-1"), channel);
 
-        verify(knowledgeChunkRepository).deleteByKnowledgeDocumentId("doc-1");
-        verify(knowledgeBaseMilvusIndexer).deleteByKnowledgeDocumentId("doc-1");
+        // PHASE-01: transport no longer deletes chunks/index; cleanup is owned by ingestion.
         verify(knowledgeDocumentIngestionService).ingestSync("kb-1", document);
         verify(distributedLockManager).markCompleted(any());
         verify(channel).basicAck(7L, false);
         verify(rabbitMqMessagePublisher, never()).publish(anyString(), anyString(), any(), anyString());
+    }
+
+    @Test
+    void shouldSkipStaleRevisionTaskWithoutIngesting() throws Exception {
+        KnowledgeIngestTaskListener listener = newListener(new ChatAgentMqProperties());
+        // Document current revision is rev-2, but the payload targets rev-1 (a replace happened
+        // after this task was queued). The task must ACK + SKIP, never invoke ingestion.
+        KnowledgeDocumentDTO document = KnowledgeDocumentDTO.builder()
+                .id("doc-1")
+                .knowledgeBaseId("kb-1")
+                .deleted(false)
+                .ingestionRevision("rev-2")
+                .build();
+
+        when(distributedLockManager.tryAcquire(any(), anyString())).thenReturn(acquiredLock());
+        when(lockWatchdog.watch(any(), any())).thenReturn(() -> {
+        });
+        when(knowledgeDocumentRepository.findById("doc-1")).thenReturn(document);
+
+        listener.handle(buildMessage(0, "rev-1"), channel);
+
+        verify(knowledgeDocumentIngestionService, never()).ingestSync(anyString(), any());
+        verify(distributedLockManager).markCompleted(any());
+        verify(channel).basicAck(7L, false);
+    }
+
+    @Test
+    void shouldSkipWhenDocumentIsDeleted() throws Exception {
+        KnowledgeIngestTaskListener listener = newListener(new ChatAgentMqProperties());
+        KnowledgeDocumentDTO document = KnowledgeDocumentDTO.builder()
+                .id("doc-1")
+                .knowledgeBaseId("kb-1")
+                .deleted(true)
+                .ingestionRevision("rev-1")
+                .build();
+
+        when(distributedLockManager.tryAcquire(any(), anyString())).thenReturn(acquiredLock());
+        when(lockWatchdog.watch(any(), any())).thenReturn(() -> {
+        });
+        when(knowledgeDocumentRepository.findById("doc-1")).thenReturn(document);
+
+        listener.handle(buildMessage(0, "rev-1"), channel);
+
+        verify(knowledgeDocumentIngestionService, never()).ingestSync(anyString(), any());
+        verify(distributedLockManager).markCompleted(any());
+        verify(channel).basicAck(7L, false);
     }
 
     @Test
@@ -94,7 +132,7 @@ class KnowledgeIngestTaskListenerTest {
                 new MqTaskLockAcquisition(MqTaskLockAcquireOutcome.WAIT_REQUIRED, null, MqTaskLockState.RUNNING)
         );
 
-        listener.handle(buildMessage(0, false), channel);
+        listener.handle(buildMessage(0, "rev-1"), channel);
 
         verify(rabbitMqMessagePublisher).publish(anyString(), anyString(), any(), anyString());
         verify(channel).basicAck(7L, false);
@@ -110,7 +148,7 @@ class KnowledgeIngestTaskListenerTest {
         KnowledgeIngestTaskListener listener = newListener(properties);
         when(distributedLockManager.tryAcquire(any(), anyString())).thenThrow(new RuntimeException("Redis down"));
 
-        listener.handle(buildMessage(0, false), channel);
+        listener.handle(buildMessage(0, "rev-1"), channel);
 
         verify(channel).basicNack(7L, false, true);
         verify(knowledgeDocumentRepository, never()).findById(anyString());
@@ -125,14 +163,12 @@ class KnowledgeIngestTaskListenerTest {
                 distributedLockManager,
                 lockWatchdog,
                 knowledgeDocumentRepository,
-                knowledgeChunkRepository,
-                knowledgeBaseMilvusIndexer,
                 knowledgeDocumentIngestionService
         );
     }
 
-    private Message buildMessage(int retryCount, boolean clearExistingContentFirst) throws Exception {
-        KnowledgeIngestTaskPayload payload = new KnowledgeIngestTaskPayload("kb-1", "doc-1", clearExistingContentFirst);
+    private Message buildMessage(int retryCount, String ingestionRevision) throws Exception {
+        KnowledgeIngestTaskPayload payload = new KnowledgeIngestTaskPayload("kb-1", "doc-1", ingestionRevision);
         MqMessageIdentity identity = new MqMessageIdentity(
                 "event-1",
                 "doc-1",

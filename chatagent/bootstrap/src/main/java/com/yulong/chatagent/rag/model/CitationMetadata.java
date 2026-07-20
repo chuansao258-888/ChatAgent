@@ -27,6 +27,26 @@ public record CitationMetadata(
         String snippet,
         Double score,
         String scoreType,
-        boolean isFallback
+        boolean isFallback,
+        String childId,
+        String parentId,
+        String sourceLocator
 ) {
+
+    /** Backwards-compatible constructor preserving the original 10-argument shape. */
+    public CitationMetadata(
+            RagSourceType sourceType,
+            String sourceId,
+            String documentId,
+            String documentName,
+            String sectionPath,
+            Integer chunkIndex,
+            String snippet,
+            Double score,
+            String scoreType,
+            boolean isFallback
+    ) {
+        this(sourceType, sourceId, documentId, documentName, sectionPath, chunkIndex,
+                snippet, score, scoreType, isFallback, null, null, null);
+    }
 }

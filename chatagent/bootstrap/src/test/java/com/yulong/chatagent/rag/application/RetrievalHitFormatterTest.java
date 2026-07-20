@@ -47,7 +47,7 @@ class RetrievalHitFormatterTest {
         assertThat(rendered.promptText()).contains("[1] Source: Employee Handbook.pdf [SESSION_FILE] chunk 2");
         assertThat(rendered.promptText()).contains("Section: chunk[2]");
         assertThat(rendered.promptText()).contains("Chunk Context:\nTravel reimbursement policy");
-        assertThat(rendered.promptText()).contains("Chunk Content:\nEmployees can claim travel expenses within 30 days.");
+        assertThat(rendered.promptText()).contains("Matched Passage:\nEmployees can claim travel expenses within 30 days.");
         assertThat(rendered.citations()).hasSize(1);
         assertThat(rendered.citations().get(0).documentName()).isEqualTo("Employee Handbook.pdf");
         assertThat(rendered.citations().get(0).chunkIndex()).isEqualTo(2);
@@ -154,5 +154,51 @@ class RetrievalHitFormatterTest {
         assertThatThrownBy(() -> formatter.formatExecutionResult(failed))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("cannot be formatted");
+    }
+
+    @Test
+    void shouldRenderSourceLocatorInEvidenceAndCitationWhenPresent() {
+        // RAG-AC-020: sourceLocator 必须从检索结果流到模型证据块与 citation metadata。
+        List<RetrievalHit> hits = List.of(
+                new RetrievalHit(
+                        RagSourceType.KNOWLEDGE_BASE, "kb-1", "doc-1", "Policy.pdf",
+                        0, "section/path", "Raw child evidence passage.",
+                        "Generated context prefix that must not leak into citation.",
+                        0.88d, "reranker", false,
+                        "child-1", "parent-1", "Page 12 > block 1",
+                        "Raw parent evidence context.",
+                        "Document context and generated retrieval prefix."
+                )
+        );
+
+        FormattedRetrievalPrompt rendered = formatter.formatWithCitations(hits);
+
+        assertThat(rendered.promptText()).contains("Location: Page 12 > block 1");
+        assertThat(rendered.promptText())
+                .contains("Matched Passage:\nRaw child evidence passage.")
+                .contains("Evidence Context:\nRaw parent evidence context.")
+                .doesNotContain("Generated context prefix", "Document context and generated retrieval prefix");
+        assertThat(rendered.citations()).hasSize(1);
+        assertThat(rendered.citations().get(0).sourceLocator()).isEqualTo("Page 12 > block 1");
+        assertThat(rendered.citations().get(0).childId()).isEqualTo("child-1");
+        assertThat(rendered.citations().get(0).parentId()).isEqualTo("parent-1");
+    }
+
+    @Test
+    void shouldNeverFallBackToContextTextWhenRawChildIsEmpty() {
+        // RAG-AC-019: 空 raw Child 不允许回退到生成的 contextText 作为 snippet。
+        List<RetrievalHit> hits = List.of(
+                new RetrievalHit(
+                        RagSourceType.KNOWLEDGE_BASE, "kb-1", "doc-1", "Doc.pdf",
+                        0, null, "", "Generated prefix must not become a citation snippet.",
+                        0.5d, "fallback", false,
+                        "child-2", "parent-2", "Page 5"
+                )
+        );
+
+        FormattedRetrievalPrompt rendered = formatter.formatWithCitations(hits);
+
+        assertThat(rendered.citations()).isEmpty();
+        assertThat(rendered.promptText()).doesNotContain("Generated prefix");
     }
 }

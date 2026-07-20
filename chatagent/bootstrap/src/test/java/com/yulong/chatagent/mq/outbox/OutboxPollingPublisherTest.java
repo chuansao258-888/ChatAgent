@@ -99,7 +99,7 @@ class OutboxPollingPublisherTest {
                 .eventType("knowledge.ingest")
                 .exchange("chat.direct")
                 .routingKey("ingest.task")
-                .payload("{\"knowledgeBaseId\":\"kb-1\",\"documentId\":\"doc-1\",\"clearExistingContentFirst\":false}")
+                .payload("{\"knowledgeBaseId\":\"kb-1\",\"documentId\":\"doc-1\",\"ingestionRevision\":\"rev-1\"}")
                 .headers(objectMapper.writeValueAsString(MqMessageHeaders.toMap(identity)))
                 .status("CLAIMED")
                 .retryCount(retryCount)

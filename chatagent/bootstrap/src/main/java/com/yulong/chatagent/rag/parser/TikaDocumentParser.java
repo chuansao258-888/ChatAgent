@@ -20,6 +20,13 @@ public class TikaDocumentParser implements DocumentParser {
 
     private static final Tika TIKA = new Tika();
 
+    /**
+     * TXT/plain-text documents have no structural locator; the parser emits a single FULL
+     * segment spanning the whole document. This label is the Parent locator that Child
+     * formation will scope into (e.g. {@code "Text block 1"}).
+     */
+    private static final String TXT_LOCATOR = "Text";
+
     @Override
     public String getParserType() {
         return ParserType.TIKA.getType();
@@ -35,7 +42,8 @@ public class TikaDocumentParser implements DocumentParser {
             String text = TIKA.parseToString(is);
             String cleaned = TextCleanupUtil.cleanup(text);
             return ParseResult.builder()
-                    .segments(List.of(new ParseSegment(cleaned, 0, SegmentType.FULL, Map.of())))
+                    .segments(List.of(new ParseSegment(
+                            cleaned, 0, SegmentType.FULL, resolveSourceLocator(mimeType, options), Map.of())))
                     .parserType(ParserType.TIKA.getType())
                     .build();
         } catch (Exception e) {
@@ -53,7 +61,8 @@ public class TikaDocumentParser implements DocumentParser {
             String text = TIKA.parseToString(stream);
             String cleaned = TextCleanupUtil.cleanup(text);
             return ParseResult.builder()
-                    .segments(List.of(new ParseSegment(cleaned, 0, SegmentType.FULL, Map.of())))
+                    .segments(List.of(new ParseSegment(
+                            cleaned, 0, SegmentType.FULL, resolveSourceLocator(mimeType, options), Map.of())))
                     .parserType(ParserType.TIKA.getType())
                     .build();
         } catch (Exception e) {
@@ -76,5 +85,14 @@ public class TikaDocumentParser implements DocumentParser {
     @Override
     public boolean supports(DetectedFileType type) {
         return type != null && !type.rejected() && !type.isMarkdown() && !type.isPdf() && !type.isImage() && !type.isHtml();
+    }
+
+    private String resolveSourceLocator(String mimeType, Map<String, Object> options) {
+        String baseMimeType = mimeType == null ? "" : mimeType.split(";", 2)[0].trim();
+        Object fileExtension = options == null ? null : options.get("fileExtension");
+        return "text/plain".equalsIgnoreCase(baseMimeType)
+                || "txt".equalsIgnoreCase(String.valueOf(fileExtension))
+                ? TXT_LOCATOR
+                : null;
     }
 }

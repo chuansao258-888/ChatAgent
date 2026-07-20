@@ -5,7 +5,11 @@
 {{chunkContext}}
 </chunk_context>
 
-Here is the chunk we want to contextualize for improving search retrieval:
+<parent_context>
+{{parentContext}}
+</parent_context>
+
+Here is the raw child we want to contextualize for retrieval:
 
 <chunk>
 {{chunk}}

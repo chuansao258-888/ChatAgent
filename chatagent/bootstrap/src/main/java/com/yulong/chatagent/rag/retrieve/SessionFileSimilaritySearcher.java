@@ -30,6 +30,7 @@ public class SessionFileSimilaritySearcher {
     private final int candidateK;
     private final int rrfK;
     private final RetrievalReranker retrievalReranker;
+    private final ParentAwareRetrievalFinalizer parentAwareRetrievalFinalizer;
     private final ObjectProvider<MilvusIndexService> milvusIndexServiceProvider;
 
     public SessionFileSimilaritySearcher(OllamaEmbeddingClient embeddingClient,
@@ -37,12 +38,14 @@ public class SessionFileSimilaritySearcher {
                                          @Value("${rag.retrieval.candidate-k:12}") int candidateK,
                                          @Value("${rag.retrieval.rrf-k:60}") int rrfK,
                                          RetrievalReranker retrievalReranker,
+                                         ParentAwareRetrievalFinalizer parentAwareRetrievalFinalizer,
                                          ObjectProvider<MilvusIndexService> milvusIndexServiceProvider) {
         this.embeddingClient = embeddingClient;
         this.topK = topK;
         this.candidateK = candidateK;
         this.rrfK = rrfK;
         this.retrievalReranker = retrievalReranker;
+        this.parentAwareRetrievalFinalizer = parentAwareRetrievalFinalizer;
         this.milvusIndexServiceProvider = milvusIndexServiceProvider;
     }
 
@@ -52,8 +55,11 @@ public class SessionFileSimilaritySearcher {
     public List<RetrievalHit> searchBySessionFileIds(List<String> sessionFileIds, String queryText) {
         List<MilvusSearchHit> candidates = searchCandidateHitsBySessionFileIds(sessionFileIds, queryText);
         List<MilvusSearchHit> rerankedHits = retrievalReranker.rerank(queryText, candidates);
-        return rerankedHits.stream()
-                .limit(topK)
+        // 会话文件行在 PHASE-02 前不携带 parentId；finalizer 退化为 per-chunk 分组，
+        // 行为与旧 .limit(topK) 等价，但与知识库路径共用同一个 finalizer owner。
+        List<MilvusSearchHit> finalizedHits = parentAwareRetrievalFinalizer.finalizeByParent(
+                rerankedHits, RagSourceType.SESSION_FILE, topK);
+        return finalizedHits.stream()
                 .map(this::toRetrievalHit)
                 .toList();
     }
@@ -112,13 +118,20 @@ public class SessionFileSimilaritySearcher {
                 continue;
             }
             double rrfScore = 1.0d / (rrfK + i + 1);
-            fused.compute(hit.chunkId(), (chunkId, existing) -> {
+            String fusionKey = RagSourceType.SESSION_FILE.name()
+                    + "::" + nullToEmpty(hit.sourceId())
+                    + "::" + hit.chunkId();
+            fused.compute(fusionKey, (ignored, existing) -> {
                 if (existing == null) {
                     return new RankedHit(hit, rrfScore);
                 }
                 return new RankedHit(existing.hit(), existing.score() + rrfScore);
             });
         }
+    }
+
+    private String nullToEmpty(String value) {
+        return value == null ? "" : value;
     }
 
     private RetrievalHit toRetrievalHit(MilvusSearchHit hit) {
@@ -138,7 +151,12 @@ public class SessionFileSimilaritySearcher {
                 hit.contextText(),
                 hit.score(),
                 scoreType,
-                "fallback".equals(scoreType)
+                "fallback".equals(scoreType),
+                hit.chunkId(),
+                hit.parentId(),
+                hit.sourceLocator(),
+                hit.rawParentContent(),
+                hit.retrievalText()
         );
     }
 

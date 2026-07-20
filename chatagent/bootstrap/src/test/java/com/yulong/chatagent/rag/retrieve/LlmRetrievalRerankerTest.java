@@ -37,14 +37,14 @@ class LlmRetrievalRerankerTest {
                         .documentId("doc-1")
                         .documentName("HR Handbook")
                         .chunkIndex(2)
-                        .documentKeywords(List.of("leave policy"))
-                        .documentQuestions(List.of("How many leave days can be carried over?"))
                         .contextText("Annual leave section")
                         .content("Employees may carry over up to five days.")
                         .build()
         ));
 
-        assertThat(prompt).contains("documentKeywords: leave policy");
-        assertThat(prompt).contains("documentQuestions: How many leave days can be carried over?");
+        assertThat(prompt).contains("chunkId: chunk-1");
+        assertThat(prompt).contains("documentName: HR Handbook");
+        assertThat(prompt).contains("context: Annual leave section");
+        assertThat(prompt).contains("content: Employees may carry over up to five days.");
     }
 }

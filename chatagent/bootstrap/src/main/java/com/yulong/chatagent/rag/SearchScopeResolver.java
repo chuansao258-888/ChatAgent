@@ -14,8 +14,8 @@ import com.yulong.chatagent.knowledge.port.KnowledgeBaseRepository;
 import com.yulong.chatagent.rag.model.RagSourceType;
 import com.yulong.chatagent.rag.model.RetrievalExecutionResult;
 import com.yulong.chatagent.rag.model.RetrievalHit;
-import com.yulong.chatagent.rag.retrieve.KnowledgeDocumentSignalService;
 import com.yulong.chatagent.rag.retrieve.KnowledgeBaseSimilaritySearcher;
+import com.yulong.chatagent.rag.retrieve.ParentAwareRetrievalFinalizer;
 import com.yulong.chatagent.rag.retrieve.RetrievalReranker;
 import com.yulong.chatagent.rag.retrieve.SessionFileSimilaritySearcher;
 import com.yulong.chatagent.rag.vector.milvus.model.MilvusSearchHit;
@@ -55,11 +55,11 @@ public class SearchScopeResolver {
     private final KnowledgeBaseRepository knowledgeBaseRepository;
     private final SessionFileSimilaritySearcher sessionFileSimilaritySearcher;
     private final KnowledgeBaseSimilaritySearcher knowledgeBaseSimilaritySearcher;
-    private final KnowledgeDocumentSignalService knowledgeDocumentSignalService;
     private final RetrievalReranker retrievalReranker;
     private final int topK;
     private final int rrfK;
     private final MeterRegistry meterRegistry;
+    private final ParentAwareRetrievalFinalizer parentAwareRetrievalFinalizer;
 
     public SearchScopeResolver(ChatSessionRepository chatSessionRepository,
                                ChatSessionFileRepository chatSessionFileRepository,
@@ -67,8 +67,8 @@ public class SearchScopeResolver {
                                KnowledgeBaseRepository knowledgeBaseRepository,
                                SessionFileSimilaritySearcher sessionFileSimilaritySearcher,
                                KnowledgeBaseSimilaritySearcher knowledgeBaseSimilaritySearcher,
-                               KnowledgeDocumentSignalService knowledgeDocumentSignalService,
                                RetrievalReranker retrievalReranker,
+                               ParentAwareRetrievalFinalizer parentAwareRetrievalFinalizer,
                                @Value("${rag.retrieval.top-k:3}") int topK,
                                @Value("${rag.retrieval.rrf-k:60}") int rrfK,
                                ObjectProvider<MeterRegistry> meterRegistryProvider) {
@@ -78,8 +78,8 @@ public class SearchScopeResolver {
         this.knowledgeBaseRepository = knowledgeBaseRepository;
         this.sessionFileSimilaritySearcher = sessionFileSimilaritySearcher;
         this.knowledgeBaseSimilaritySearcher = knowledgeBaseSimilaritySearcher;
-        this.knowledgeDocumentSignalService = knowledgeDocumentSignalService;
         this.retrievalReranker = retrievalReranker;
+        this.parentAwareRetrievalFinalizer = parentAwareRetrievalFinalizer;
         this.topK = topK;
         this.rrfK = rrfK;
         this.meterRegistry = meterRegistryProvider.getIfAvailable();
@@ -401,8 +401,8 @@ public class SearchScopeResolver {
         List<MilvusSearchHit> rerankCandidates = fusedHits.stream()
                 .map(this::toRerankHit)
                 .toList();
-        // 知识库候选可能带文档关键词/候选问题等增强信号；rerank 前把这些信号补齐。
-        rerankCandidates = attachKnowledgeSignalsForKnowledgeBaseHits(fusedHits, rerankCandidates);
+        // PHASE-01: 不再在查询时附加 KnowledgeDocumentSignal；documentContext 已随每条 Child 持久化，
+        // 通过 retrievalText 进入 rerank 输入，无需运行时 Redis/PG 信号查找。
         List<MilvusSearchHit> reranked = retrievalReranker.rerank(
                 queryText,
                 rerankCandidates
@@ -414,9 +414,20 @@ public class SearchScopeResolver {
             bySyntheticChunkId.put(hit.syntheticChunkId(), hit);
         }
 
+        // Parent-aware finalization: rerank → 按 sourceType/sourceId/parentId 分组保留最佳 Child
+        // → TopK 数 unique Parent。finalizer 只做聚合，不改变 rerank 顺序，也不重复 RRF。
+        // 来源类型由每个 hit 对应的 ScopedHit 提供，避免跨来源 Parent 误聚合。
+        List<MilvusSearchHit> finalized = parentAwareRetrievalFinalizer.finalizeByParent(
+                reranked,
+                hit -> {
+                    ScopedHit scoped = bySyntheticChunkId.get(hit.chunkId());
+                    return scoped == null ? null : scoped.sourceType();
+                },
+                topK);
+
         List<RetrievalHit> ordered = new ArrayList<>();
         boolean fallbackHit = false;
-        for (MilvusSearchHit rerankedHit : reranked) {
+        for (MilvusSearchHit rerankedHit : finalized) {
             ScopedHit scopedHit = bySyntheticChunkId.get(rerankedHit.chunkId());
             if (scopedHit != null) {
                 RetrievalHit retrievalHit = toRetrievalHit(scopedHit, rerankedHit);
@@ -430,41 +441,6 @@ public class SearchScopeResolver {
             }
         }
         return new RerankedResult(ordered, fallbackHit);
-    }
-
-    private List<MilvusSearchHit> attachKnowledgeSignalsForKnowledgeBaseHits(List<ScopedHit> fusedHits,
-                                                                              List<MilvusSearchHit> rerankCandidates) {
-        List<MilvusSearchHit> knowledgeBaseCandidates = new ArrayList<>();
-        for (int i = 0; i < fusedHits.size(); i++) {
-            ScopedHit scopedHit = fusedHits.get(i);
-            if (scopedHit.sourceType() == RagSourceType.KNOWLEDGE_BASE) {
-                // 只给知识库来源补充文档级信号；会话文件没有对应的 KB 文档画像。
-                knowledgeBaseCandidates.add(rerankCandidates.get(i));
-            }
-        }
-        if (knowledgeBaseCandidates.isEmpty()) {
-            return rerankCandidates;
-        }
-
-        List<MilvusSearchHit> enrichedKnowledgeHits = knowledgeDocumentSignalService.attachSignals(knowledgeBaseCandidates);
-        if (enrichedKnowledgeHits.isEmpty()) {
-            return rerankCandidates;
-        }
-
-        // attachSignals 可能只返回部分增强成功的候选，所以下面按 chunkId 做覆盖式合并。
-        Map<String, MilvusSearchHit> enrichedByChunkId = new LinkedHashMap<>();
-        for (MilvusSearchHit hit : enrichedKnowledgeHits) {
-            if (StringUtils.hasText(hit.chunkId())) {
-                enrichedByChunkId.put(hit.chunkId(), hit);
-            }
-        }
-
-        List<MilvusSearchHit> mergedCandidates = new ArrayList<>(rerankCandidates.size());
-        for (MilvusSearchHit candidate : rerankCandidates) {
-            MilvusSearchHit enriched = enrichedByChunkId.get(candidate.chunkId());
-            mergedCandidates.add(enriched == null ? candidate : enriched);
-        }
-        return mergedCandidates;
     }
 
     private void addHitsByRrf(Map<String, RankedHit> fused,
@@ -490,18 +466,20 @@ public class SearchScopeResolver {
         if (hit == null || sourceType == null || !StringUtils.hasText(hit.documentId())) {
             return null;
         }
-        // key 中包含 sourceType/sourceId/documentId/chunkIndex/sectionPath，尽量把“同一来源同一 chunk”识别为同一个证据。
-        // sourceType 必须参与 key，否则会话文件和知识库里同名文档的 chunk 可能被错误合并。
+        // Dense/BM25 and cross-source fusion use the namespaced Child identity. Location
+        // strings are display metadata and must not become evidence identity.
         return sourceType.name()
                 + "::" + defaultString(hit.sourceId())
-                + "::" + hit.documentId()
-                + "::" + hit.chunkIndex()
-                + "::" + defaultString(hit.sectionPath());
+                + "::" + (StringUtils.hasText(hit.chunkId())
+                ? hit.chunkId()
+                : hit.documentId() + "::" + hit.chunkIndex());
     }
 
     private MilvusSearchHit toRerankHit(ScopedHit scopedHit) {
         MilvusSearchHit hit = scopedHit.hit();
         // reranker 不关心业务来源类型，但回填需要稳定 ID，所以把 fused 阶段的 syntheticChunkId 放进 chunkId。
+        // Parent/Child 证据字段（parentId/sourceLocator/rawParentContent/documentContext/ingestionRevision）
+        // 原样透传，确保 rerank 往返后仍能进入 evidence/citation。
         return new MilvusSearchHit(
                 scopedHit.syntheticChunkId(),
                 hit.sourceId(),
@@ -512,9 +490,14 @@ public class SearchScopeResolver {
                 hit.content(),
                 hit.contextText(),
                 hit.retrievalText(),
-                hit.documentKeywords(),
-                hit.documentQuestions(),
-                scopedHit.fusedScore()
+                scopedHit.fusedScore(),
+                null,
+                hit.parentId(),
+                hit.rawParentContent(),
+                hit.documentContext(),
+                hit.sourceLocator(),
+                hit.ingestionRevision(),
+                hit.contextPrefix()
         );
     }
 
@@ -526,11 +509,14 @@ public class SearchScopeResolver {
             // 会话文件的解析结果不一定有章节路径；用 chunk[n] 给模型和引用面板一个可读位置。
             sectionPath = "chunk[" + chunkIndex + "]";
         }
-        String content = StringUtils.hasText(hit.content()) ? hit.content() : hit.retrievalText();
+        String content = scopedHit.sourceType() == RagSourceType.KNOWLEDGE_BASE
+                ? hit.content()
+                : (StringUtils.hasText(hit.content()) ? hit.content() : hit.retrievalText());
         Double finalScore = rerankedHit.score();
         String scoreType = normalizeScoreType(rerankedHit.scoreType(), finalScore);
 
         // RetrievalHit 是 Agent/RAG 之间的稳定结构：保留来源、文档、chunk、内容、分数和 fallback 标记。
+        // Parent/Child 身份与 sourceLocator 透传给 citation；rawParentContent 进 evidence 由 formatter 处理。
         return new RetrievalHit(
                 scopedHit.sourceType(),
                 hit.sourceId(),
@@ -542,7 +528,12 @@ public class SearchScopeResolver {
                 hit.contextText(),
                 finalScore,
                 scoreType,
-                "fallback".equals(scoreType)
+                "fallback".equals(scoreType),
+                hit.chunkId(),
+                hit.parentId(),
+                hit.sourceLocator(),
+                hit.rawParentContent(),
+                hit.retrievalText()
         );
     }
 

@@ -33,7 +33,13 @@ public class KnowledgeBaseMilvusChunkMapper {
                 retrievalText,
                 document.enabled(),
                 document.createdAtEpochMillis(),
-                embedding
+                embedding,
+                document.parentId(),
+                document.rawParentContent(),
+                document.documentContext(),
+                document.sourceLocator(),
+                document.ingestionRevision(),
+                document.contextPrefix()
         );
     }
 }

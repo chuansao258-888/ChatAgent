@@ -21,4 +21,5 @@ public class KnowledgeIngestionContext extends BaseIngestionContext {
     private List<String> questions;
     private Map<String, Object> enhancerMetadata;
     private String enhancerCacheKey;
+    private String documentContext;
 }

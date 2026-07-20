@@ -25,7 +25,6 @@ import com.yulong.chatagent.rag.application.RetrievalHitFormatter;
 import com.yulong.chatagent.rag.embedding.OllamaEmbeddingClient;
 import com.yulong.chatagent.rag.model.RetrievalExecutionOutcome;
 import com.yulong.chatagent.rag.retrieve.KnowledgeBaseSimilaritySearcher;
-import com.yulong.chatagent.rag.retrieve.KnowledgeDocumentSignalService;
 import com.yulong.chatagent.rag.retrieve.RetrievalReranker;
 import com.yulong.chatagent.rag.retrieve.SessionFileSimilaritySearcher;
 import com.yulong.chatagent.rag.vector.milvus.model.MilvusSearchHit;
@@ -84,7 +83,6 @@ class RetrievalContractIntegrationTest {
         KnowledgeBaseRepository knowledgeBaseRepository = mock(KnowledgeBaseRepository.class);
         SessionFileSimilaritySearcher sessionSearcher = mock(SessionFileSimilaritySearcher.class);
         KnowledgeBaseSimilaritySearcher kbSearcher = mock(KnowledgeBaseSimilaritySearcher.class);
-        KnowledgeDocumentSignalService signalService = mock(KnowledgeDocumentSignalService.class);
         RetrievalReranker reranker = mock(RetrievalReranker.class);
         when(chatSessionRepository.findById(sessionId)).thenReturn(ChatSessionDTO.builder()
                 .id(sessionId).agentId("agent-1").build());
@@ -94,7 +92,6 @@ class RetrievalContractIntegrationTest {
                 .thenReturn(List.of(new MilvusSearchHit(
                         "chunk-1", "kb-leave", "doc-leave", 0, "Leave Policy", "Apply",
                         "Submit the leave form.", "context", "Submit the leave form.", 0.9d)));
-        when(signalService.attachSignals(anyList())).thenAnswer(invocation -> invocation.getArgument(0));
         when(reranker.rerank(eq(query), anyList())).thenAnswer(invocation -> invocation.getArgument(1));
         @SuppressWarnings("unchecked")
         org.springframework.beans.factory.ObjectProvider<io.micrometer.core.instrument.MeterRegistry> meterProvider =
@@ -102,8 +99,9 @@ class RetrievalContractIntegrationTest {
         when(meterProvider.getIfAvailable()).thenReturn(null);
         SearchScopeResolver resolver = new SearchScopeResolver(
                 chatSessionRepository, chatSessionFileRepository, agentKbRepository,
-                knowledgeBaseRepository, sessionSearcher, kbSearcher, signalService,
-                reranker, 3, 60, meterProvider);
+                knowledgeBaseRepository, sessionSearcher, kbSearcher,
+                reranker, new com.yulong.chatagent.rag.retrieve.ParentAwareRetrievalFinalizer(),
+                3, 60, meterProvider);
         RagService ragService = new RagService(mock(OllamaEmbeddingClient.class), resolver);
         CurrentTurnCitationHolder citationHolder = new CurrentTurnCitationHolder();
         SessionFileTools tools = new SessionFileTools(
@@ -174,7 +172,6 @@ class RetrievalContractIntegrationTest {
         KnowledgeBaseRepository knowledgeBaseRepository = mock(KnowledgeBaseRepository.class);
         SessionFileSimilaritySearcher sessionSearcher = mock(SessionFileSimilaritySearcher.class);
         KnowledgeBaseSimilaritySearcher kbSearcher = mock(KnowledgeBaseSimilaritySearcher.class);
-        KnowledgeDocumentSignalService signalService = mock(KnowledgeDocumentSignalService.class);
         RetrievalReranker reranker = mock(RetrievalReranker.class);
         when(chatSessionRepository.findById(sessionId)).thenReturn(ChatSessionDTO.builder()
                 .id(sessionId).agentId("agent-2").build());
@@ -190,7 +187,6 @@ class RetrievalContractIntegrationTest {
                 .thenReturn(List.of());
         when(kbSearcher.searchCandidateHitsByKnowledgeBaseIds(List.of("kb-default"), query))
                 .thenReturn(List.of(hit("b-hit", "kb-default", "doc-b", "Policy B", "B evidence")));
-        when(signalService.attachSignals(anyList())).thenAnswer(invocation -> invocation.getArgument(0));
         when(reranker.rerank(eq(query), anyList())).thenAnswer(invocation -> invocation.getArgument(1));
         @SuppressWarnings("unchecked")
         org.springframework.beans.factory.ObjectProvider<io.micrometer.core.instrument.MeterRegistry> meterProvider =
@@ -198,8 +194,9 @@ class RetrievalContractIntegrationTest {
         when(meterProvider.getIfAvailable()).thenReturn(null);
         SearchScopeResolver resolver = new SearchScopeResolver(
                 chatSessionRepository, chatSessionFileRepository, agentKbRepository,
-                knowledgeBaseRepository, sessionSearcher, kbSearcher, signalService,
-                reranker, 3, 60, meterProvider);
+                knowledgeBaseRepository, sessionSearcher, kbSearcher,
+                reranker, new com.yulong.chatagent.rag.retrieve.ParentAwareRetrievalFinalizer(),
+                3, 60, meterProvider);
         CurrentTurnCitationHolder citationHolder = new CurrentTurnCitationHolder();
         SessionFileTools tools = new SessionFileTools(
                 new RagService(mock(OllamaEmbeddingClient.class), resolver),

@@ -21,6 +21,8 @@
         <result property="deleted" column="deleted" jdbcType="BOOLEAN"/>
         <result property="createdAt" column="created_at" jdbcType="TIMESTAMP"/>
         <result property="updatedAt" column="updated_at" jdbcType="TIMESTAMP"/>
+        <result property="ingestionRevision" column="ingestion_revision" jdbcType="VARCHAR"/>
+        <result property="pipelineVersion" column="pipeline_version" jdbcType="VARCHAR"/>
     </resultMap>
 
     <insert id="insert" parameterType="com.yulong.chatagent.support.dto.KnowledgeDocumentDTO">
@@ -40,7 +42,9 @@
          metadata,
          deleted,
          created_at,
-         updated_at)
+         updated_at,
+         ingestion_revision,
+         pipeline_version)
         VALUES (CAST(#{id} AS uuid),
                 CAST(#{knowledgeBaseId} AS uuid),
                 #{filename},
@@ -56,7 +60,9 @@
                 CAST(#{metadata} AS jsonb),
                 #{deleted},
                 #{createdAt},
-                #{updatedAt})
+                #{updatedAt},
+                #{ingestionRevision},
+                #{pipelineVersion})
     </insert>
 
     <select id="selectByKnowledgeBaseId" resultMap="BaseResultMap">
@@ -75,7 +81,9 @@
                metadata::text AS metadata,
                deleted,
                created_at,
-               updated_at
+               updated_at,
+               ingestion_revision,
+               pipeline_version
         FROM knowledge_document
         WHERE knowledge_base_id = CAST(#{knowledgeBaseId} AS uuid)
         ORDER BY created_at DESC
@@ -97,9 +105,35 @@
                metadata::text AS metadata,
                deleted,
                created_at,
-               updated_at
+               updated_at,
+               ingestion_revision,
+               pipeline_version
         FROM knowledge_document
         WHERE id = CAST(#{id} AS uuid)
+    </select>
+
+    <select id="selectByIdForUpdate" resultMap="BaseResultMap">
+        SELECT id,
+               knowledge_base_id,
+               filename,
+               original_filename,
+               mime_type,
+               size_bytes,
+               storage_path,
+               parse_status,
+               content_hash,
+               failed_reason,
+               indexed_at,
+               retry_count,
+               metadata::text AS metadata,
+               deleted,
+               created_at,
+               updated_at,
+               ingestion_revision,
+               pipeline_version
+        FROM knowledge_document
+        WHERE id = CAST(#{id} AS uuid)
+        FOR UPDATE
     </select>
 
     <update id="updateById" parameterType="com.yulong.chatagent.support.dto.KnowledgeDocumentDTO">
@@ -137,6 +171,12 @@
             </if>
             <if test="deleted != null">
                 deleted = #{deleted},
+            </if>
+            <if test="ingestionRevision != null">
+                ingestion_revision = #{ingestionRevision},
+            </if>
+            <if test="pipelineVersion != null">
+                pipeline_version = #{pipelineVersion},
             </if>
             updated_at = #{updatedAt}
         </set>

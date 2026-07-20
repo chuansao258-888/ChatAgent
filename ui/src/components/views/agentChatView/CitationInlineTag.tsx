@@ -9,7 +9,13 @@ interface CitationInlineTagProps {
 }
 
 const buildLabel = (citation: CitationMetadata): string => {
-  const parts = [citation.documentName || citation.documentId || "Unknown source"];
+  const documentLabel = citation.documentName || citation.documentId || "Unknown source";
+  // Match CitationSourcePanel: prefer the parser-derived sourceLocator for new citations,
+  // fall back to sectionPath for historical messages without a locator.
+  if (citation.sourceLocator) {
+    return `${documentLabel} · ${citation.sourceLocator}`;
+  }
+  const parts = [documentLabel];
   if (citation.sectionPath) {
     parts.push(citation.sectionPath);
   }

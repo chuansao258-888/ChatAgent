@@ -226,6 +226,9 @@ describe("AgentChatHistory", () => {
               documentId: "doc-1",
               documentName: longName,
               sectionPath: "Policy > Review",
+              childId: "child-1",
+              parentId: "parent-1",
+              sourceLocator: "Policy > Review > block 1",
               chunkIndex: 0,
               snippet: "A long snippet with **literal Markdown** and enough evidence to wrap without being hidden.",
               score: 0.91,
@@ -265,6 +268,8 @@ describe("AgentChatHistory", () => {
     expect(screen.getByText("Session File")).toBeDefined();
     expect(screen.getByText("Chunk 0")).toBeDefined();
     expect(screen.getByText("Score 0.91")).toBeDefined();
+    expect(screen.getByText(`${longName} · Policy > Review > block 1`)).toBeDefined();
+    expect(screen.getByText("notes.txt > chunk[1]")).toBeDefined();
 
     fireEvent.click(inlineTags[1]);
     expect(scrollIntoView).toHaveBeenCalledTimes(1);

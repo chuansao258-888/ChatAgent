@@ -37,6 +37,7 @@ import java.util.Map;
 public class DefaultKnowledgeBaseMilvusIndexService implements KnowledgeBaseMilvusIndexService {
 
     private static final int ID_MAX_LENGTH = 64;
+    private static final int REVISION_MAX_LENGTH = 128;
     private static final int DOCUMENT_NAME_MAX_LENGTH = 255;
     private static final int TEXT_MAX_LENGTH = 65_535;
 
@@ -77,6 +78,11 @@ public class DefaultKnowledgeBaseMilvusIndexService implements KnowledgeBaseMilv
                 .maxLength(ID_MAX_LENGTH)
                 .build());
         schema.addField(AddFieldReq.builder()
+                .fieldName(KnowledgeBaseMilvusCollectionFields.SOURCE_TYPE)
+                .dataType(DataType.VarChar)
+                .maxLength(ID_MAX_LENGTH)
+                .build());
+        schema.addField(AddFieldReq.builder()
                 .fieldName(KnowledgeBaseMilvusCollectionFields.KNOWLEDGE_BASE_ID)
                 .dataType(DataType.VarChar)
                 .maxLength(ID_MAX_LENGTH)
@@ -106,14 +112,41 @@ public class DefaultKnowledgeBaseMilvusIndexService implements KnowledgeBaseMilv
                 .maxLength(TEXT_MAX_LENGTH)
                 .build());
         schema.addField(AddFieldReq.builder()
-                .fieldName(KnowledgeBaseMilvusCollectionFields.CONTEXT_TEXT)
+                .fieldName(KnowledgeBaseMilvusCollectionFields.RETRIEVAL_TEXT)
+                .dataType(DataType.VarChar)
+                .maxLength(TEXT_MAX_LENGTH)
+                .build());
+        // Evidence-preserving Parent/Child fields. Each row is a Child carrying its raw
+        // Parent content, document context, source locator and deterministic revision.
+        schema.addField(AddFieldReq.builder()
+                .fieldName(KnowledgeBaseMilvusCollectionFields.PARENT_ID)
+                .dataType(DataType.VarChar)
+                .maxLength(ID_MAX_LENGTH)
+                .build());
+        schema.addField(AddFieldReq.builder()
+                .fieldName(KnowledgeBaseMilvusCollectionFields.PARENT_CONTENT)
                 .dataType(DataType.VarChar)
                 .maxLength(TEXT_MAX_LENGTH)
                 .build());
         schema.addField(AddFieldReq.builder()
-                .fieldName(KnowledgeBaseMilvusCollectionFields.RETRIEVAL_TEXT)
+                .fieldName(KnowledgeBaseMilvusCollectionFields.DOCUMENT_CONTEXT)
                 .dataType(DataType.VarChar)
                 .maxLength(TEXT_MAX_LENGTH)
+                .build());
+        schema.addField(AddFieldReq.builder()
+                .fieldName(KnowledgeBaseMilvusCollectionFields.CONTEXT_PREFIX)
+                .dataType(DataType.VarChar)
+                .maxLength(TEXT_MAX_LENGTH)
+                .build());
+        schema.addField(AddFieldReq.builder()
+                .fieldName(KnowledgeBaseMilvusCollectionFields.SOURCE_LOCATOR)
+                .dataType(DataType.VarChar)
+                .maxLength(TEXT_MAX_LENGTH)
+                .build());
+        schema.addField(AddFieldReq.builder()
+                .fieldName(KnowledgeBaseMilvusCollectionFields.INGESTION_REVISION)
+                .dataType(DataType.VarChar)
+                .maxLength(REVISION_MAX_LENGTH)
                 .build());
         if (properties.isBm25Enabled()) {
             schema.addField(AddFieldReq.builder()
@@ -133,14 +166,6 @@ public class DefaultKnowledgeBaseMilvusIndexService implements KnowledgeBaseMilv
                     .outputFieldNames(List.of(KnowledgeBaseMilvusCollectionFields.BM25_SPARSE))
                     .build());
         }
-        schema.addField(AddFieldReq.builder()
-                .fieldName(KnowledgeBaseMilvusCollectionFields.ENABLED)
-                .dataType(DataType.Bool)
-                .build());
-        schema.addField(AddFieldReq.builder()
-                .fieldName(KnowledgeBaseMilvusCollectionFields.CREATED_AT)
-                .dataType(DataType.Int64)
-                .build());
         schema.addField(AddFieldReq.builder()
                 .fieldName(KnowledgeBaseMilvusCollectionFields.EMBEDDING)
                 .dataType(DataType.FloatVector)
@@ -346,6 +371,7 @@ public class DefaultKnowledgeBaseMilvusIndexService implements KnowledgeBaseMilv
     private JsonObject toRow(KnowledgeBaseMilvusChunkDocument chunk) {
         JsonObject row = new JsonObject();
         row.addProperty(KnowledgeBaseMilvusCollectionFields.CHUNK_ID, chunk.chunkId());
+        row.addProperty(KnowledgeBaseMilvusCollectionFields.SOURCE_TYPE, "KNOWLEDGE_BASE");
         row.addProperty(KnowledgeBaseMilvusCollectionFields.KNOWLEDGE_BASE_ID, chunk.knowledgeBaseId());
         row.addProperty(KnowledgeBaseMilvusCollectionFields.DOCUMENT_ID, chunk.documentId());
         row.addProperty(KnowledgeBaseMilvusCollectionFields.CHUNK_INDEX, chunk.chunkIndex());
@@ -355,15 +381,35 @@ public class DefaultKnowledgeBaseMilvusIndexService implements KnowledgeBaseMilv
                 sanitizeMilvusText(chunk.sectionPath(), TEXT_MAX_LENGTH, false));
         row.addProperty(KnowledgeBaseMilvusCollectionFields.CONTENT,
                 sanitizeMilvusText(chunk.content(), TEXT_MAX_LENGTH, false));
-        row.addProperty(KnowledgeBaseMilvusCollectionFields.CONTEXT_TEXT,
-                sanitizeMilvusText(chunk.contextText(), TEXT_MAX_LENGTH, false));
         row.addProperty(KnowledgeBaseMilvusCollectionFields.RETRIEVAL_TEXT,
                 sanitizeMilvusText(chunk.retrievalText(), TEXT_MAX_LENGTH, false));
+        if (chunk.parentId() != null) {
+            row.addProperty(KnowledgeBaseMilvusCollectionFields.PARENT_ID,
+                    sanitizeMilvusText(chunk.parentId(), ID_MAX_LENGTH, false));
+        }
+        if (chunk.rawParentContent() != null) {
+            row.addProperty(KnowledgeBaseMilvusCollectionFields.PARENT_CONTENT,
+                    sanitizeMilvusText(chunk.rawParentContent(), TEXT_MAX_LENGTH, false));
+        }
+        if (chunk.documentContext() != null) {
+            row.addProperty(KnowledgeBaseMilvusCollectionFields.DOCUMENT_CONTEXT,
+                    sanitizeMilvusText(chunk.documentContext(), TEXT_MAX_LENGTH, false));
+        }
+        if (chunk.contextPrefix() != null) {
+            row.addProperty(KnowledgeBaseMilvusCollectionFields.CONTEXT_PREFIX,
+                    sanitizeMilvusText(chunk.contextPrefix(), TEXT_MAX_LENGTH, false));
+        }
+        if (chunk.sourceLocator() != null) {
+            row.addProperty(KnowledgeBaseMilvusCollectionFields.SOURCE_LOCATOR,
+                    sanitizeMilvusText(chunk.sourceLocator(), TEXT_MAX_LENGTH, false));
+        }
+        if (chunk.ingestionRevision() != null) {
+            row.addProperty(KnowledgeBaseMilvusCollectionFields.INGESTION_REVISION,
+                    sanitizeMilvusText(chunk.ingestionRevision(), REVISION_MAX_LENGTH, false));
+        }
         if (properties.isBm25Enabled()) {
             row.addProperty(KnowledgeBaseMilvusCollectionFields.BM25_TEXT, sanitizeBm25Text(chunk.bm25Text()));
         }
-        row.addProperty(KnowledgeBaseMilvusCollectionFields.ENABLED, chunk.enabled());
-        row.addProperty(KnowledgeBaseMilvusCollectionFields.CREATED_AT, chunk.createdAtEpochMillis());
         row.add(KnowledgeBaseMilvusCollectionFields.EMBEDDING, gson.toJsonTree(toFloatList(chunk.embedding())));
         return row;
     }
@@ -377,14 +423,18 @@ public class DefaultKnowledgeBaseMilvusIndexService implements KnowledgeBaseMilv
                 KnowledgeBaseMilvusCollectionFields.DOCUMENT_NAME,
                 KnowledgeBaseMilvusCollectionFields.SECTION_PATH,
                 KnowledgeBaseMilvusCollectionFields.CONTENT,
-                KnowledgeBaseMilvusCollectionFields.CONTEXT_TEXT,
-                KnowledgeBaseMilvusCollectionFields.RETRIEVAL_TEXT
+                KnowledgeBaseMilvusCollectionFields.RETRIEVAL_TEXT,
+                KnowledgeBaseMilvusCollectionFields.PARENT_ID,
+                KnowledgeBaseMilvusCollectionFields.PARENT_CONTENT,
+                KnowledgeBaseMilvusCollectionFields.DOCUMENT_CONTEXT,
+                KnowledgeBaseMilvusCollectionFields.CONTEXT_PREFIX,
+                KnowledgeBaseMilvusCollectionFields.SOURCE_LOCATOR,
+                KnowledgeBaseMilvusCollectionFields.INGESTION_REVISION
         );
     }
 
     private String knowledgeBaseIdsFilter(List<String> knowledgeBaseIds) {
-        return KnowledgeBaseMilvusCollectionFields.KNOWLEDGE_BASE_ID + " in [" + joinQuotedValues(knowledgeBaseIds) + "] and "
-                + KnowledgeBaseMilvusCollectionFields.ENABLED + " == true";
+        return KnowledgeBaseMilvusCollectionFields.KNOWLEDGE_BASE_ID + " in [" + joinQuotedValues(knowledgeBaseIds) + "]";
     }
 
     private List<Float> toFloatList(float[] values) {
@@ -404,18 +454,24 @@ public class DefaultKnowledgeBaseMilvusIndexService implements KnowledgeBaseMilv
         List<MilvusSearchHit> hits = new ArrayList<>();
         for (SearchResp.SearchResult result : searchResults.get(0)) {
             Object entity = result.getEntity();
-            hits.add(new MilvusSearchHit(
-                    stringifyField(entity, KnowledgeBaseMilvusCollectionFields.CHUNK_ID),
-                    stringifyField(entity, KnowledgeBaseMilvusCollectionFields.KNOWLEDGE_BASE_ID),
-                    stringifyField(entity, KnowledgeBaseMilvusCollectionFields.DOCUMENT_ID),
-                    intField(entity, KnowledgeBaseMilvusCollectionFields.CHUNK_INDEX),
-                    stringifyField(entity, KnowledgeBaseMilvusCollectionFields.DOCUMENT_NAME),
-                    stringifyField(entity, KnowledgeBaseMilvusCollectionFields.SECTION_PATH),
-                    stringifyField(entity, KnowledgeBaseMilvusCollectionFields.CONTENT),
-                    stringifyField(entity, KnowledgeBaseMilvusCollectionFields.CONTEXT_TEXT),
-                    stringifyField(entity, KnowledgeBaseMilvusCollectionFields.RETRIEVAL_TEXT),
-                    (double) result.getScore()
-            ));
+            hits.add(MilvusSearchHit.builder()
+                    .chunkId(stringifyField(entity, KnowledgeBaseMilvusCollectionFields.CHUNK_ID))
+                    .sourceId(stringifyField(entity, KnowledgeBaseMilvusCollectionFields.KNOWLEDGE_BASE_ID))
+                    .documentId(stringifyField(entity, KnowledgeBaseMilvusCollectionFields.DOCUMENT_ID))
+                    .chunkIndex(intField(entity, KnowledgeBaseMilvusCollectionFields.CHUNK_INDEX))
+                    .documentName(stringifyField(entity, KnowledgeBaseMilvusCollectionFields.DOCUMENT_NAME))
+                    .sectionPath(stringifyField(entity, KnowledgeBaseMilvusCollectionFields.SECTION_PATH))
+                    .content(stringifyField(entity, KnowledgeBaseMilvusCollectionFields.CONTENT))
+                    .contextText(null)
+                    .retrievalText(stringifyField(entity, KnowledgeBaseMilvusCollectionFields.RETRIEVAL_TEXT))
+                    .parentId(stringifyField(entity, KnowledgeBaseMilvusCollectionFields.PARENT_ID))
+                    .rawParentContent(stringifyField(entity, KnowledgeBaseMilvusCollectionFields.PARENT_CONTENT))
+                    .documentContext(stringifyField(entity, KnowledgeBaseMilvusCollectionFields.DOCUMENT_CONTEXT))
+                    .contextPrefix(stringifyField(entity, KnowledgeBaseMilvusCollectionFields.CONTEXT_PREFIX))
+                    .sourceLocator(stringifyField(entity, KnowledgeBaseMilvusCollectionFields.SOURCE_LOCATOR))
+                    .ingestionRevision(stringifyField(entity, KnowledgeBaseMilvusCollectionFields.INGESTION_REVISION))
+                    .score((double) result.getScore())
+                    .build());
         }
         return hits;
     }

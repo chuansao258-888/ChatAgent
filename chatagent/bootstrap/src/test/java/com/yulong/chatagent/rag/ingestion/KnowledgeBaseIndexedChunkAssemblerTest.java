@@ -82,4 +82,35 @@ class KnowledgeBaseIndexedChunkAssemblerTest {
                 "VPN access requires MFA for all employees."));
         assertThat(document.enabled()).isTrue();
     }
+
+    @Test
+    void shouldBuildControlledParentChildRetrievalTextWithoutEmbeddingRawParent() {
+        KnowledgeDocumentDTO knowledgeDocument = KnowledgeDocumentDTO.builder()
+                .id("doc-v2")
+                .originalFilename("policy.md")
+                .build();
+        KnowledgeChunkDTO chunk = KnowledgeChunkDTO.builder()
+                .id("44444444-4444-5444-8444-444444444444")
+                .chunkIndex(0)
+                .content("Raw matched child.")
+                .parentId("parent-v2")
+                .parentContent("Raw parent must be stored but not embedded.")
+                .documentContext("Document type: policy")
+                .contextPrefix("This chunk describes approval.")
+                .sourceLocator("Approval > block 1")
+                .ingestionRevision("rev:rag-parent-child-v1:hash")
+                .metadata("{\"sectionPath\":\"Approval\",\"contextText\":\"legacy generated context\"}")
+                .build();
+
+        IndexedChunkDocument indexed = assembler.assemble("kb-1", knowledgeDocument, List.of(chunk)).get(0);
+
+        assertThat(indexed.contextText()).isNull();
+        assertThat(indexed.rawParentContent()).isEqualTo("Raw parent must be stored but not embedded.");
+        assertThat(indexed.retrievalText())
+                .contains("Document: policy.md", "Section: Approval", "Location: Approval > block 1",
+                        "Document context: Document type: policy",
+                        "Context prefix: This chunk describes approval.",
+                        "Content: Raw matched child.")
+                .doesNotContain("Raw parent must be stored", "legacy generated context");
+    }
 }

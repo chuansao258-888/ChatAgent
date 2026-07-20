@@ -89,8 +89,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 @SpringBootTest(
         webEnvironment = SpringBootTest.WebEnvironment.NONE,
         properties = {
-                "chatagent.rag.ingestion.contextual-enricher.enabled=false",
-                "chatagent.rag.ingestion.document-enhancer.enabled=false",
                 "chatagent.mq.dispatchers.agent-run-enabled=false",
                 "rag.retrieval.top-k=${chatagent.eval.docIngestion.topK:8}",
                 "rag.retrieval.candidate-k=${chatagent.eval.docIngestion.candidateK:24}",

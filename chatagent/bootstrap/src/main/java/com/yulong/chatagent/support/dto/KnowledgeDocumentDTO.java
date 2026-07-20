@@ -31,4 +31,8 @@ public class KnowledgeDocumentDTO {
     private Boolean deleted;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
+    // PHASE-01 (ADR 0009): document-level ingestion revision and pipeline version, used by
+    // the MQ consumer to SKIP stale-revision tasks (RAG-DEC-024 / RAG-AC-024). Additive.
+    private String ingestionRevision;
+    private String pipelineVersion;
 }
