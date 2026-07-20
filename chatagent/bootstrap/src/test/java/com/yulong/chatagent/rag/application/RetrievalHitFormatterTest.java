@@ -185,6 +185,37 @@ class RetrievalHitFormatterTest {
     }
 
     @Test
+    void shouldPreserveExactSpreadsheetRangeInEvidenceAndCitation() {
+        RetrievalHit tableHit = new RetrievalHit(
+                RagSourceType.KNOWLEDGE_BASE,
+                "kb-table",
+                "doc-table",
+                "financial-report.xlsx",
+                0,
+                null,
+                "| Region | Invoice | Amount |\n| --- | --- | --- |\n| APAC | Q4-APAC-120045 | 120045 |",
+                null,
+                0.91d,
+                "reranker",
+                false,
+                "child-table-apac",
+                "parent-table-apac",
+                "Revenue!A12:C12 (header A1:C1)",
+                "| Region | Invoice | Amount |\n| --- | --- | --- |\n| APAC | Q4-APAC-120045 | 120045 |",
+                null);
+
+        FormattedRetrievalPrompt rendered = formatter.formatWithCitations(List.of(tableHit));
+
+        assertThat(rendered.promptText())
+                .contains("Location: Revenue!A12:C12 (header A1:C1)")
+                .contains("Q4-APAC-120045", "120045");
+        assertThat(rendered.citations()).singleElement().satisfies(citation -> {
+            assertThat(citation.sourceLocator()).isEqualTo("Revenue!A12:C12 (header A1:C1)");
+            assertThat(citation.snippet()).contains("Q4-APAC-120045", "120045");
+        });
+    }
+
+    @Test
     void shouldNeverFallBackToContextTextWhenRawChildIsEmpty() {
         // RAG-AC-019: 空 raw Child 不允许回退到生成的 contextText 作为 snippet。
         List<RetrievalHit> hits = List.of(

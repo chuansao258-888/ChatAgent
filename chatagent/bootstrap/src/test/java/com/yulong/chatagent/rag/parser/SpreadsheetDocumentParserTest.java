@@ -3,6 +3,8 @@ package com.yulong.chatagent.rag.parser;
 import org.apache.poi.ss.usermodel.Row;
 import org.apache.poi.ss.usermodel.Sheet;
 import org.apache.poi.ss.usermodel.Workbook;
+import org.apache.poi.hssf.usermodel.HSSFWorkbook;
+import org.apache.poi.ss.util.CellRangeAddress;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.junit.jupiter.api.Test;
 
@@ -31,6 +33,7 @@ class SpreadsheetDocumentParserTest {
 
             assertThat(result.getSegments()).hasSize(1);
             assertThat(result.getParserType()).isEqualTo(ParserType.SPREADSHEET.getType());
+            assertThat(result.getSegments().get(0).sourceLocator()).isEqualTo("Sales!A1:B2");
         }
     }
 
@@ -120,20 +123,121 @@ class SpreadsheetDocumentParserTest {
             Row r1 = sheet.createRow(1);
             r1.createCell(0).setCellValue(10);
             r1.createCell(1).setCellFormula("A2*2");
+            wb.getCreationHelper().createFormulaEvaluator().evaluateFormulaCell(r1.getCell(1));
 
             byte[] xlsx = serializeWorkbook(wb);
             ParseResult result = parser.parse(() -> new ByteArrayInputStream(xlsx), null, Map.of());
 
             assertThat(result.getSegments().get(0).metadata())
-                    .containsEntry("hasFormula", true);
+                    .containsEntry("hasFormula", true)
+                    .containsEntry("formulaCells", java.util.List.of("B2=A2*2"));
+            assertThat(result.getSegments().get(0).text())
+                    .contains("| 10 | 20 |")
+                    .doesNotContain("A2*2");
         }
     }
 
     @Test
-    void shouldSupportsXlsxOnly() {
+    void shouldSupportXlsAndXlsxOnly() {
+        assertThat(parser.supports(DetectedFileType.accepted("xls", "application/vnd.ms-excel"))).isTrue();
         assertThat(parser.supports(DetectedFileType.accepted("xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))).isTrue();
         assertThat(parser.supports(DetectedFileType.accepted("docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"))).isFalse();
         assertThat(parser.supports(DetectedFileType.accepted("pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation"))).isFalse();
+    }
+
+    @Test
+    void shouldParseLegacyXlsWithDisplayedValuesAndLocator() throws Exception {
+        try (Workbook workbook = new HSSFWorkbook()) {
+            Sheet sheet = workbook.createSheet("Legacy Sales");
+            Row header = sheet.createRow(0);
+            header.createCell(0).setCellValue("Region");
+            header.createCell(1).setCellValue("Revenue");
+            Row data = sheet.createRow(1);
+            data.createCell(0).setCellValue("APAC");
+            data.createCell(1).setCellValue(12_345);
+
+            byte[] xls = serializeWorkbook(workbook);
+            ParseResult result = parser.parse(
+                    () -> new ByteArrayInputStream(xls),
+                    "application/vnd.ms-excel",
+                    Map.of("fileExtension", "xls"));
+
+            assertThat(result.getSegments()).singleElement().satisfies(segment -> {
+                assertThat(segment.text()).contains("APAC", "12345");
+                assertThat(segment.sourceLocator()).isEqualTo("'Legacy Sales'!A1:B2");
+                assertThat(segment.metadata()).containsEntry("sourceFormat", "xls");
+            });
+        }
+    }
+
+    @Test
+    void shouldExpandMergedCellDisplayAndRecordMergedRange() throws Exception {
+        try (Workbook workbook = new XSSFWorkbook()) {
+            Sheet sheet = workbook.createSheet("Merged");
+            sheet.createRow(0).createCell(0).setCellValue("Revenue");
+            sheet.getRow(0).createCell(1);
+            sheet.addMergedRegion(new CellRangeAddress(0, 0, 0, 1));
+            Row data = sheet.createRow(1);
+            data.createCell(0).setCellValue("APAC");
+            data.createCell(1).setCellValue(100);
+
+            byte[] xlsx = serializeWorkbook(workbook);
+            ParseResult result = parser.parse(
+                    () -> new ByteArrayInputStream(xlsx),
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    Map.of("fileExtension", "xlsx"));
+
+            assertThat(result.getSegments()).singleElement().satisfies(segment -> {
+                assertThat(segment.text()).startsWith("| Revenue | Revenue |");
+                assertThat(segment.metadata()).containsEntry("mergedRanges", java.util.List.of("A1:B1"));
+            });
+        }
+    }
+
+    @Test
+    void shouldEmitExactColumnsForMultipleRegions() throws Exception {
+        try (Workbook workbook = new XSSFWorkbook()) {
+            Sheet sheet = workbook.createSheet("Ranges");
+            Row firstHeader = sheet.createRow(0);
+            firstHeader.createCell(1).setCellValue("Name");
+            firstHeader.createCell(2).setCellValue("Value");
+            Row firstData = sheet.createRow(1);
+            firstData.createCell(1).setCellValue("A");
+            firstData.createCell(2).setCellValue(1);
+            Row secondHeader = sheet.createRow(3);
+            secondHeader.createCell(3).setCellValue("Code");
+            secondHeader.createCell(4).setCellValue("Count");
+            Row secondData = sheet.createRow(4);
+            secondData.createCell(3).setCellValue("B");
+            secondData.createCell(4).setCellValue(2);
+
+            byte[] xlsx = serializeWorkbook(workbook);
+            ParseResult result = parser.parse(
+                    () -> new ByteArrayInputStream(xlsx),
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    Map.of("fileExtension", "xlsx"));
+
+            assertThat(result.getSegments())
+                    .extracting(ParseSegment::sourceLocator)
+                    .containsExactly("Ranges!B1:C2", "Ranges!D4:E5");
+        }
+    }
+
+    @Test
+    void shouldPreserveMultilineDisplayedValueAsExplicitTableBreak() throws Exception {
+        try (Workbook workbook = new XSSFWorkbook()) {
+            Sheet sheet = workbook.createSheet("Notes");
+            sheet.createRow(0).createCell(0).setCellValue("Note");
+            sheet.createRow(1).createCell(0).setCellValue("line one\nline two");
+
+            byte[] xlsx = serializeWorkbook(workbook);
+            ParseResult result = parser.parse(
+                    () -> new ByteArrayInputStream(xlsx),
+                    null,
+                    Map.of("fileExtension", "xlsx"));
+
+            assertThat(result.getSegments().get(0).text()).contains("line one<br>line two");
+        }
     }
 
     @Test

@@ -16,7 +16,7 @@ import java.util.Set;
 @Slf4j
 public class FileTypeDetector {
 
-    private static final Set<String> SUPPORTED_EXTENSIONS = Set.of("md", "markdown", "txt", "pdf", "doc", "docx", "pptx", "xlsx", "html", "htm", "csv");
+    private static final Set<String> SUPPORTED_EXTENSIONS = Set.of("md", "markdown", "txt", "pdf", "doc", "docx", "pptx", "xls", "xlsx", "html", "htm", "csv");
     private static final Set<String> SESSION_IMAGE_EXTENSIONS = Set.of("jpg", "jpeg", "png", "gif", "webp", "bmp");
     private static final Set<String> REJECTED_EXTENSIONS = Set.of(
             "exe", "dll", "bin", "zip", "rar", "7z", "tar", "gz",
@@ -24,7 +24,7 @@ public class FileTypeDetector {
             "svg", "ico",
             "mp3", "wav", "flac", "aac", "ogg",
             "mp4", "mov", "avi", "mkv", "wmv",
-            "xls", "ppt",
+            "ppt",
             "jar", "war", "class", "apk", "iso", "db", "sqlite"
     );
     private static final Set<String> REJECTED_MIMES = Set.of(
@@ -45,6 +45,7 @@ public class FileTypeDetector {
             "application/msword",
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
             "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+            "application/vnd.ms-excel",
             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
     );
     private static final Set<String> SESSION_IMAGE_MIMES = Set.of(
@@ -61,6 +62,8 @@ public class FileTypeDetector {
     private static final String PPTX_MIME = "application/vnd.openxmlformats-officedocument.presentationml.presentation";
     private static final String XLS_MIME = "application/vnd.ms-excel";
     private static final String XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+    private static final String XLSM_MIME = "application/vnd.ms-excel.sheet.macroenabled.12";
+    private static final String XLSM_PROJECT_ENTRY = "xl/vbaProject.bin";
 
     private final Tika tika = new Tika();
 
@@ -119,6 +122,12 @@ public class FileTypeDetector {
 
         if (REJECTED_EXTENSIONS.contains(extension)) {
             return DetectedFileType.rejected(extension, detectedMime, "Unsupported file extension: " + extension);
+        }
+
+        // CSV has no binary signature. An explicit CSV MIME is therefore authoritative even
+        // when generic text inspection reports text/plain and the upload has no extension.
+        if ("text/csv".equals(normalizedDeclaredMime)) {
+            return DetectedFileType.accepted(extension, "text/csv");
         }
 
         if (SUPPORTED_EXTENSIONS.contains(extension)) {
@@ -194,6 +203,9 @@ public class FileTypeDetector {
             if (containsAscii(prefix, "ppt/presentation.xml")) {
                 return PPTX_MIME;
             }
+            if (containsAscii(prefix, XLSM_PROJECT_ENTRY)) {
+                return XLSM_MIME;
+            }
             if (containsAscii(prefix, "xl/workbook.xml")) {
                 return XLSX_MIME;
             }
@@ -243,7 +255,7 @@ public class FileTypeDetector {
     }
 
     private String normalizeBinaryClaim(String mimeType) {
-        if (Set.of(PDF_MIME, DOC_MIME, DOCX_MIME, PPT_MIME, PPTX_MIME, XLS_MIME, XLSX_MIME).contains(mimeType)
+        if (Set.of(PDF_MIME, DOC_MIME, DOCX_MIME, PPT_MIME, PPTX_MIME, XLS_MIME, XLSX_MIME, XLSM_MIME).contains(mimeType)
                 || mimeType.startsWith("image/")
                 || mimeType.startsWith("audio/")
                 || mimeType.startsWith("video/")) {
@@ -258,6 +270,7 @@ public class FileTypeDetector {
             case DOC_MIME -> "doc";
             case DOCX_MIME -> "docx";
             case PPTX_MIME -> "pptx";
+            case XLS_MIME -> "xls";
             case XLSX_MIME -> "xlsx";
             default -> "";
         };
@@ -345,6 +358,8 @@ public class FileTypeDetector {
                     || "application/zip".equals(detectedMime)
                     || "application/x-zip-compressed".equals(detectedMime)
                     || "application/octet-stream".equals(detectedMime);
+            case "xls" -> "application/vnd.ms-excel".equals(detectedMime)
+                    || "application/octet-stream".equals(detectedMime);
             case "xlsx" -> "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet".equals(detectedMime)
                     || "application/zip".equals(detectedMime)
                     || "application/x-zip-compressed".equals(detectedMime)
@@ -368,6 +383,7 @@ public class FileTypeDetector {
             case "doc" -> "application/msword";
             case "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
             case "pptx" -> "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+            case "xls" -> "application/vnd.ms-excel";
             case "xlsx" -> "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
             case "html", "htm" -> "text/html";
             case "csv" -> "text/csv";

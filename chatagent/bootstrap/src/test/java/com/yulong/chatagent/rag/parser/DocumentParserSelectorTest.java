@@ -99,6 +99,30 @@ class DocumentParserSelectorTest {
         assertThat(selected.getParserType()).isEqualTo(ParserType.TIKA.getType());
     }
 
+    @Test
+    void shouldPreferSpreadsheetParserForLegacyXls() {
+        FileTypeDetector detector = mock(FileTypeDetector.class);
+        DetectedFileType type = DetectedFileType.accepted("xls", "application/vnd.ms-excel");
+        DocumentParser tikaParser = new StubParser(ParserType.TIKA.getType(), true);
+        DocumentParser spreadsheetParser = new StubParser(ParserType.SPREADSHEET.getType(), true);
+        DocumentParserSelector selector = new DocumentParserSelector(
+                List.of(tikaParser, spreadsheetParser), detector);
+
+        assertThat(selector.selectParser(type).getParserType())
+                .isEqualTo(ParserType.SPREADSHEET.getType());
+    }
+
+    @Test
+    void shouldPreferCsvParserOverGenericTika() {
+        FileTypeDetector detector = mock(FileTypeDetector.class);
+        DetectedFileType type = DetectedFileType.accepted("csv", "text/csv");
+        DocumentParser tikaParser = new StubParser(ParserType.TIKA.getType(), true);
+        DocumentParser csvParser = new StubParser(ParserType.CSV.getType(), true);
+        DocumentParserSelector selector = new DocumentParserSelector(List.of(tikaParser, csvParser), detector);
+
+        assertThat(selector.selectParser(type).getParserType()).isEqualTo(ParserType.CSV.getType());
+    }
+
     private record StubParser(String parserType, boolean supported) implements DocumentParser {
 
         @Override

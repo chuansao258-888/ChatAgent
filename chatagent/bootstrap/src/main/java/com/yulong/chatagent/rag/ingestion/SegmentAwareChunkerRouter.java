@@ -21,8 +21,8 @@ import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
- * Phase-2 adapter that lets the pipeline consume ParseSegment while reusing the existing text
- * chunkers underneath.
+ * Unified adapter that consumes immutable ParseSegments and delegates format-specific
+ * Parent/Child formation to the existing text/table chunkers.
  */
 @Component
 @RequiredArgsConstructor
@@ -75,7 +75,14 @@ public class SegmentAwareChunkerRouter implements DocumentChunker {
                 }
                 yield formImageParentChild(ingestionRevision, sourceType, sourceId, documentId, segments);
             }
-            case TABLE, SECTION -> throw unsupportedParentChild(dominantType);
+            case TABLE -> {
+                if (!segments.stream().allMatch(this::isSpreadsheetSegment)) {
+                    throw unsupportedParentChild(dominantType);
+                }
+                yield tableAwareChunker.chunkParentChild(
+                        ingestionRevision, sourceType, sourceId, documentId, segments);
+            }
+            case SECTION -> throw unsupportedParentChild(dominantType);
         };
     }
 
@@ -463,7 +470,11 @@ public class SegmentAwareChunkerRouter implements DocumentChunker {
         if (segment == null || segment.metadata() == null) {
             return false;
         }
-        return "spreadsheet".equals(segment.metadata().get("docType"));
+        String sourceFormat = String.valueOf(segment.metadata().get("sourceFormat"));
+        return "spreadsheet".equals(segment.metadata().get("docType"))
+                && ("xls".equalsIgnoreCase(sourceFormat)
+                || "xlsx".equalsIgnoreCase(sourceFormat)
+                || "csv".equalsIgnoreCase(sourceFormat));
     }
 
     private List<KnowledgeChunkDraft> chunkSpreadsheetTables(List<ParseSegment> segments) {

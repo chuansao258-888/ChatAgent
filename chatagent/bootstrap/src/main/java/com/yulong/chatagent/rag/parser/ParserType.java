@@ -46,6 +46,11 @@ public enum ParserType {
     SPREADSHEET("Spreadsheet"),
 
     /**
+     * Specialized parser for comma-delimited CSV sources.
+     */
+    CSV("Csv"),
+
+    /**
      * Specialized parser for HTML sources, converting to semantic Markdown via jsoup.
      */
     HTML("Html");

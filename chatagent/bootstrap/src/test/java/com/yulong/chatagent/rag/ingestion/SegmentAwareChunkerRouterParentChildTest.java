@@ -16,9 +16,9 @@ import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * Regression coverage for the PHASE-01 FULL-segment Parent/Child formation algorithm
- * (plan §13.6). TXT/Markdown FULL segments are the only format owned by PHASE-01; PAGE,
- * TABLE, FIGURE and SECTION are owned by later phases and must not be silently flattened.
+ * Regression coverage for the phased Parent/Child formation algorithm in plan §13.6.
+ * Unsupported segment origins must not be silently flattened; accepted slide, image and
+ * table formats delegate to their explicit format chunker.
  */
 class SegmentAwareChunkerRouterParentChildTest {
 
@@ -39,7 +39,6 @@ class SegmentAwareChunkerRouterParentChildTest {
 
         TableAwareChunker tableChunker = new TableAwareChunker(objectMapper);
         ReflectionTestUtils.setField(tableChunker, "maxRowsPerChunk", 50);
-        ReflectionTestUtils.setField(tableChunker, "overlapRows", 0);
         ReflectionTestUtils.setField(tableChunker, "maxChars", 3000);
 
         SegmentAwareChunkerRouter router = new SegmentAwareChunkerRouter(
@@ -151,6 +150,35 @@ class SegmentAwareChunkerRouterParentChildTest {
                 "rev-1", RagSourceType.KNOWLEDGE_BASE, "kb-1", "doc-1", pageSegments))
                 .isInstanceOf(UnsupportedOperationException.class)
                 .hasMessageContaining("current phase");
+    }
+
+    @Test
+    void shouldDelegateSpreadsheetTableToSharedTableParentChildChunker() {
+        SegmentAwareChunkerRouter router = routerWithSmallWindow();
+        ParseSegment table = new ParseSegment(
+                "| Name | Value |\n| --- | --- |\n| A | 10 |\n| B | 20 |",
+                0,
+                SegmentType.TABLE,
+                "Sales!A1:B3",
+                Map.of(
+                        "docType", "spreadsheet",
+                        "sourceFormat", "xlsx",
+                        "sheetName", "Sales",
+                        "rowStart", 1,
+                        "rowEnd", 3,
+                        "columnStart", 1,
+                        "columnEnd", 2,
+                        "headerRowStart", 1,
+                        "headerRowEnd", 1));
+
+        List<ParentChildChunkDraft> drafts = router.chunkParentChild(
+                "rev-1", RagSourceType.SESSION_FILE, "session-1", "file-1", List.of(table));
+
+        assertThat(drafts).singleElement().satisfies(draft -> {
+            assertThat(draft.rawParentContent()).isEqualTo(table.text());
+            assertThat(draft.rawChildContent()).isEqualTo(table.text());
+            assertThat(draft.sourceLocator()).isEqualTo("Sales!A2:B3 (header A1:B1)");
+        });
     }
 
     @Test

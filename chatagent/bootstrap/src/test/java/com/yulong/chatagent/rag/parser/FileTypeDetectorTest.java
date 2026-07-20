@@ -93,6 +93,33 @@ class FileTypeDetectorTest {
     }
 
     @Test
+    void shouldRejectMacroEnabledWorkbookContentInsteadOfTreatingItAsXlsx() {
+        DetectedFileType detected = detector.detect(
+                macroWorkbookZip(),
+                "upload.xlsx",
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                PipelineSource.KNOWLEDGE
+        );
+
+        assertThat(detected.rejected()).isTrue();
+        assertThat(detected.mimeType()).isEqualTo("application/vnd.ms-excel.sheet.macroenabled.12");
+        assertThat(detected.rejectionReason()).contains("conflicts with claimed type");
+    }
+
+    @Test
+    void shouldRejectDeclaredXlsmEvenWhenContentIsMacroEnabledWorkbook() {
+        DetectedFileType detected = detector.detect(
+                macroWorkbookZip(),
+                "upload.xlsm",
+                "application/vnd.ms-excel.sheet.macroEnabled.12",
+                PipelineSource.KNOWLEDGE
+        );
+
+        assertThat(detected.rejected()).isTrue();
+        assertThat(detected.rejectionReason()).contains("Unsupported binary mime type");
+    }
+
+    @Test
     void shouldRejectLegacyPpt() {
         DetectedFileType detected = detector.detect(
                 new byte[8],
@@ -106,16 +133,18 @@ class FileTypeDetectorTest {
     }
 
     @Test
-    void shouldRejectLegacyXls() {
+    void shouldAcceptLegacyXlsFromStrongOleWorkbookEvidence() {
         DetectedFileType detected = detector.detect(
-                new byte[8],
-                "old.xls",
-                "application/vnd.ms-excel",
+                ole2Prefix("Workbook"),
+                "upload.bin",
+                "application/octet-stream",
                 PipelineSource.KNOWLEDGE
         );
 
-        assertThat(detected.rejected()).isTrue();
-        assertThat(detected.rejectionReason()).contains("Unsupported file extension");
+        assertThat(detected.rejected()).isFalse();
+        assertThat(detected.extension()).isEqualTo("xls");
+        assertThat(detected.mimeType()).isEqualTo("application/vnd.ms-excel");
+        assertThat(detected.isSpreadsheet()).isTrue();
     }
 
     @Test
@@ -210,6 +239,28 @@ class FileTypeDetectorTest {
         }
     }
 
+    private byte[] macroWorkbookZip() {
+        try {
+            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+            try (ZipOutputStream zip = new ZipOutputStream(bytes)) {
+                zip.putNextEntry(new ZipEntry("[Content_Types].xml"));
+                zip.write(("<Types><Override PartName=\"/xl/workbook.xml\" ContentType=\""
+                        + "application/vnd.ms-excel.sheet.macroEnabled.main+xml\"/></Types>")
+                        .getBytes(StandardCharsets.UTF_8));
+                zip.closeEntry();
+                zip.putNextEntry(new ZipEntry("xl/workbook.xml"));
+                zip.write("content".getBytes(StandardCharsets.UTF_8));
+                zip.closeEntry();
+                zip.putNextEntry(new ZipEntry("xl/vbaProject.bin"));
+                zip.write("macro".getBytes(StandardCharsets.UTF_8));
+                zip.closeEntry();
+            }
+            return bytes.toByteArray();
+        } catch (IOException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
     private byte[] ole2Prefix(String streamName) {
         byte[] magic = new byte[]{
                 (byte) 0xD0, (byte) 0xCF, 0x11, (byte) 0xE0,
@@ -277,6 +328,20 @@ class FileTypeDetectorTest {
     }
 
     @Test
+    void shouldPreserveExplicitCsvMimeWithoutFilenameExtension() {
+        DetectedFileType detected = detector.detect(
+                "a,b\n1,2".getBytes(),
+                "upload",
+                "text/csv",
+                PipelineSource.SESSION
+        );
+
+        assertThat(detected.rejected()).isFalse();
+        assertThat(detected.mimeType()).isEqualTo("text/csv");
+        assertThat(detected.isCsv()).isTrue();
+    }
+
+    @Test
     void shouldAcceptHtmlMimeWithoutMatchingExtension() {
         DetectedFileType detected = detector.detect(
                 "<html><body>Hi</body></html>".getBytes(),
@@ -299,6 +364,7 @@ class FileTypeDetectorTest {
                 {"pdf", "application/pdf"},
                 {"html", "text/html"},
                 {"md", "text/markdown"},
+                {"csv", "text/csv"},
                 {"xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"},
         };
         for (String[] entry : catalogEntries) {
@@ -306,6 +372,7 @@ class FileTypeDetectorTest {
                 case "pdf" -> "%PDF-1.4 test content".getBytes();
                 case "html" -> "<html><body>test</body></html>".getBytes();
                 case "xlsx" -> officeZip("xl/workbook.xml");
+                case "csv" -> "name,value\nA,1".getBytes();
                 case "md" -> "# Title\n\nParagraph text".getBytes();
                 default -> "plain text content".getBytes();
             };

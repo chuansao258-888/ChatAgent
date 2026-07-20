@@ -41,6 +41,7 @@ public interface DocumentParser {
             case WORD -> 30;
             case POWERPOINT -> 40;
             case SPREADSHEET -> 50;
+            case CSV -> 55;
             case IMAGE -> 60;
             case HTML -> 25;
             case TIKA -> 1000;

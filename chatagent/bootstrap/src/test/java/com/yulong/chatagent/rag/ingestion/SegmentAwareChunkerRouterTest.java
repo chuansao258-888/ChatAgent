@@ -22,7 +22,6 @@ class SegmentAwareChunkerRouterTest {
     private TableAwareChunker defaultTableChunker() {
         TableAwareChunker chunker = new TableAwareChunker(objectMapper);
         ReflectionTestUtils.setField(chunker, "maxRowsPerChunk", 50);
-        ReflectionTestUtils.setField(chunker, "overlapRows", 2);
         ReflectionTestUtils.setField(chunker, "maxChars", 3000);
         return chunker;
     }
@@ -522,7 +521,6 @@ class SegmentAwareChunkerRouterTest {
 
         TableAwareChunker tableChunker = new TableAwareChunker(objectMapper);
         ReflectionTestUtils.setField(tableChunker, "maxRowsPerChunk", 50);
-        ReflectionTestUtils.setField(tableChunker, "overlapRows", 0);
         ReflectionTestUtils.setField(tableChunker, "maxChars", 3000);
 
         SegmentAwareChunkerRouter router = new SegmentAwareChunkerRouter(
@@ -537,7 +535,8 @@ class SegmentAwareChunkerRouterTest {
                         "| Name | Score |\n| --- | --- |\n| Alice | 95 |",
                         0,
                         SegmentType.TABLE,
-                        Map.of("docType", "spreadsheet", "sheetName", "Grades", "range", "A1:B2")
+                        Map.of("docType", "spreadsheet", "sourceFormat", "xlsx",
+                                "sheetName", "Grades", "range", "A1:B2")
                 )
         );
 
@@ -545,7 +544,7 @@ class SegmentAwareChunkerRouterTest {
 
         assertThat(drafts).hasSize(1);
         JsonNode metadata = objectMapper.readTree(drafts.get(0).metadata());
-        assertThat(metadata.get("chunkStrategy").asText()).isEqualTo("table_row_window");
+        assertThat(metadata.get("chunkStrategy").asText()).isEqualTo("table_parent_child");
         assertThat(metadata.get("sheetName").asText()).isEqualTo("Grades");
     }
 

@@ -85,7 +85,16 @@ public class TikaDocumentParser implements DocumentParser {
 
     @Override
     public boolean supports(DetectedFileType type) {
-        return type != null && !type.rejected() && !type.isMarkdown() && !type.isPdf() && !type.isImage() && !type.isHtml();
+        return type != null
+                && !type.rejected()
+                && !type.isMarkdown()
+                && !type.isPdf()
+                && !type.isImage()
+                && !type.isHtml()
+                && !type.isWord()
+                && !type.isPowerPoint()
+                && !type.isSpreadsheet()
+                && !type.isCsv();
     }
 
     private String resolveSourceLocator(String mimeType, Map<String, Object> options) {

@@ -56,8 +56,14 @@ public record DetectedFileType(
     }
 
     public boolean isSpreadsheet() {
-        return "xlsx".equals(extension)
+        return "xls".equals(extension)
+                || "xlsx".equals(extension)
+                || "application/vnd.ms-excel".equals(mimeType)
                 || "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet".equals(mimeType);
+    }
+
+    public boolean isCsv() {
+        return "csv".equals(extension) || "text/csv".equals(mimeType);
     }
 
     public boolean isHtml() {

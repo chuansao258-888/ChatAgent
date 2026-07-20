@@ -72,6 +72,15 @@ class TikaDocumentParserTest {
         });
     }
 
+    @Test
+    void shouldNotClaimCsvOrSpreadsheetTypesOwnedByExplicitParsers() {
+        assertThat(parser.supports(DetectedFileType.accepted("csv", "text/csv"))).isFalse();
+        assertThat(parser.supports(DetectedFileType.accepted("xls", "application/vnd.ms-excel"))).isFalse();
+        assertThat(parser.supports(DetectedFileType.accepted(
+                "xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))).isFalse();
+        assertThat(parser.supports(DetectedFileType.accepted("doc", "application/msword"))).isTrue();
+    }
+
     private void assertPlainTextContract(ParseResult result, String expectedText) {
         assertThat(result.getSegments()).singleElement().satisfies(segment -> {
             assertThat(segment.text()).isEqualTo(expectedText);

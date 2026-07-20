@@ -197,6 +197,41 @@ class DefaultKnowledgeBaseMilvusIndexServiceIntegrationTest {
     }
 
     @Test
+    void shouldRoundTripExactTableIdentifierAndNumberThroughDenseAndBm25() {
+        assumeTrue(StandardCharsets.UTF_8.equals(Charset.defaultCharset()),
+                "Milvus EmbeddedText requires a UTF-8 JVM default charset");
+        service.ensureCollection();
+        String tableChild = "| Region | Invoice | Amount |\n"
+                + "| --- | --- | --- |\n"
+                + "| APAC | Q4-APAC-120045 | 120045 |";
+        service.upsertChunks(List.of(row(
+                "child-table-apac",
+                "kb-table",
+                "doc-table",
+                "parent-table-apac",
+                tableChild,
+                "financial-report.xlsx",
+                "Revenue",
+                "Revenue!A12:C12 (header A1:C1)",
+                "rev:rag-parent-child-v1:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                new float[]{0F, 0F, 1F, 0F})));
+
+        assertThat(service.searchByKnowledgeBaseIds(
+                List.of("kb-table"), new float[]{0F, 0F, 1F, 0F}, 5))
+                .singleElement()
+                .satisfies(hit -> {
+                    assertThat(hit.chunkId()).isEqualTo("child-table-apac");
+                    assertThat(hit.content()).contains("Q4-APAC-120045", "120045");
+                    assertThat(hit.sourceLocator()).isEqualTo("Revenue!A12:C12 (header A1:C1)");
+                });
+        assertThat(service.searchByKnowledgeBaseIdsBm25(
+                List.of("kb-table"), "Q4-APAC-120045", 5))
+                .singleElement()
+                .extracting(MilvusSearchHit::chunkId)
+                .isEqualTo("child-table-apac");
+    }
+
+    @Test
     void shouldRoundTripSessionParentChildEvidenceScopeAndDeleteThroughV2Collection() {
         sessionService.ensureCollection();
         sessionService.upsertChunks(List.of(
