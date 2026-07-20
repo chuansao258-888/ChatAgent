@@ -21,17 +21,8 @@ public class VdpEngineRoutingProperties {
     private Set<String> disabledEngines = new HashSet<>();
 
     /**
-     * Whether knowledge ingestion should prefer document-level batch engines.
-     */
-    private boolean knowledgeBatchPreferred = true;
-
-    /**
      * Preferred engineId for single-page image parsing.
      */
     private String preferredPageImageEngine;
 
-    /**
-     * Preferred engineId for full-document batch PDF parsing.
-     */
-    private String preferredBatchEngine;
 }

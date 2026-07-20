@@ -253,15 +253,15 @@ class SegmentAwareChunkerRouterTest {
         );
 
         List<KnowledgeChunkDraft> drafts = router.chunk(List.of(new ParseSegment(
-                "# PDF Policy\n\nPDF native structured content.",
+                "# PDF Policy\n\nMinerU structured content.",
                 0,
                 SegmentType.PAGE,
                 Map.of(
                         "pageNumber", 1,
-                        "contentOrigin", "NATIVE",
+                        "contentOrigin", "VDP_TRANSCRIBED",
                         "contentFormat", "MARKDOWN",
-                        "fontAwareStructureRestored", true,
-                        "restoredHeadingCount", 1
+                        "engineId", "mineru",
+                        "pageState", "PARSED"
                 )
         )));
 

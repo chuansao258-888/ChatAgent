@@ -13,10 +13,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 class VdpEngineRouterTest {
 
     @Test
-    void shouldPreferConfiguredPageAndBatchEnginesWithoutBeanOrderDependence() {
+    void shouldPreferConfiguredPageEngineWithoutBeanOrderDependence() {
         VdpEngineRoutingProperties properties = new VdpEngineRoutingProperties();
         properties.setPreferredPageImageEngine("vlm");
-        properties.setPreferredBatchEngine("mineru");
         NoopVdpEngine noopEngine = new NoopVdpEngine();
         VdpEngineRouter router = new VdpEngineRouter(
                 List.of(
@@ -30,22 +29,6 @@ class VdpEngineRouterTest {
         );
 
         assertThat(router.resolveForPageImage(PipelineSource.SESSION).engineId()).isEqualTo("vlm");
-        assertThat(router.resolveForBatch(PipelineSource.KNOWLEDGE).engineId()).isEqualTo("mineru");
-    }
-
-    @Test
-    void shouldDisableBatchRoutingWhenKnowledgeBatchPreferredIsFalse() {
-        VdpEngineRoutingProperties properties = new VdpEngineRoutingProperties();
-        properties.setKnowledgeBatchPreferred(false);
-        NoopVdpEngine noopEngine = new NoopVdpEngine();
-        VdpEngineRouter router = new VdpEngineRouter(
-                List.of(stubEngine("mineru", EnumSet.of(VdpMode.PDF_PAGE_BATCH)), noopEngine),
-                properties,
-                noopEngine
-        );
-
-        assertThat(router.resolveForBatch(PipelineSource.KNOWLEDGE)).isNull();
-        // supportsBatchDispatch 是旧便捷入口；当前直接用 resolveForBatch(null) 表达不支持。
     }
 
     @Test

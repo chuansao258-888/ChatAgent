@@ -98,6 +98,29 @@ class VlmVdpEngineTest {
     }
 
     @Test
+    void shouldDegradeWhenStructuredResponseHasNoTextualMarkdownField() {
+        when(chatModelRouter.route("glm-4.6v-flash")).thenReturn(chatClient);
+        when(chatClient.prompt(any(Prompt.class))).thenReturn(requestSpec);
+        when(requestSpec.call()).thenReturn(responseSpec);
+        when(responseSpec.content()).thenReturn(
+                "{\"visualType\":\"IMAGE\"}",
+                "{\"markdown\":{},\"visualType\":\"IMAGE\"}"
+        );
+
+        VlmVdpEngine engine = new VlmVdpEngine(
+                TestPromptLoader.create(), chatModelRouter, new ObjectMapper(), properties,
+                cacheServiceWithoutRedis(), executor);
+
+        VdpPageResult missing = engine.parsePage(imageSupplier(), "png", new VdpOptions(false, "en", null));
+        VdpPageResult wrongType = engine.parsePage(imageSupplier(), "png", new VdpOptions(false, "en", null));
+
+        assertThat(missing.status()).isEqualTo(VdpPageStatus.DEGRADED);
+        assertThat(wrongType.status()).isEqualTo(VdpPageStatus.DEGRADED);
+        assertThat(missing.markdown()).isEmpty();
+        assertThat(wrongType.markdown()).isEmpty();
+    }
+
+    @Test
     void shouldParseProviderJsonWithUnescapedNewlineInMarkdown() {
         when(chatModelRouter.route("glm-4.6v-flash")).thenReturn(chatClient);
         when(chatClient.prompt(any(Prompt.class))).thenReturn(requestSpec);

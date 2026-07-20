@@ -343,6 +343,29 @@ class ProductionDocumentIngestionEvalTest {
         }
     }
 
+    @Test
+    @Tag("phase04-pdf-smoke")
+    void productionPdfIngestionSubset() throws Exception {
+        SourceFile pdfSource = SMOKE_CATALOG.stream()
+                .filter(source -> "PDF".equals(source.format()))
+                .findFirst()
+                .orElseThrow();
+
+        IngestedDocument ingested = ingestThroughFacadeOutbox(
+                evalKbIds.get(0), pdfSource, new HashMap<>());
+
+        assertThat(ingested.mqTrace().consumerCompleted()).isTrue();
+        assertThat(ingested.mqTrace().parseStatus()).isEqualTo("COMPLETED");
+        assertThat(ingested.milvusEvidence()).isTrue();
+        assertThat(ingested.mineru().selected()).isTrue();
+        assertThat(ingested.mineru().engineId()).isEqualTo("mineru");
+        assertThat(ingested.mineru().evidenceFields())
+                .contains("engineId", "vdpStatus", "contentOrigin", "pageState", "pageLlmFallback");
+        assertThat(ingested.chunks())
+                .isNotEmpty()
+                .anySatisfy(chunk -> assertThat(chunk.getSourceLocator()).startsWith("Page "));
+    }
+
     private void runB3BaselineReplay(List<IngestedDocument> ingestedDocs,
                                      List<DocumentFailure> failures,
                                      String kbId,
@@ -1179,7 +1202,7 @@ class ProductionDocumentIngestionEvalTest {
         metadata.put("enabled", trace.enabled());
         metadata.put("selected", trace.selected());
         metadata.put("engineId", trace.engineId());
-        metadata.put("visualChunkCount", trace.visualChunkCount());
+        metadata.put("pageChunkCount", trace.pageChunkCount());
         metadata.put("evidenceFields", trace.evidenceFields());
         return metadata;
     }
@@ -2185,7 +2208,7 @@ class ProductionDocumentIngestionEvalTest {
 
     private MineruTrace mineruTrace(SourceFile source, List<KnowledgeChunkDTO> chunks) {
         boolean enabled = "PDF".equals(source.format());
-        int visualCount = 0;
+        int pageChunkCount = 0;
         String engineId = null;
         LinkedHashSet<String> evidence = new LinkedHashSet<>();
         for (KnowledgeChunkDTO chunk : chunks) {
@@ -2196,7 +2219,8 @@ class ProductionDocumentIngestionEvalTest {
             Object contentOrigin = metadata.get("contentOrigin");
             Object vdpStatus = metadata.get("vdpStatus");
             Object metadataEngine = metadata.get("engineId");
-            Object pageRoute = metadata.get("pageRoute");
+            Object pageState = metadata.get("pageState");
+            Object pageLlmFallback = metadata.get("pageLlmFallback");
             if (metadataEngine != null) {
                 engineId = metadataEngine.toString();
                 evidence.add("engineId");
@@ -2207,17 +2231,20 @@ class ProductionDocumentIngestionEvalTest {
             if (contentOrigin != null) {
                 evidence.add("contentOrigin");
             }
-            if (pageRoute != null) {
-                evidence.add("pageRoute");
+            if (pageState != null) {
+                evidence.add("pageState");
+            }
+            if (pageLlmFallback != null) {
+                evidence.add("pageLlmFallback");
             }
             boolean visual = "VDP_TRANSCRIBED".equals(contentOrigin)
                     || vdpStatus != null
                     || "mineru".equalsIgnoreCase(String.valueOf(metadataEngine));
             if (visual) {
-                visualCount++;
+                pageChunkCount++;
             }
         }
-        return new MineruTrace(enabled, visualCount > 0, engineId, visualCount, List.copyOf(evidence));
+        return new MineruTrace(enabled, pageChunkCount > 0, engineId, pageChunkCount, List.copyOf(evidence));
     }
 
     private Map<String, Object> parseMetadata(String metadata) {
@@ -2254,7 +2281,7 @@ class ProductionDocumentIngestionEvalTest {
                 .count();
         assertThat(pdfCount).as("Accepted-size run should include PDF documents").isGreaterThan(0);
         assertThat(mineruSelected)
-                .as("Accepted-size PDF coverage must prove MinerU/VDP visual routing on at least one real PDF")
+                .as("Accepted-size PDF coverage must prove full-document MinerU output on at least one real PDF")
                 .isGreaterThan(0);
     }
 
@@ -2632,7 +2659,7 @@ class ProductionDocumentIngestionEvalTest {
     record MineruTrace(boolean enabled,
                        boolean selected,
                        String engineId,
-                       int visualChunkCount,
+                       int pageChunkCount,
                        List<String> evidenceFields) {
     }
 

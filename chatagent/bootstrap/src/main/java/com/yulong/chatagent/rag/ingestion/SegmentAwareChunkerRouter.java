@@ -64,10 +64,13 @@ public class SegmentAwareChunkerRouter implements DocumentChunker {
             case FULL -> formFullSegmentParentChild(
                     ingestionRevision, sourceType, sourceId, documentId, segments.get(0));
             case PAGE -> {
-                if (!segments.stream().allMatch(this::isPowerPointSegment)) {
-                    throw unsupportedParentChild(dominantType);
+                if (segments.stream().allMatch(this::isPowerPointSegment)) {
+                    yield formSlideParentChild(ingestionRevision, sourceType, sourceId, documentId, segments);
                 }
-                yield formSlideParentChild(ingestionRevision, sourceType, sourceId, documentId, segments);
+                if (segments.stream().allMatch(this::isPdfPageSegment)) {
+                    yield formPdfPageParentChild(ingestionRevision, sourceType, sourceId, documentId, segments);
+                }
+                throw unsupportedParentChild(dominantType);
             }
             case FIGURE -> {
                 if (!segments.stream().allMatch(this::isStandaloneImageSegment)) {
@@ -511,6 +514,45 @@ public class SegmentAwareChunkerRouter implements DocumentChunker {
         return segment != null && "powerpoint".equals(segment.metadata().get("docType"));
     }
 
+    private boolean isPdfPageSegment(ParseSegment segment) {
+        return segment != null && "pdf".equals(segment.metadata().get("docType"));
+    }
+
+    /** Each PDF page is an ordered Markdown semantic container with page-scoped locators. */
+    private List<ParentChildChunkDraft> formPdfPageParentChild(String ingestionRevision,
+                                                                RagSourceType sourceType,
+                                                                String sourceId,
+                                                                String documentId,
+                                                                List<ParseSegment> pages) {
+        List<ParentChildChunkDraft> result = new ArrayList<>();
+        int parentOrdinal = 0;
+        int childOrdinal = 0;
+        for (ParseSegment page : pages) {
+            if (page == null || !StringUtils.hasText(page.text())) {
+                continue;
+            }
+            List<ParentChildChunkDraft> pageDrafts = formMarkdownParentChild(
+                    ingestionRevision,
+                    sourceType,
+                    sourceId,
+                    documentId,
+                    page,
+                    page.text(),
+                    parentOrdinal,
+                    childOrdinal
+            );
+            result.addAll(pageDrafts);
+            if (!pageDrafts.isEmpty()) {
+                parentOrdinal = pageDrafts.stream()
+                        .mapToInt(ParentChildChunkDraft::parentOrdinal)
+                        .max()
+                        .orElse(parentOrdinal) + 1;
+                childOrdinal += pageDrafts.size();
+            }
+        }
+        return result;
+    }
+
     private boolean isStandaloneImageSegment(ParseSegment segment) {
         if (segment == null) {
             return false;
@@ -692,13 +734,25 @@ public class SegmentAwareChunkerRouter implements DocumentChunker {
                                                                  String documentId,
                                                                  ParseSegment segment,
                                                                  String text) {
+        return formMarkdownParentChild(
+                ingestionRevision, sourceType, sourceId, documentId, segment, text, 0, 0);
+    }
+
+    private List<ParentChildChunkDraft> formMarkdownParentChild(String ingestionRevision,
+                                                                 RagSourceType sourceType,
+                                                                 String sourceId,
+                                                                 String documentId,
+                                                                 ParseSegment segment,
+                                                                 String text,
+                                                                 int parentOrdinalStart,
+                                                                 int childOrdinalStart) {
         List<KnowledgeChunkDraft> children = markdownChunker.chunk(text);
         if (children.isEmpty()) {
             return List.of();
         }
         List<ParentChildChunkDraft> result = new ArrayList<>(children.size());
-        int parentOrdinal = 0;
-        int childOrdinal = 0;
+        int parentOrdinal = parentOrdinalStart;
+        int childOrdinal = childOrdinalStart;
         int cursor = 0;
         while (cursor < children.size()) {
             Map<String, Object> firstMetadata = parseMetadata(children.get(cursor).metadata());
@@ -730,7 +784,7 @@ public class SegmentAwareChunkerRouter implements DocumentChunker {
             if (!StringUtils.hasText(rawParent)) {
                 throw new IllegalStateException("Markdown Parent source range is empty");
             }
-            String parentLocator = StringUtils.hasText(sectionPath) ? sectionPath : segment.sourceLocator();
+            String parentLocator = markdownParentLocator(segment, sectionPath);
             String parentId = ParentChildIdentity.parentId(
                     sourceType, sourceId, documentId, ingestionRevision,
                     parentOrdinal, parentLocator, rawParent);
@@ -744,8 +798,13 @@ public class SegmentAwareChunkerRouter implements DocumentChunker {
                 if (!rawParent.contains(rawChild.trim())) {
                     throw new IllegalStateException("Markdown Child is not contained in its raw Parent");
                 }
-                Map<String, Object> childMetadata = parseMetadata(child.metadata());
-                String childLocator = childScopedLocator(parentLocator, childMetadata, childOrdinalInParent);
+                boolean pdfPage = isPdfPageSegment(segment);
+                Map<String, Object> childMetadata = pdfPage
+                        ? new LinkedHashMap<>(segment.metadata())
+                        : new LinkedHashMap<>();
+                childMetadata.putAll(parseMetadata(child.metadata()));
+                String childLocator = childScopedLocator(
+                        parentLocator, childMetadata, childOrdinalInParent, pdfPage);
                 String childId = ParentChildIdentity.childId(parentId, childOrdinal, childLocator, rawChild);
                 childMetadata.put("chunkStrategy", "markdown_parent_child");
                 childMetadata.put("parentOrdinal", parentOrdinal);
@@ -816,6 +875,16 @@ public class SegmentAwareChunkerRouter implements DocumentChunker {
     private String childScopedLocator(String parentLocator,
                                       Map<String, Object> childMetadata,
                                       int childOrdinalInParent) {
+        return childScopedLocator(parentLocator, childMetadata, childOrdinalInParent, false);
+    }
+
+    private String childScopedLocator(String parentLocator,
+                                      Map<String, Object> childMetadata,
+                                      int childOrdinalInParent,
+                                      boolean preserveParentLocator) {
+        if (preserveParentLocator && StringUtils.hasText(parentLocator)) {
+            return parentLocator + " > block " + (childOrdinalInParent + 1);
+        }
         String sectionPath = metadataText(childMetadata, "sectionPath");
         if (!StringUtils.hasText(sectionPath)) {
             sectionPath = metadataText(childMetadata, "headingPath");
@@ -827,6 +896,18 @@ public class SegmentAwareChunkerRouter implements DocumentChunker {
             return "Text block " + (childOrdinalInParent + 1);
         }
         return parentLocator + " > block " + (childOrdinalInParent + 1);
+    }
+
+    private String markdownParentLocator(ParseSegment segment, String sectionPath) {
+        if (!isPdfPageSegment(segment)) {
+            return StringUtils.hasText(sectionPath) ? sectionPath : segment.sourceLocator();
+        }
+        String pageLocator = StringUtils.hasText(segment.sourceLocator())
+                ? segment.sourceLocator()
+                : "Page " + (segment.index() + 1);
+        return StringUtils.hasText(sectionPath)
+                ? pageLocator + " > " + sectionPath
+                : pageLocator;
     }
 
     private String metadataText(Map<String, Object> metadata, String key) {

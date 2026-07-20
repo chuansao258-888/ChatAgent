@@ -272,7 +272,11 @@ public class VlmVdpEngine implements VdpEngine {
     private VdpPageResult mapResponse(String response) {
         try {
             JsonNode root = readResponseJson(stripFence(response));
-            String markdown = textValue(root, "markdown");
+            JsonNode markdownNode = root == null ? null : root.get("markdown");
+            if (markdownNode == null || !markdownNode.isTextual()) {
+                throw new IllegalArgumentException("VDP response requires a textual markdown field");
+            }
+            String markdown = markdownNode.textValue();
             String interpretiveNote = textValue(root, "interpretiveNote");
             String visualType = normalizeVisualType(textValue(root, "visualType"));
 

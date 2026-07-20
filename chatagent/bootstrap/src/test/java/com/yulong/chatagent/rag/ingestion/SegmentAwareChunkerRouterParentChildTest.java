@@ -153,6 +153,48 @@ class SegmentAwareChunkerRouterParentChildTest {
     }
 
     @Test
+    void shouldFormOrderedPdfPageParentsWithPageScopedChildLocators() {
+        SegmentAwareChunkerRouter router = routerWithSmallWindow();
+        List<ParseSegment> pages = List.of(
+                new ParseSegment(
+                        "# Overview\n\nFirst PDF page evidence.", 0, SegmentType.PAGE, "Page 1",
+                        Map.of(
+                                "docType", "pdf",
+                                "contentFormat", "MARKDOWN",
+                                "engineId", "mineru",
+                                "pageState", "PARSED",
+                                "vdpStatus", "SUCCESS",
+                                "pageLlmFallback", false)),
+                new ParseSegment(
+                        "# Details\n\nSecond PDF page evidence.", 1, SegmentType.PAGE, "Page 2",
+                        Map.of(
+                                "docType", "pdf",
+                                "contentFormat", "MARKDOWN",
+                                "engineId", "mineru",
+                                "pageState", "PARSED",
+                                "vdpStatus", "SUCCESS",
+                                "pageLlmFallback", false))
+        );
+
+        List<ParentChildChunkDraft> drafts = router.chunkParentChild(
+                "rev-pdf", RagSourceType.KNOWLEDGE_BASE, "kb-1", "pdf-1", pages);
+
+        assertThat(drafts).hasSize(2);
+        assertThat(drafts)
+                .allSatisfy(draft -> assertThat(draft.metadata())
+                        .contains("\"engineId\":\"mineru\"")
+                        .contains("\"pageState\":\"PARSED\"")
+                        .contains("\"vdpStatus\":\"SUCCESS\"")
+                        .contains("\"pageLlmFallback\":false"));
+        assertThat(drafts).extracting(ParentChildChunkDraft::parentOrdinal).containsExactly(0, 1);
+        assertThat(drafts).extracting(ParentChildChunkDraft::childOrdinal).containsExactly(0, 1);
+        assertThat(drafts).extracting(ParentChildChunkDraft::sourceLocator)
+                .containsExactly("Page 1 > Overview > block 1", "Page 2 > Details > block 1");
+        assertThat(drafts).allSatisfy(draft ->
+                assertThat(draft.rawParentContent()).contains(draft.rawChildContent().trim()));
+    }
+
+    @Test
     void shouldDelegateSpreadsheetTableToSharedTableParentChildChunker() {
         SegmentAwareChunkerRouter router = routerWithSmallWindow();
         ParseSegment table = new ParseSegment(

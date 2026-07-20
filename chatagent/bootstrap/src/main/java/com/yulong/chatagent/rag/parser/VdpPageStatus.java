@@ -5,6 +5,7 @@ package com.yulong.chatagent.rag.parser;
  */
 public enum VdpPageStatus {
     SUCCESS,
+    EMPTY_CONFIRMED,
     FAILED,
     DEGRADED
 }

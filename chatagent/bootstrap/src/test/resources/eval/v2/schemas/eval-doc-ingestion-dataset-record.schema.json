@@ -417,7 +417,7 @@
         },
         "mineruEnabled": {
           "type": "boolean",
-          "description": "Whether MinerU visual-track parsing was used."
+          "description": "Whether the source format requires full-document MinerU parsing."
         },
         "mq": {
           "type": "object",
@@ -436,12 +436,12 @@
         },
         "mineru": {
           "type": "object",
-          "description": "MinerU/VDP route provenance for PDF or visual-track rows.",
+          "description": "Full-document MinerU and page-reconciliation provenance for PDF rows.",
           "properties": {
             "enabled": { "type": "boolean" },
             "selected": { "type": "boolean" },
             "engineId": { "type": ["string", "null"] },
-            "visualChunkCount": { "type": "integer", "minimum": 0 },
+            "pageChunkCount": { "type": "integer", "minimum": 0 },
             "evidenceFields": {
               "type": "array",
               "items": { "type": "string" }

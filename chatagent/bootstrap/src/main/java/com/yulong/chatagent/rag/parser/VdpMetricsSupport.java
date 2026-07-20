@@ -66,7 +66,7 @@ final class VdpMetricsSupport {
             return "FAILED";
         }
         if (results == null || results.isEmpty()) {
-            return "SUCCESS";
+            return "FAILED";
         }
         boolean degraded = false;
         for (VdpPageResult result : results) {

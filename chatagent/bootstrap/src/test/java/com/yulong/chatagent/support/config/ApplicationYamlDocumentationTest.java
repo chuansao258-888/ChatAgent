@@ -279,8 +279,8 @@ class ApplicationYamlDocumentationTest {
         assertThat(property(sources, "rag.retrieval.reranker.api-key"))
                 .isEqualTo("${CHATAGENT_RAG_RERANKER_API_KEY:}");
         assertThat(property(sources, "milvus.password")).isEqualTo("${CHATAGENT_MILVUS_PASSWORD:}");
-        assertThat(property(sources, "chatagent.rag.vdp.routing.knowledge-batch-preferred")).isEqualTo(true);
-        assertThat(property(sources, "chatagent.rag.vdp.routing.preferred-batch-engine")).isEqualTo("mineru");
+        assertThat(content)
+                .doesNotContain("knowledge-batch-preferred", "preferred-batch-engine", "char-density-threshold");
         assertThat(property(sources, "chatagent.rag.vdp.mineru.enabled")).isEqualTo(true);
         assertThat(property(sources, "chatagent.rag.vdp.mineru.base-url")).isEqualTo("http://127.0.0.1:8000");
         assertThat(property(sources, "chatagent.rag.vdp.mineru.bearer-token"))

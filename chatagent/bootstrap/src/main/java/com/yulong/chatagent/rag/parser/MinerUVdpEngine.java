@@ -37,6 +37,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.LinkedHashSet;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.Executor;
@@ -196,13 +198,18 @@ public class MinerUVdpEngine implements VdpEngine {
         }
         LinkedHashMap<Integer, StringBuilder> markdownByPage = new LinkedHashMap<>();
         LinkedHashMap<Integer, String> visualTypeByPage = new LinkedHashMap<>();
+        Set<Integer> reportedPageIndices = new LinkedHashSet<>();
         List<Map<String, Object>> contentList = normalizeContentList(fileResult.contentList());
         if (contentList != null) {
             for (Map<String, Object> item : contentList) {
                 if (item == null || item.isEmpty()) {
                     continue;
                 }
-                int pageIndex = intValue(item.get("page_idx"), 0);
+                Integer pageIndex = nullableIntValue(item.get("page_idx"));
+                if (pageIndex == null || pageIndex < 0) {
+                    throw new IllegalStateException("MinerU content_list item is missing a valid page_idx");
+                }
+                reportedPageIndices.add(pageIndex);
                 String rendered = renderContentListItem(item);
                 if (StringUtils.hasText(rendered)) {
                     markdownByPage.computeIfAbsent(pageIndex, ignored -> new StringBuilder());
@@ -221,31 +228,28 @@ public class MinerUVdpEngine implements VdpEngine {
                 }
             }
         }
-        if (!markdownByPage.isEmpty()) {
-            List<VdpPageResult> results = new ArrayList<>(markdownByPage.size());
-            markdownByPage.forEach((pageIndex, markdownBuilder) -> {
-                String markdown = markdownBuilder.toString().trim();
+        if (!reportedPageIndices.isEmpty()) {
+            List<VdpPageResult> results = new ArrayList<>(reportedPageIndices.size());
+            reportedPageIndices.forEach(pageIndex -> {
+                StringBuilder markdownBuilder = markdownByPage.get(pageIndex);
+                String markdown = markdownBuilder == null ? "" : markdownBuilder.toString().trim();
                 String visualType = normalizeVisualType(visualTypeByPage.get(pageIndex));
-                Map<String, Object> metadata = metadataFor(visualType, !StringUtils.hasText(markdown), null);
+                boolean emptyConfirmed = !StringUtils.hasText(markdown);
+                Map<String, Object> metadata = metadataFor(visualType, false, null);
+                if (emptyConfirmed) {
+                    metadata = new LinkedHashMap<>(metadata);
+                    metadata.put("emptyConfirmed", true);
+                }
                 results.add(new VdpPageResult(
                         pageIndex,
                         markdown,
-                        StringUtils.hasText(markdown) ? VdpPageStatus.SUCCESS : VdpPageStatus.DEGRADED,
+                        emptyConfirmed ? VdpPageStatus.EMPTY_CONFIRMED : VdpPageStatus.SUCCESS,
                         metadata
                 ));
             });
             return results;
         }
-        String markdown = trimToNull(fileResult.markdown());
-        if (!StringUtils.hasText(markdown)) {
-            return List.of();
-        }
-        return List.of(new VdpPageResult(
-                0,
-                markdown,
-                VdpPageStatus.SUCCESS,
-                metadataFor("IMAGE", false, null)
-        ));
+        return List.of();
     }
 
     private Map<String, Object> metadataFor(String visualType, boolean degraded, String interpretiveNote) {
@@ -635,11 +639,6 @@ public class MinerUVdpEngine implements VdpEngine {
             }
         }
         return null;
-    }
-
-    private int intValue(Object value, int fallback) {
-        Integer resolved = nullableIntValue(value);
-        return resolved == null ? fallback : resolved;
     }
 
     private List<String> stringList(Object value) {

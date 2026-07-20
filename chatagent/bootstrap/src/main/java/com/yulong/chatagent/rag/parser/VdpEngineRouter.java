@@ -15,7 +15,8 @@ import java.util.Map;
 import java.util.Objects;
 
 /**
- * Selects the appropriate visual parsing engine for the current pipeline and mode.
+ * Selects the existing single-page visual engine used by standalone images.
+ * PDF parsing binds MinerU and its page LLM directly and does not use this router.
  */
 @Component
 @Slf4j
@@ -76,20 +77,6 @@ public class VdpEngineRouter {
         return engine;
     }
 
-    public VdpEngine resolveForBatch(PipelineSource source) {
-        VdpEngine engine = doResolveForBatch(source);
-        if (engine != null) {
-            recordResolved(engine, VdpMode.PDF_PAGE_BATCH, source);
-        }
-        return engine;
-    }
-
-    // 旧便捷判断已停用：当前生产路径直接调用 resolveForBatch(source)，
-    // 返回 null 就表示不走批量 VDP 分发。
-    // public boolean supportsBatchDispatch(PipelineSource source) {
-    //     return doResolveForBatch(source) != null;
-    // }
-
     private VdpEngine doResolveForPageImage() {
         VdpEngine preferred = findPreferred(properties.getPreferredPageImageEngine(), VdpMode.PAGE_IMAGE);
         if (preferred != null) {
@@ -100,26 +87,6 @@ public class VdpEngineRouter {
                 .filter(engine -> engine.supportedModes().contains(VdpMode.PAGE_IMAGE))
                 .findFirst()
                 .orElse(noopEngine);
-    }
-
-    private VdpEngine doResolveForBatch(PipelineSource source) {
-        return switch (source) {
-            case SESSION -> null;
-            case KNOWLEDGE -> {
-                if (!properties.isKnowledgeBatchPreferred()) {
-                    yield null;
-                }
-                VdpEngine preferred = findPreferred(properties.getPreferredBatchEngine(), VdpMode.PDF_PAGE_BATCH);
-                if (preferred != null) {
-                    yield preferred;
-                }
-                yield engineMap.values().stream()
-                        .filter(this::isEnabled)
-                        .filter(engine -> engine.supportedModes().contains(VdpMode.PDF_PAGE_BATCH))
-                        .findFirst()
-                        .orElse(null);
-            }
-        };
     }
 
     private VdpEngine findPreferred(String preferredId, VdpMode requiredMode) {

@@ -30,17 +30,7 @@ chatagent: # Groups chatagent configuration.
       agent-run-enabled: false # Controls whether agent run is enabled for mq dispatchers.
   rag: # Groups rag configuration.
     vdp: # Groups vdp configuration.
-      char-density-threshold: 1000000 # Sets char density threshold for rag vdp.
-      short-text-fast-track-threshold: 1 # Sets short text fast track threshold for rag vdp.
-      whitespace-alignment-line-threshold: 1 # Sets whitespace alignment line threshold for rag vdp.
-      force-visual-track: true # Controls force visual track behavior for rag vdp.
-      pdf-page-max-in-flight: 1 # Sets the upper bound for pdf page max in flight under rag vdp.
-      pdf-page-timeout-ms: 30000 # Sets the pdf page timeout in milliseconds for rag vdp.
-      knowledge-document-timeout-ms: 300000 # Sets the knowledge document timeout in milliseconds for rag vdp.
-      pdf-page-dispatch-core-pool-size: 1 # Sets pdf page dispatch core pool size for rag vdp.
-      pdf-page-dispatch-max-pool-size: 1 # Sets the upper bound for pdf page dispatch max pool size under rag vdp.
-      pdf-batch-core-pool-size: 1 # Sets pdf batch core pool size for rag vdp.
-      pdf-batch-max-pool-size: 1 # Sets the upper bound for pdf batch max pool size under rag vdp.
+      knowledge-document-timeout-ms: 300000 # Sets full-document MinerU timeout in milliseconds for rag vdp.
       mineru: # Groups mineru configuration.
         enabled: true # Controls whether vdp mineru is enabled.
         base-url: http://127.0.0.1:8000 # Sets the service endpoint for vdp mineru.

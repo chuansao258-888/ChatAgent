@@ -56,6 +56,30 @@ class MinerUVdpEngineTest {
     }
 
     @Test
+    void shouldNormalizeReportedBlankPageAsEmptyConfirmed() {
+        MinerUVdpEngine engine = new MinerUVdpEngine(mock(WebClient.class), new MinerUProperties());
+
+        List<VdpPageResult> results = engine.normalizePageResults(
+                new MinerUVdpEngine.MinerUTaskResultEnvelope(
+                        "task-blank",
+                        "completed",
+                        null,
+                        null,
+                        Map.of("document", new MinerUVdpEngine.MinerUFileResult(
+                                null,
+                                List.of(Map.of("type", "text", "page_idx", 0, "text", ""))))
+                )
+        );
+
+        assertThat(results).singleElement().satisfies(result -> {
+            assertThat(result.pageIndex()).isZero();
+            assertThat(result.status()).isEqualTo(VdpPageStatus.EMPTY_CONFIRMED);
+            assertThat(result.markdown()).isEmpty();
+            assertThat(result.metadata()).containsEntry("emptyConfirmed", true);
+        });
+    }
+
+    @Test
     void shouldReturnAllMappedPagesEvenWhenOnlySubsetWasRequested() {
         AtomicInteger statusCalls = new AtomicInteger();
         WebClient webClient = WebClient.builder()
@@ -77,7 +101,7 @@ class MinerUVdpEngineTest {
     }
 
     @Test
-    void shouldFallbackToFileMarkdownWhenContentListMissing() {
+    void shouldRejectDocumentMarkdownWithoutPageLevelResults() {
         MinerUVdpEngine engine = new MinerUVdpEngine(mock(WebClient.class), new MinerUProperties());
 
         List<VdpPageResult> results = engine.normalizePageResults(
@@ -90,10 +114,26 @@ class MinerUVdpEngineTest {
                 )
         );
 
-        assertThat(results).hasSize(1);
-        assertThat(results.get(0).pageIndex()).isZero();
-        assertThat(results.get(0).status()).isEqualTo(VdpPageStatus.SUCCESS);
-        assertThat(results.get(0).markdown()).isEqualTo("## Batch Heading");
+        assertThat(results).isEmpty();
+    }
+
+    @Test
+    void shouldRejectContentListItemWithoutPageIndex() {
+        MinerUVdpEngine engine = new MinerUVdpEngine(mock(WebClient.class), new MinerUProperties());
+
+        MinerUVdpEngine.MinerUTaskResultEnvelope result = new MinerUVdpEngine.MinerUTaskResultEnvelope(
+                "task-invalid",
+                "completed",
+                null,
+                null,
+                Map.of("document", new MinerUVdpEngine.MinerUFileResult(
+                        null,
+                        List.of(Map.of("type", "text", "text", "Unlocated content"))))
+        );
+
+        assertThatThrownBy(() -> engine.normalizePageResults(result))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("page_idx");
     }
 
     @Test

@@ -250,24 +250,11 @@ chatagent: # Groups chatagent configuration.
         session-ttl-minutes: 30 # Sets the session time-to-live in minutes for vdp cache.
         session-max-size: 512 # Sets the upper bound for session max size under vdp cache.
         knowledge-ttl-minutes: 1440 # Sets the knowledge time-to-live in minutes for vdp cache.
-      routing: # Groups routing configuration.
+      routing: # Groups routing configuration for standalone image parsing.
         disabled-engines: [] # Sets disabled engines for vdp routing.
-        knowledge-batch-preferred: true # Controls knowledge batch preferred behavior for vdp routing.
         preferred-page-image-engine: "" # Sets preferred page image engine for vdp routing.
-        preferred-batch-engine: mineru # Sets preferred batch engine for vdp routing.
-      char-density-threshold: 150 # Sets char density threshold for rag vdp.
-      short-text-fast-track-threshold: 80 # Sets short text fast track threshold for rag vdp.
-      whitespace-alignment-line-threshold: 2 # Sets whitespace alignment line threshold for rag vdp.
-      pdf-page-max-in-flight: 2 # Sets the upper bound for pdf page max in flight under rag vdp.
-      pdf-page-timeout-ms: 5000 # Sets the pdf page timeout in milliseconds for rag vdp.
-      knowledge-document-timeout-ms: 300000 # Sets the knowledge document timeout in milliseconds for rag vdp.
-      pdf-page-dispatch-core-pool-size: 2 # Sets pdf page dispatch core pool size for rag vdp.
-      pdf-page-dispatch-max-pool-size: 2 # Sets the upper bound for pdf page dispatch max pool size under rag vdp.
-      pdf-page-dispatch-queue-capacity: 0 # Sets pdf page dispatch queue capacity for rag vdp.
-      pdf-batch-core-pool-size: 1 # Sets pdf batch core pool size for rag vdp.
-      pdf-batch-max-pool-size: 2 # Sets the upper bound for pdf batch max pool size under rag vdp.
-      pdf-batch-queue-capacity: 30 # Sets pdf batch queue capacity for rag vdp.
-      pdf-render-dpi: 120 # Sets pdf render in dots per inch for rag vdp.
+      knowledge-document-timeout-ms: 300000 # Sets the knowledge document timeout in milliseconds for full-document MinerU parsing.
+      pdf-render-dpi: 120 # Sets PDF render DPI only for missing/failed-page LLM compensation.
       mineru: # Groups mineru configuration.
         enabled: true # Controls whether vdp mineru is enabled.
         base-url: http://127.0.0.1:8000 # Sets the service endpoint for vdp mineru.

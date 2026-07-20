@@ -14,6 +14,9 @@ class VdpMetricsSupportTest {
 
     @Test
     void shouldAggregatePageStatusesByFailureThenDegradedThenSuccess() {
+        assertThat(VdpMetricsSupport.aggregateStatus(null, null)).isEqualTo("FAILED");
+        assertThat(VdpMetricsSupport.aggregateStatus(List.of(), null)).isEqualTo("FAILED");
+
         assertThat(VdpMetricsSupport.aggregateStatus(List.of(
                 new VdpPageResult(0, "", VdpPageStatus.SUCCESS, Map.of()),
                 new VdpPageResult(1, "", VdpPageStatus.DEGRADED, Map.of())

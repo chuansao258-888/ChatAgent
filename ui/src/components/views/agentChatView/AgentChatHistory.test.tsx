@@ -228,7 +228,7 @@ describe("AgentChatHistory", () => {
               sectionPath: "Policy > Review",
               childId: "child-1",
               parentId: "parent-1",
-              sourceLocator: "Policy > Review > block 1",
+              sourceLocator: "Page 12 > block 1",
               chunkIndex: 0,
               snippet: "A long snippet with **literal Markdown** and enough evidence to wrap without being hidden.",
               score: 0.91,
@@ -259,6 +259,7 @@ describe("AgentChatHistory", () => {
       container.querySelectorAll<HTMLElement>("[id^='citation-source-assistant-citations-']"),
     );
     expect(sourceCards.map((card) => card.dataset.citationIndex)).toEqual(["1", "2"]);
+    expect(sourceCards[0].textContent).toContain("Page 12 > block 1");
     expect(sourceCards.map((card) => card.dataset.documentName)).toEqual([
       longName,
       "notes.txt",
@@ -268,7 +269,7 @@ describe("AgentChatHistory", () => {
     expect(screen.getByText("Session File")).toBeDefined();
     expect(screen.getByText("Chunk 0")).toBeDefined();
     expect(screen.getByText("Score 0.91")).toBeDefined();
-    expect(screen.getByText(`${longName} · Policy > Review > block 1`)).toBeDefined();
+    expect(screen.getByText(`${longName} · Page 12 > block 1`)).toBeDefined();
     expect(screen.getByText("notes.txt > chunk[1]")).toBeDefined();
 
     fireEvent.click(inlineTags[1]);
