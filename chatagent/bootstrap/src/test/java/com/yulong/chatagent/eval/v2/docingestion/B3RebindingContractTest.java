@@ -422,6 +422,45 @@ class B3RebindingContractTest {
                     .isInstanceOf(AssertionError.class)
                     .hasMessageContaining("supported accepted formats");
         }
+
+        @Test
+        void filtersTheIngestionCatalogAndTargetsBeforeAnySelectedFormatWorkStarts() {
+            List<SourceFile> catalog = List.of(
+                    source("PDF", "one.pdf"),
+                    source("DOCX", "two.docx"),
+                    source("XLSX", "three.xlsx"),
+                    source("SEC_HTML", "four.html"),
+                    source("WEB_MD", "five.md"));
+            Set<String> selected = Set.of("XLSX", "PDF", "SEC_HTML");
+
+            assertThat(ProductionDocumentIngestionEvalTest.selectEvaluationCatalog(catalog, selected))
+                    .extracting(SourceFile::format)
+                    .containsExactly("PDF", "XLSX", "SEC_HTML");
+            assertThat(ProductionDocumentIngestionEvalTest.selectEvaluationTargets(selected))
+                    .containsExactlyInAnyOrderEntriesOf(Map.of("PDF", 20, "XLSX", 45, "SEC_HTML", 50));
+            assertThat(ProductionDocumentIngestionEvalTest.expectedEvaluationSourceCount(selected)).isEqualTo(115);
+        }
+
+        @Test
+        void selectedFormatSourceCoverageUsesTheSelectedTargetTotalInsteadOfTwoHundred() {
+            ProductionDocumentIngestionEvalTest.assertAcceptedSourceCoverage(
+                    Map.of("PDF", 20, "XLSX", 45, "SEC_HTML", 50),
+                    Map.of("PDF", 20, "XLSX", 45, "SEC_HTML", 50),
+                    List.of());
+        }
+
+        private SourceFile source(String format, String filename) {
+            return new SourceFile(
+                    "https://example.com/" + filename,
+                    null,
+                    filename,
+                    "application/octet-stream",
+                    "group",
+                    format,
+                    "Public test fixture",
+                    "development",
+                    "sha256");
+        }
     }
 
     @Nested

@@ -456,7 +456,9 @@ class ProductionDocumentIngestionEvalTest {
         boolean acceptedSize = acceptedSizeRun();
         String kbId = runState.knowledgeBaseId();
 
-        List<SourceFile> catalog = acceptedSize ? buildAcceptedCatalog() : SMOKE_CATALOG;
+        List<SourceFile> catalog = acceptedSize
+                ? selectEvaluationCatalog(buildAcceptedCatalog(), EVALUATION_FORMATS)
+                : SMOKE_CATALOG;
         if (acceptedSize) {
             frozenSourceHashes = loadFrozenSourceHashes();
         }
@@ -464,7 +466,9 @@ class ProductionDocumentIngestionEvalTest {
         List<DocumentFailure> failures = new ArrayList<>();
         Map<String, byte[]> archiveCache = new HashMap<>();
         Map<String, Integer> successByFormat = new LinkedHashMap<>();
-        Map<String, Integer> targets = acceptedSize ? ACCEPTED_FORMAT_TARGETS : smokeTargets();
+        Map<String, Integer> targets = acceptedSize
+                ? selectEvaluationTargets(EVALUATION_FORMATS)
+                : smokeTargets();
 
         for (SourceFile source : catalog) {
             if (acceptedSize && successByFormat.getOrDefault(source.format(), 0) >= targets.getOrDefault(source.format(), 0)) {
@@ -486,8 +490,12 @@ class ProductionDocumentIngestionEvalTest {
 
         if (acceptedSize) {
             assertAcceptedSourceCoverage(successByFormat, targets, failures);
-            assertAcceptedMineruCoverage(ingestedDocs);
-            assertB3EvidenceExportGate(ingestedDocs);
+            if (EVALUATION_FORMATS.contains("PDF")) {
+                assertAcceptedMineruCoverage(ingestedDocs);
+            }
+            if (EVALUATION_FORMATS.contains("SEC_HTML")) {
+                assertB3EvidenceExportGate(ingestedDocs);
+            }
 
             if (b3BaselineReplayRun()) {
                 if (completedB3BaselineReplayExists(artifactsDir)) {
@@ -1558,6 +1566,25 @@ class ProductionDocumentIngestionEvalTest {
         return Set.copyOf(selected);
     }
 
+    static List<SourceFile> selectEvaluationCatalog(List<SourceFile> catalog,
+                                                    Set<String> evaluatedFormats) {
+        return catalog.stream()
+                .filter(source -> evaluatedFormats.contains(source.format()))
+                .toList();
+    }
+
+    static Map<String, Integer> selectEvaluationTargets(Set<String> evaluatedFormats) {
+        return ACCEPTED_FORMAT_TARGETS.entrySet().stream()
+                .filter(entry -> evaluatedFormats.contains(entry.getKey()))
+                .collect(Collectors.toUnmodifiableMap(Map.Entry::getKey, Map.Entry::getValue));
+    }
+
+    static int expectedEvaluationSourceCount(Set<String> evaluatedFormats) {
+        return selectEvaluationTargets(evaluatedFormats).values().stream()
+                .mapToInt(Integer::intValue)
+                .sum();
+    }
+
     static Map<String, Object> oracleRecallWaivers(Map<String, Double> oracleRecallByFormat) {
         if (!oracleRecallByFormat.containsKey("PDF")) {
             return Map.of();
@@ -2226,6 +2253,7 @@ class ProductionDocumentIngestionEvalTest {
                 .filter(this::hasExpectedGlmIngestionProvenance)
                 .count();
         if (acceptedSizeRun()) {
+            int expectedSourceCount = expectedEvaluationSourceCount(EVALUATION_FORMATS);
             assertThat(documentEnhancerProperties.getModelId())
                     .as("accepted document enrichment must use the normal Z.AI Coding client")
                     .isEqualTo(ACCEPTED_CLIENT_KEY);
@@ -2238,8 +2266,8 @@ class ProductionDocumentIngestionEvalTest {
             assertThat(workingTreeContentSha256)
                     .as("accepted GLM run must bind the exact dirty-worktree content")
                     .matches("(?:sha256:)?[a-fA-F0-9]{64}");
-            assertThat(docs).as("accepted GLM run must complete the frozen sources")
-                    .hasSize(FROZEN_SOURCE_COUNT);
+            assertThat(docs).as("accepted GLM run must complete the selected frozen sources")
+                    .hasSize(expectedSourceCount);
             assertThat(failures).as("accepted GLM run cannot publish source failures").isEmpty();
             assertThat(persistedChildren).isPositive();
             assertThat(childrenWithDocumentContext).isEqualTo(persistedChildren);
@@ -2265,9 +2293,7 @@ class ProductionDocumentIngestionEvalTest {
         provenance.put("sourceManifestHash", acceptedSizeRun()
                 ? FROZEN_SOURCE_MANIFEST_HASH
                 : manifestHash(root.resolve("source-manifest.json")));
-        provenance.put("sourceCount", acceptedSizeRun()
-                ? FROZEN_SOURCE_COUNT
-                : docs.size() + failures.size());
+        provenance.put("sourceCount", docs.size() + failures.size());
         provenance.put("documentPromptVersion", documentEnhancerProperties.getPromptVersion());
         provenance.put("contextPromptVersion", contextualChunkEnricherProperties.getPromptVersion());
         provenance.put("completedSources", docs.size());
@@ -3521,7 +3547,10 @@ class ProductionDocumentIngestionEvalTest {
                             target.getValue(), target.getKey(), failures.stream().limit(5).map(DocumentFailure::error).toList())
                     .isGreaterThanOrEqualTo(target.getValue());
         }
-        assertThat(successByFormat.values().stream().mapToInt(Integer::intValue).sum()).isGreaterThanOrEqualTo(200);
+        int selectedTargetCount = targets.values().stream().mapToInt(Integer::intValue).sum();
+        assertThat(successByFormat.values().stream().mapToInt(Integer::intValue).sum())
+                .as("Accepted-size run must satisfy the selected-format source total")
+                .isGreaterThanOrEqualTo(selectedTargetCount);
     }
 
     private void assertAcceptedMineruCoverage(List<IngestedDocument> ingestedDocs) {
