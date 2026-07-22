@@ -70,6 +70,12 @@ class BgeHttpRetrievalRerankerTest {
     }
 
     @Test
+    void testDefaultTimeoutBudgetCoversFullContextLocalInference() {
+        assertEquals(15_000, properties.getResponseTimeoutMs());
+        assertEquals(15_000, properties.getReadTimeoutMs());
+    }
+
+    @Test
     void testFallbackWhenCircuitOpen() {
         properties.setMinimumRequestVolume(1);
 

@@ -24,8 +24,11 @@ public class RerankerProperties {
 
     private int maxConnections = 10;
     private int connectTimeoutMs = 300;
-    private int responseTimeoutMs = 1800;
-    private int readTimeoutMs = 1800;
+    // Full candidate-k=12 requests at the Python max_length=8192 boundary can take
+    // several seconds on a local GPU. The client timeout must exceed that model work;
+    // otherwise abandoned requests retain server slots and cascade into 503/circuit-open.
+    private int responseTimeoutMs = 15000;
+    private int readTimeoutMs = 15000;
     private int writeTimeoutMs = 1000;
     private int pendingAcquireTimeoutMs = 200;
     private int readyProbeTimeoutMs = 200;

@@ -19,6 +19,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -347,6 +348,13 @@ class B3RebindingContractTest {
     class OracleGate {
 
         @Test
+        void targetedLowestThreeFormatGateDoesNotRequireUnselectedFormats() {
+            ProductionDocumentIngestionEvalTest.assertCleanQuestionOracleRecallGate(
+                    Map.of("XLSX", 0.761, "PDF", 0.870, "SEC_HTML", 0.80),
+                    Set.of("XLSX", "PDF", "SEC_HTML"));
+        }
+
+        @Test
         void oracleGateAcceptsHtmlThresholdsAndNonHtmlRegressionLimit() {
             ProductionDocumentIngestionEvalTest.assertCleanQuestionOracleRecallGate(Map.of(
                     "SEC_HTML", 0.80,
@@ -396,6 +404,23 @@ class B3RebindingContractTest {
                     .containsEntry("status", "waived-not-passed")
                     .containsEntry("actualOracleRecall", 0.870)
                     .containsEntry("supersededMinimum", 0.916);
+        }
+    }
+
+    @Nested
+    class EvaluationFormatSelection {
+
+        @Test
+        void parsesTheThreeUserSelectedLowScoreFormats() {
+            assertThat(ProductionDocumentIngestionEvalTest.parseEvaluationFormats("XLSX,PDF,SEC_HTML"))
+                    .containsExactlyInAnyOrder("XLSX", "PDF", "SEC_HTML");
+        }
+
+        @Test
+        void rejectsUnsupportedFormatInsteadOfSilentlyChangingScope() {
+            assertThatThrownBy(() -> ProductionDocumentIngestionEvalTest.parseEvaluationFormats("PDF,PPTX"))
+                    .isInstanceOf(AssertionError.class)
+                    .hasMessageContaining("supported accepted formats");
         }
     }
 

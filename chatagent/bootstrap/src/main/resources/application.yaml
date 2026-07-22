@@ -95,8 +95,8 @@ rag: # Groups rag configuration.
       ready-path: /ready # Sets the ready path location for retrieval reranker.
       api-key: ${CHATAGENT_RAG_RERANKER_API_KEY:} # Loads the secret api key for retrieval reranker from the process environment.
       connect-timeout-ms: 300 # Sets the connect timeout in milliseconds for retrieval reranker.
-      response-timeout-ms: 1800 # Sets the response timeout in milliseconds for retrieval reranker.
-      read-timeout-ms: 1800 # Sets the read timeout in milliseconds for retrieval reranker.
+      response-timeout-ms: 15000 # Allows full 12-candidate / 8192-token local reranker inference to finish without overload cascades.
+      read-timeout-ms: 15000 # Matches the response budget for full-context local reranker responses.
       write-timeout-ms: 1000 # Sets the write timeout in milliseconds for retrieval reranker.
       pending-acquire-timeout-ms: 200 # Sets the pending acquire timeout in milliseconds for retrieval reranker.
       ready-probe-timeout-ms: 200 # Sets the ready probe timeout in milliseconds for retrieval reranker.

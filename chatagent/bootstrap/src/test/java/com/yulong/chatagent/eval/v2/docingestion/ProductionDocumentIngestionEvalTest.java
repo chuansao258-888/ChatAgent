@@ -188,6 +188,8 @@ class ProductionDocumentIngestionEvalTest {
             "XLSX", 45,
             "WEB_MD", 45
     );
+    private static final Set<String> EVALUATION_FORMATS = parseEvaluationFormats(
+            System.getProperty("chatagent.eval.docIngestion.formats"));
 
     private static final List<SourceFile> SMOKE_CATALOG = List.of(
             direct("https://www.rfc-editor.org/rfc/rfc7540.txt", "rfc7540-http2.txt", "text/plain",
@@ -363,6 +365,7 @@ class ProductionDocumentIngestionEvalTest {
                 "topK=" + TOP_K,
                 "candidateK=" + CANDIDATE_K,
                 "rrfK=" + RRF_K,
+                "evaluationFormats=" + EVALUATION_FORMATS.stream().sorted().collect(Collectors.joining(",")),
                 "pdfVlmGate=persisted-aggregate-zero-v1",
                 "documentModel=" + documentEnhancerProperties.getModelId(),
                 "documentPrompt=" + documentEnhancerProperties.getPromptVersion(),
@@ -669,9 +672,11 @@ class ProductionDocumentIngestionEvalTest {
                                               Path artifactsDir) throws Exception {
         Files.createDirectories(artifactsDir);
         AcceptedQuestionRuntime accepted = loadAcceptedQuestionSet();
-        List<GroundedQuery> allQueries = bindManualQuestions(ingestedDocs, accepted.questionSet());
+        List<GroundedQuery> allQueries = bindManualQuestions(ingestedDocs, accepted.questionSet()).stream()
+                .filter(query -> EVALUATION_FORMATS.contains(query.format()))
+                .toList();
         assertManualQuestionsSafe(allQueries);
-        assertAcceptedQueryCoverage(allQueries);
+        assertAcceptedQueryCoverage(allQueries, EVALUATION_FORMATS);
         validateBoundOverlayReceipt(accepted.validation(), allQueries);
         writeAcceptedQuestionRuntimeManifest(accepted, artifactsDir);
 
@@ -687,7 +692,7 @@ class ProductionDocumentIngestionEvalTest {
                 .as("post-rerank hit@K should be > 0; a real retrieval export with all misses is not useful")
                 .isGreaterThan(0.0);
         Map<String, Double> oracleRecall = oracleRecallByFormat(results);
-        assertCleanQuestionOracleRecallGate(oracleRecall);
+        assertCleanQuestionOracleRecallGate(oracleRecall, EVALUATION_FORMATS);
         System.out.printf("[%s] B3.3 clean-question accepted-size complete: files=%d, queries=%d, hit@K=%.3f, recall@K=%.3f, MRR=%.3f, oracle=%s%n",
                 RUN_ID, ingestedDocs.size(), allQueries.size(), hitAtK, contextRecallAtK, mrr, oracleRecall);
         System.out.printf("[%s] Artifacts at: %s%n", RUN_ID, artifactsDir);
@@ -1506,14 +1511,26 @@ class ProductionDocumentIngestionEvalTest {
     }
 
     static void assertCleanQuestionOracleRecallGate(Map<String, Double> oracleRecallByFormat) {
-        assertThat(oracleRecallByFormat.getOrDefault("SEC_HTML", 0.0))
-                .as("Post-B3.3 clean-question hard gate: SEC_HTML oracle recall >= 0.80")
-                .isGreaterThanOrEqualTo(0.80);
-        assertThat(oracleRecallByFormat.getOrDefault("WEB_MD", 0.0))
-                .as("Post-B3.3 clean-question hard gate: WEB_MD oracle recall >= 0.85")
-                .isGreaterThanOrEqualTo(0.85);
+        assertCleanQuestionOracleRecallGate(oracleRecallByFormat, ACCEPTED_FORMAT_TARGETS.keySet());
+    }
+
+    static void assertCleanQuestionOracleRecallGate(Map<String, Double> oracleRecallByFormat,
+                                                     Set<String> evaluatedFormats) {
+        assertThat(oracleRecallByFormat.keySet())
+                .as("B3.3 oracle metrics must contain exactly the formats selected for this run")
+                .containsExactlyInAnyOrderElementsOf(evaluatedFormats);
+        if (evaluatedFormats.contains("SEC_HTML")) {
+            assertThat(oracleRecallByFormat.getOrDefault("SEC_HTML", 0.0))
+                    .as("Post-B3.3 clean-question hard gate: SEC_HTML oracle recall >= 0.80")
+                    .isGreaterThanOrEqualTo(0.80);
+        }
+        if (evaluatedFormats.contains("WEB_MD")) {
+            assertThat(oracleRecallByFormat.getOrDefault("WEB_MD", 0.0))
+                    .as("Post-B3.3 clean-question hard gate: WEB_MD oracle recall >= 0.85")
+                    .isGreaterThanOrEqualTo(0.85);
+        }
         for (Map.Entry<String, Double> baseline : BASELINE_ORACLE_RECALL_BY_FORMAT.entrySet()) {
-            if ("PDF".equals(baseline.getKey())) {
+            if (!evaluatedFormats.contains(baseline.getKey()) || "PDF".equals(baseline.getKey())) {
                 // RAG-DEC-044 explicitly preserves the historical PDF 0.870 result as a
                 // named waiver, not as a passing 0.916 gate. RAG-DEC-045 changes only the
                 // reranker execution contract and does not revoke that waiver.
@@ -1527,7 +1544,24 @@ class ProductionDocumentIngestionEvalTest {
         }
     }
 
+    static Set<String> parseEvaluationFormats(String configured) {
+        if (!StringUtils.hasText(configured)) {
+            return Set.copyOf(ACCEPTED_FORMAT_TARGETS.keySet());
+        }
+        LinkedHashSet<String> selected = Arrays.stream(configured.split(","))
+                .map(String::trim)
+                .filter(StringUtils::hasText)
+                .collect(Collectors.toCollection(LinkedHashSet::new));
+        assertThat(selected).as("At least one B3.3 evaluation format must be selected").isNotEmpty();
+        assertThat(selected).as("B3.3 evaluation formats must be supported accepted formats")
+                .allMatch(ACCEPTED_FORMAT_TARGETS::containsKey);
+        return Set.copyOf(selected);
+    }
+
     static Map<String, Object> oracleRecallWaivers(Map<String, Double> oracleRecallByFormat) {
+        if (!oracleRecallByFormat.containsKey("PDF")) {
+            return Map.of();
+        }
         Map<String, Object> pdfWaiver = new LinkedHashMap<>();
         pdfWaiver.put("decision", "RAG-DEC-044");
         pdfWaiver.put("status", "waived-not-passed");
@@ -2006,6 +2040,10 @@ class ProductionDocumentIngestionEvalTest {
                 .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue, (left, right) -> left, LinkedHashMap::new)));
         metrics.put("documentCount", docs.size());
         metrics.put("queryCount", results.size());
+        metrics.put("evaluationFormats", EVALUATION_FORMATS.stream().sorted().toList());
+        metrics.put("evaluationScope", EVALUATION_FORMATS.size() == ACCEPTED_FORMAT_TARGETS.size()
+                ? "full-format"
+                : "targeted-format-regression");
         metrics.put("chunkCount", docs.stream().mapToInt(d -> d.chunks.size()).sum());
         metrics.put("hitAt3", computeFinalHitAtK(results, 3));
         metrics.put("contextRecallAt3", computeFinalContextRecallAtK(results, 3));
@@ -2064,6 +2102,7 @@ class ProductionDocumentIngestionEvalTest {
         config.put("topK", TOP_K);
         config.put("candidateK", CANDIDATE_K);
         config.put("rrfK", RRF_K);
+        config.put("evaluationFormats", EVALUATION_FORMATS.stream().sorted().toList());
         config.put("embeddingProvider", "ollama");
         config.put("embeddingModel", "bge-m3");
         config.put("vectorProvider", "milvus");
@@ -3530,10 +3569,11 @@ class ProductionDocumentIngestionEvalTest {
                 });
     }
 
-    private void assertAcceptedQueryCoverage(List<GroundedQuery> queries) {
-        assertThat(queries).as("Accepted-size 10a must produce at least 500 grounded recall rows")
-                .hasSizeGreaterThanOrEqualTo(500);
+    private void assertAcceptedQueryCoverage(List<GroundedQuery> queries, Set<String> evaluatedFormats) {
+        assertThat(queries).as("Accepted-size B3.3 must produce selected-format grounded recall rows")
+                .hasSizeGreaterThanOrEqualTo(evaluatedFormats.size() * 50);
         assertThat(queries).allSatisfy(query -> {
+            assertThat(query.format()).isIn(evaluatedFormats);
             assertThat(query.generationMethod())
                     .isIn("llm-generated-llm-reviewed-v1", "codex-manual-assisted-llm-reviewed-v1");
             assertThat(query.auditStatus()).isEqualTo("llm-reviewed");
@@ -3545,7 +3585,8 @@ class ProductionDocumentIngestionEvalTest {
         });
         Map<String, Long> perFormat = queries.stream()
                 .collect(Collectors.groupingBy(GroundedQuery::format, Collectors.counting()));
-        for (String format : ACCEPTED_FORMAT_TARGETS.keySet()) {
+        assertThat(perFormat.keySet()).containsExactlyInAnyOrderElementsOf(evaluatedFormats);
+        for (String format : evaluatedFormats) {
             assertThat(perFormat.getOrDefault(format, 0L))
                     .as("Accepted-size 10a must produce at least 50 queries for format %s", format)
                     .isGreaterThanOrEqualTo(50L);
@@ -3555,7 +3596,7 @@ class ProductionDocumentIngestionEvalTest {
                         GroundedQuery::format,
                         Collectors.groupingBy(GroundedQuery::split, Collectors.counting())
                 ));
-        for (String format : ACCEPTED_FORMAT_TARGETS.keySet()) {
+        for (String format : evaluatedFormats) {
             Map<String, Long> counts = splitsByFormat.getOrDefault(format, Map.of());
             assertThat(counts.getOrDefault("calibration", 0L))
                     .as("%s needs at least 20 calibration questions", format).isGreaterThanOrEqualTo(20L);
