@@ -17,8 +17,7 @@ final class KnowledgeBaseMilvusCollectionFields {
     static final String BM25_TEXT = "bm25_text";
     static final String BM25_SPARSE = "bm25_sparse";
     static final String EMBEDDING = "embedding";
-    // Evidence-preserving Parent/Child fields (PHASE-01). Populated by the v2 knowledge
-    // collection; absent from session rows.
+    // Evidence-preserving Parent/Child fields in the knowledge collection.
     static final String PARENT_ID = "parent_id";
     static final String PARENT_CONTENT = "raw_parent_content";
     static final String DOCUMENT_CONTEXT = "document_context";

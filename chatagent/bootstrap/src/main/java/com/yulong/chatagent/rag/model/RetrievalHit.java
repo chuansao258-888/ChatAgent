@@ -3,9 +3,8 @@ package com.yulong.chatagent.rag.model;
 /**
  * Structured retrieval result shared across different retrieval sources.
  *
- * <p>Phase 1A introduces this contract before knowledge-base retrieval lands,
- * so session-file search can stop leaking prompt-shaped strings into the rest
- * of the application.</p>
+ * <p>The contract keeps retrieval evidence structured so searchers do not leak
+ * prompt-shaped strings into the rest of the application.</p>
  *
  * <p>在当前 Agent runtime 中，RetrievalHit 是 SearchScopeResolver 输出给
  * RetrievalHitFormatter 的稳定结构。它还不是最终给模型看的文本，而是保留了来源、

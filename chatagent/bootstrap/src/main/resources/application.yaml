@@ -54,14 +54,15 @@ spring: # Groups spring configuration.
       base-url: https://api.z.ai/api/anthropic # Sets the service endpoint for ai anthropic.
       chat: # Groups chat configuration.
         options: # Groups options configuration.
-          model: "glm-5.2" # Selects model for chat options.
+          model: "glm-5.1" # Selects model for chat options.
           temperature: 0.35 # Sets temperature for chat options.
           top-p: 0.85 # Sets top p for chat options.
           max-tokens: 8192 # Sets the upper bound for max tokens under chat options.
-    zhipuai: # Groups zhipuai configuration.
-      api-key: ${CHATAGENT_ZAI_CODING_API_KEY:} # Loads the secret api key for ai zhipuai from the process environment.
-      base-url: https://api.z.ai/api/coding/paas # Sets the service endpoint for ai zhipuai.
+    openai: # Configures the manually constructed OpenAI-compatible Z.AI VLM client.
+      api-key: ${CHATAGENT_ZAI_CODING_API_KEY:} # Reuses the existing Z.AI Coding credential.
+      base-url: https://api.z.ai/api/coding/paas/v4 # Sets the exact Z.AI Coding OpenAI-compatible base URL.
       chat: # Groups chat configuration.
+        completions-path: /chat/completions # Completes the exact /api/coding/paas/v4/chat/completions endpoint.
         options: # Groups options configuration.
           model: glm-4.6v-flash # Selects model for chat options.
           temperature: 0.35 # Sets temperature for chat options.
@@ -88,8 +89,6 @@ rag: # Groups rag configuration.
     reranker: # Groups reranker configuration.
       provider: bge-http # Selects provider behavior for retrieval reranker.
       model-id: BAAI/bge-reranker-v2-m3 # Selects model id for retrieval reranker.
-      max-candidates: 8 # Sets the upper bound for max candidates under retrieval reranker.
-      max-chunk-chars: 900 # Sets the upper bound for max chunk chars under retrieval reranker.
       max-connections: 10 # Sets the upper bound for max connections under retrieval reranker.
       base-url: http://127.0.0.1:7997 # Sets the service endpoint for retrieval reranker.
       path: /rerank # Sets the path location for retrieval reranker.
@@ -114,11 +113,11 @@ rag: # Groups rag configuration.
 
 milvus: # Groups milvus configuration.
   enabled: true # Controls whether milvus is enabled.
-  bm25-enabled: false # Controls whether bm25 is enabled for milvus.
+  bm25-enabled: true # Enables the accepted dense plus BM25 Parent/Child retrieval contract.
   host: localhost # Sets the network host for milvus.
   port: 19530 # Sets the network port for milvus.
   database: default # Names the database resource for milvus.
-  collection: chat_file_chunk # Names the collection resource for milvus.
+  collection: chat_file_parent_child_v2 # Names the sole normal-runtime session Parent/Child collection.
   username: "" # Sets the non-secret account name for milvus.
   password: ${CHATAGENT_MILVUS_PASSWORD:} # Loads the secret password for milvus from the process environment.
   metric-type: COSINE # Sets the metric type identifier for milvus.
@@ -126,15 +125,15 @@ milvus: # Groups milvus configuration.
   consistency-level: BOUNDED # Sets consistency level for milvus.
   dimension: 1024 # Sets dimension for milvus.
   knowledge-base: # Groups knowledge base configuration.
-    collection: chat_knowledge_chunk # Names the collection resource for milvus knowledge base.
+    collection: chat_knowledge_parent_child_v2 # Names the sole normal-runtime knowledge Parent/Child collection.
   user-memory: # Groups user memory configuration.
     collection: chat_user_memory # Names the collection resource for milvus user memory.
 
 chat: # Groups chat configuration.
   routing: # Groups routing configuration.
-    default-model: "glm-5.2" # Selects default model for chat routing.
-    deep-thinking-model: "glm-5.2" # Selects deep thinking model for chat routing.
-    agent-primary-model: "glm-5.2" # Selects agent primary model for chat routing.
+    default-model: "glm-5.1" # Selects default model for chat routing.
+    deep-thinking-model: "glm-5.1" # Selects deep thinking model for chat routing.
+    agent-primary-model: "glm-5.1" # Selects agent primary model for chat routing.
     agent-fallback-model: deepseek-v4-flash # Selects agent fallback model for chat routing.
     first-packet-timeout-seconds: 60 # Sets the first packet timeout in seconds for chat routing.
     decision-total-timeout-seconds: 180 # Sets the decision total timeout in seconds for chat routing.
@@ -151,8 +150,8 @@ chat: # Groups chat configuration.
       out-of-service-when-all-routable-candidates-open: true # Controls out of service when all routable candidates open behavior for routing observability.
       warn-on-orphan-overrides: true # Controls warn on orphan overrides behavior for routing observability.
     candidates: # Groups candidates configuration.
-      - id: "glm-5.2" # Sets the id identifier for routing candidates.
-        spring-client-key: "glm-5.2" # Sets spring client key for routing candidates.
+      - id: "glm-5.1" # Sets the id identifier for routing candidates.
+        spring-client-key: "glm-5.1" # Sets spring client key for routing candidates.
         priority: 5 # Sets the routing order; lower numbers are tried first.
         enabled: true # Controls whether routing candidates is enabled.
         supports-thinking: true # Controls supports thinking behavior for routing candidates.

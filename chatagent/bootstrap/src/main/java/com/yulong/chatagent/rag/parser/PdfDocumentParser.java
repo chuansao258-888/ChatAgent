@@ -275,12 +275,28 @@ public class PdfDocumentParser implements DocumentParser {
             segments.add(toSegment(pageIndex, markdown, result, usedFallback));
         }
 
+        int documentFallbackCount = fallbackPageCount;
+        List<ParseSegment> segmentsWithDocumentFallbackCount = segments.stream()
+                .map(segment -> withDocumentFallbackCount(segment, documentFallbackCount))
+                .toList();
         return new Reconciliation(
-                List.copyOf(segments),
+                segmentsWithDocumentFallbackCount,
                 parsedPageCount,
                 emptyConfirmedPageCount,
                 fallbackPageCount,
                 List.copyOf(pageStates)
+        );
+    }
+
+    private ParseSegment withDocumentFallbackCount(ParseSegment segment, int fallbackPageCount) {
+        Map<String, Object> metadata = new LinkedHashMap<>(segment.metadata());
+        metadata.put("pageLlmFallbackCount", fallbackPageCount);
+        return new ParseSegment(
+                segment.text(),
+                segment.index(),
+                segment.type(),
+                segment.sourceLocator(),
+                metadata
         );
     }
 

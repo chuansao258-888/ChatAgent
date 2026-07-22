@@ -58,7 +58,7 @@ Invoke-RestMethod `
 
 ## Connect ChatAgent
 
-The backend local GPU profile already points ChatAgent to this service:
+The normal-runtime authority in `application.yaml` already points ChatAgent to this service:
 
 ```text
 rag.retrieval.reranker.base-url = http://127.0.0.1:7997
@@ -66,8 +66,8 @@ rag.retrieval.reranker.path = /rerank
 rag.retrieval.reranker.ready-path = /ready
 ```
 
-If you need to override the address:
+Spring relaxed binding can temporarily override the safe endpoint without creating a profile:
 
 ```powershell
-$env:CHATAGENT_RAG_RERANKER_BASE_URL = "http://127.0.0.1:7997"
+$env:RAG_RETRIEVAL_RERANKER_BASEURL = "http://127.0.0.1:7997"
 ```

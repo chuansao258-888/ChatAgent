@@ -317,15 +317,33 @@ class ReferenceRebinderTest {
         }
 
         @Test
-        void nonHtmlFormatRemainsExactOnly() {
+        void bindsPdfToSameSourceChildWithBestNonZeroOverlap() {
             String content = "one two three four five six seven eight nine ten "
                     + "eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty";
             RebindInput in = new RebindInput("s13c", "https://example.com/file.pdf", SRC_SHA, "file.pdf",
                     "PDF", "calibration", "old-chunk-1", content);
-            NewChunk pdfChunk = new NewChunk("https://example.com/file.pdf", SRC_SHA, "file.pdf",
-                    "c1", 0, content.replace(" twenty", ""));
+            NewChunk weaker = new NewChunk("https://example.com/file.pdf", SRC_SHA, "file.pdf",
+                    "c1", 0, "one two three");
+            NewChunk stronger = new NewChunk("https://example.com/file.pdf", SRC_SHA, "file.pdf",
+                    "c2", 1, content.replace(" twenty", ""));
 
-            RebindOutput output = ReferenceRebinder.rebind(List.of(in), List.of(pdfChunk)).get(0);
+            RebindOutput output = ReferenceRebinder.rebind(List.of(in), List.of(weaker, stronger)).get(0);
+
+            assertThat(output.status()).isEqualTo("bound");
+            assertThat(output.newReferenceChunkId()).isEqualTo("c2");
+            assertThat(output.auditWindowChunkIds()).containsExactly("c2");
+            assertThat(output.matchMethod()).isEqualTo("structural-best-overlap");
+            assertThat(output.matchCoverage()).isEqualTo(0.95);
+        }
+
+        @Test
+        void rejectsStructuralFallbackWithZeroOverlap() {
+            RebindInput in = new RebindInput("s13c-zero", "https://example.com/file.xlsx", SRC_SHA, "file.xlsx",
+                    "XLSX", "calibration", "old-chunk-1", "alpha beta");
+            NewChunk spreadsheetChunk = new NewChunk("https://example.com/file.xlsx", SRC_SHA, "file.xlsx",
+                    "c1", 0, "gamma delta");
+
+            RebindOutput output = ReferenceRebinder.rebind(List.of(in), List.of(spreadsheetChunk)).get(0);
 
             assertThat(output.status()).isEqualTo("missing");
         }

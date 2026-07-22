@@ -28,9 +28,11 @@ class VlmVdpPropertiesBindingTest {
         assertThat(properties.getClientId()).isEqualTo("glm-4.6v-flash");
         assertThat(properties.getModelId()).isEqualTo("glm-4.6v-flash");
         assertThat(properties.getTimeoutMs()).isEqualTo(30000L);
-        assertThat(environment.getProperty("spring.ai.zhipuai.base-url"))
-                .isEqualTo("https://api.z.ai/api/coding/paas");
-        assertThat(environment.getProperty("spring.ai.zhipuai.chat.options.model"))
+        assertThat(environment.getProperty("spring.ai.openai.base-url"))
+                .isEqualTo("https://api.z.ai/api/coding/paas/v4");
+        assertThat(environment.getProperty("spring.ai.openai.chat.completions-path"))
+                .isEqualTo("/chat/completions");
+        assertThat(environment.getProperty("spring.ai.openai.chat.options.model"))
                 .isEqualTo("glm-4.6v-flash");
     }
 }

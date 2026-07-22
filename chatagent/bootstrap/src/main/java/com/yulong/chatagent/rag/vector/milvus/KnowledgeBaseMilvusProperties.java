@@ -10,5 +10,5 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 @Data
 public class KnowledgeBaseMilvusProperties {
 
-    private String collection = "chat_knowledge_chunk";
+    private String collection = "chat_knowledge_parent_child_v2";
 }

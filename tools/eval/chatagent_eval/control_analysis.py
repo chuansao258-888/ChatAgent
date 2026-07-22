@@ -390,6 +390,60 @@ def _citation_supports_reference(citation: Mapping[str, Any], reference_ids: set
     return source_chunk_id in reference_ids
 
 
+def oracle_citation_summary(
+    rows: Sequence[Mapping[str, Any]],
+    *,
+    expected_rows: int,
+    mode: str = FULL_RAG,
+) -> dict[str, Any]:
+    """Summarize strict raw-Child citation traceability on a fixed denominator."""
+    if expected_rows < 1:
+        raise ValueError("expected_rows must be positive")
+    target_rows = [row for row in rows if _control_mode(row) == mode]
+    hit_rows = 0
+    rows_without_citation = 0
+    invalid_citation_count = 0
+    invalid_row_ids: list[str] = []
+    for row in target_rows:
+        reference_ids = {str(item) for item in row.get("referenceContextIds") or [] if str(item)}
+        citations = row.get("citations") or (row.get("metadata") or {}).get("citations") or []
+        citations = citations if isinstance(citations, Sequence) and not isinstance(citations, (str, bytes)) else []
+        if not citations:
+            rows_without_citation += 1
+            continue
+        row_invalid = False
+        row_hit = False
+        for citation in citations:
+            if not isinstance(citation, Mapping):
+                invalid_citation_count += 1
+                row_invalid = True
+                continue
+            source_chunk_id = str(citation.get("sourceChunkId") or "").strip()
+            source_locator = str(citation.get("sourceLocator") or "").strip()
+            valid = citation.get("valid") is True and bool(source_chunk_id) and bool(source_locator)
+            if not valid:
+                invalid_citation_count += 1
+                row_invalid = True
+                continue
+            if source_chunk_id in reference_ids:
+                row_hit = True
+        if row_invalid:
+            invalid_row_ids.append(str(row.get("sampleId") or ""))
+        if row_hit:
+            hit_rows += 1
+
+    return {
+        "expectedRows": expected_rows,
+        "actualRows": len(target_rows),
+        "hitRows": hit_rows,
+        "rowsWithoutCitation": rows_without_citation,
+        "invalidCitationCount": invalid_citation_count,
+        "invalidRowIds": invalid_row_ids,
+        "oracleCitationHitRate": hit_rows / expected_rows,
+        "complete": len(target_rows) == expected_rows and invalid_citation_count == 0,
+    }
+
+
 # ── Promotion gates ─────────────────────────────────────────────────────────
 
 

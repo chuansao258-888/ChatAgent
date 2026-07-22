@@ -211,6 +211,27 @@ class AcceptedQuestionSetContractTest {
     }
 
     @Test
+    void acceptedPdfQuestionBindsToSameSourceBestOverlapAfterStructuralReparse() {
+        var provenance = new ProductionDocumentIngestionEvalTest.LlmProvenance(
+                "gemini-test", "gemini-cli", "gemini-test", "gemini-cli", "review-v1");
+        var question = new ProductionDocumentIngestionEvalTest.ManualQuestion(
+                "q-pdf-overlap", "e-pdf-overlap", "file.pdf", "pdf-sha", "PDF", "calibration", 9,
+                "frozen-chunk-id", "Which terminal determines the allocation?",
+                "natural resourcesAllocation missing legacy token", "export terminal",
+                "llm-generated-llm-reviewed-v1", "llm-reviewed", provenance);
+
+        var query = ProductionDocumentIngestionEvalTest.bindManualQuestions(
+                List.of(ingested("doc-pdf", "pdf-sha", "PDF",
+                        "Sale of natural resources Allocation based on FMV of product at export terminal")),
+                new ProductionDocumentIngestionEvalTest.ManualQuestionSet(
+                        "manual-accepted-questions-v1", List.of(question)))
+                .get(0);
+
+        assertThat(query.referenceChunkId()).isEqualTo("chunk-doc-pdf");
+        assertThat(query.referenceContent()).contains("export terminal");
+    }
+
+    @Test
     void acceptsOneHashBoundCodexManualAssistedReplacement() {
         ObjectNode base = validBase();
         ObjectNode replacement = (ObjectNode) base.path("questions").get(0);
@@ -426,9 +447,14 @@ class AcceptedQuestionSetContractTest {
 
     private static ProductionDocumentIngestionEvalTest.IngestedDocument ingested(
             String docId, String sha256, String content) {
+        return ingested(docId, sha256, "WEB_MD", content);
+    }
+
+    private static ProductionDocumentIngestionEvalTest.IngestedDocument ingested(
+            String docId, String sha256, String format, String content) {
         var source = new ProductionDocumentIngestionEvalTest.SourceFile(
                 "https://example.invalid/" + docId, null, "README.md", "text/markdown",
-                "group", "WEB_MD", "test", "calibration", sha256);
+                "group", format, "test", "calibration", sha256);
         var chunk = KnowledgeChunkDTO.builder().id("chunk-" + docId).chunkIndex(0).content(content).build();
         var mq = new ProductionDocumentIngestionEvalTest.MqTrace(
                 "event", "key", "PUBLISHED", true, "COMPLETED", LocalDateTime.now());

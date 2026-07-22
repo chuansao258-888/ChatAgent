@@ -47,8 +47,6 @@ class ApplicationYamlDocumentationTest {
             "CHATAGENT_RABBITMQ_PASSWORD",
             "CHATAGENT_DEEPSEEK_API_KEY",
             "CHATAGENT_ZAI_CODING_API_KEY",
-            "CHATAGENT_ZHIPUAI_API_KEY",
-            "CHATAGENT_ZHIPUAI_API_KEY_2",
             "CHATAGENT_RAG_RERANKER_API_KEY",
             "CHATAGENT_RAG_VDP_MINERU_BEARER_TOKEN",
             "CHATAGENT_MILVUS_PASSWORD",
@@ -279,14 +277,39 @@ class ApplicationYamlDocumentationTest {
         assertThat(property(sources, "rag.retrieval.reranker.api-key"))
                 .isEqualTo("${CHATAGENT_RAG_RERANKER_API_KEY:}");
         assertThat(property(sources, "milvus.password")).isEqualTo("${CHATAGENT_MILVUS_PASSWORD:}");
+        assertThat(property(sources, "milvus.bm25-enabled")).isEqualTo(true);
+        assertThat(property(sources, "milvus.collection")).isEqualTo("chat_file_parent_child_v2");
+        assertThat(property(sources, "milvus.knowledge-base.collection"))
+                .isEqualTo("chat_knowledge_parent_child_v2");
         assertThat(content)
                 .doesNotContain("knowledge-batch-preferred", "preferred-batch-engine", "char-density-threshold");
         assertThat(property(sources, "chatagent.rag.vdp.mineru.enabled")).isEqualTo(true);
         assertThat(property(sources, "chatagent.rag.vdp.mineru.base-url")).isEqualTo("http://127.0.0.1:8000");
         assertThat(property(sources, "chatagent.rag.vdp.mineru.bearer-token"))
                 .isEqualTo("${CHATAGENT_RAG_VDP_MINERU_BEARER_TOKEN:}");
+        assertThat(property(sources, "chatagent.rag.ingestion.document-enhancer.model-id"))
+                .isEqualTo("${chat.routing.default-model}");
+        assertThat(property(sources, "chatagent.rag.ingestion.contextual-enricher.model-id"))
+                .isEqualTo("${chat.routing.default-model}");
         assertThat(property(sources, "chatagent.mcp.crypto.key"))
                 .isEqualTo("${CHATAGENT_MCP_CIPHER_KEY:}");
+    }
+
+    @Test
+    void shouldReuseNormalZaiClientForBothRequiredEvalEnrichersWithoutProviderOverrides() throws IOException {
+        var sources = new YamlPropertySourceLoader().load(
+                "eval-real-doc-ingestion",
+                new ClassPathResource("application-eval-real-doc-ingestion.yaml"));
+
+        assertThat(sources).allSatisfy(source -> {
+            assertThat(source.containsProperty("chatagent.rag.ingestion.document-enhancer.model-id")).isFalse();
+            assertThat(source.containsProperty("chatagent.rag.ingestion.contextual-enricher.model-id")).isFalse();
+            assertThat(source.containsProperty("chatagent.rag.ingestion.document-enhancer.enabled")).isFalse();
+            assertThat(source.containsProperty("chatagent.rag.ingestion.contextual-enricher.enabled")).isFalse();
+            assertThat(source.containsProperty("spring.ai.openai.api-key")).isFalse();
+            assertThat(source.containsProperty("spring.ai.openai.base-url")).isFalse();
+            assertThat(source.containsProperty("spring.ai.openai.chat.options.model")).isFalse();
+        });
     }
 
     private static Object property(List<PropertySource<?>> sources, String name) {

@@ -217,7 +217,7 @@ Git.
 | Area | Technology |
 | --- | --- |
 | Backend | Java 17, Spring Boot 3.5.8, Spring Web, WebFlux, Actuator |
-| AI provider layer | Spring AI BOM 1.1.0, DeepSeek-compatible and ZhipuAI-compatible configuration |
+| AI provider layer | Spring AI BOM 1.1.0, Z.AI Coding Anthropic/OpenAI-compatible clients, DeepSeek-compatible fallback |
 | Persistence | PostgreSQL, MyBatis, Flyway |
 | Cache and coordination | Redis, Caffeine, session guards, distributed locks |
 | Messaging | RabbitMQ, Spring AMQP, outbox and retry/DLQ flows |
@@ -334,8 +334,6 @@ environment variables through their platform.
 | `CHATAGENT_RABBITMQ_PASSWORD` | If credentials differ from the local YAML default | RabbitMQ password. |
 | `CHATAGENT_DEEPSEEK_API_KEY` | If using DeepSeek | Chat provider credential. |
 | `CHATAGENT_ZAI_CODING_API_KEY` | If using Z.AI Coding | Z.AI Coding Plan provider credential. |
-| `CHATAGENT_ZHIPUAI_API_KEY` | If using ZhipuAI | Chat/VLM provider credential. |
-| `CHATAGENT_ZHIPUAI_API_KEY_2` | Optional for evaluation | Secondary ZhipuAI provider credential. |
 | `CHATAGENT_RAG_RERANKER_API_KEY` | If the reranker requires auth | Reranker credential. |
 | `CHATAGENT_RAG_VDP_MINERU_BEARER_TOKEN` | If MinerU requires auth | MinerU bearer token. |
 | `CHATAGENT_MILVUS_PASSWORD` | If Milvus auth is enabled | Milvus password. |

@@ -683,7 +683,9 @@ public class MinerUVdpEngine implements VdpEngine {
         MinerUProperties resolvedProperties = properties == null ? new MinerUProperties() : properties;
         WebClient.Builder configuredBuilder = builder
                 .baseUrl(resolvedProperties.getBaseUrl())
-                .defaultHeader(HttpHeaders.ACCEPT, MediaType.APPLICATION_JSON_VALUE);
+                .defaultHeader(HttpHeaders.ACCEPT, MediaType.APPLICATION_JSON_VALUE)
+                .codecs(configurer -> configurer.defaultCodecs()
+                        .maxInMemorySize(maxAcceptedPdfBytes(resolvedProperties)));
         if (StringUtils.hasText(resolvedProperties.getBearerToken())) {
             configuredBuilder.defaultHeader(
                     HttpHeaders.AUTHORIZATION,
@@ -691,6 +693,11 @@ public class MinerUVdpEngine implements VdpEngine {
             );
         }
         return configuredBuilder.build();
+    }
+
+    private static int maxAcceptedPdfBytes(MinerUProperties properties) {
+        long configuredBytes = (long) Math.max(1, properties.getMaxPdfSizeMb()) * 1024L * 1024L;
+        return (int) Math.min(Integer.MAX_VALUE, configuredBytes);
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)

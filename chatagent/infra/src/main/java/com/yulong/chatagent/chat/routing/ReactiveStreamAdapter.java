@@ -5,7 +5,6 @@ import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.ai.deepseek.DeepSeekAssistantMessage;
-import org.springframework.ai.zhipuai.ZhiPuAiAssistantMessage;
 import org.springframework.util.StringUtils;
 import reactor.core.Disposable;
 import reactor.core.publisher.Flux;
@@ -68,8 +67,6 @@ public final class ReactiveStreamAdapter {
         // 映射到这些 provider-specific AssistantMessage getter 中。
         if (output instanceof DeepSeekAssistantMessage deepSeekMessage) {
             providerReasoning = deepSeekMessage.getReasoningContent();
-        } else if (output instanceof ZhiPuAiAssistantMessage zhiPuAiMessage) {
-            providerReasoning = zhiPuAiMessage.getReasoningContent();
         }
         if (StringUtils.hasLength(providerReasoning)) {
             return Optional.of(providerReasoning);

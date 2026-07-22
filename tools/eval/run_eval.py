@@ -19,6 +19,7 @@ from chatagent_eval.doc_ingestion_preflight import (
     DocIngestionPreflightConfig,
     run_doc_ingestion_preflight,
 )
+from chatagent_eval.doc_ingestion_headline import write_doc_ingestion_headline_report
 from chatagent_eval.evidence_bundle import write_10d_b2_evidence_bundle
 from chatagent_eval.memory_runner import DEFAULT_MEMORY_DATASET_ID, MemoryConfig, run_memory
 from chatagent_eval.memory_semantic_runner import MemorySemanticConfig, run_memory_semantic
@@ -45,20 +46,13 @@ TUNING_RESOURCE_IDS = {
 }
 
 
-ZHIPUAI_API_KEY_VARS = (
-    "CHATAGENT_ZHIPUAI_API_KEY",
-    "CHATAGENT_ZHIPUAI_API_KEY_2",
-    "CHATAGENT_ZHIPUAI_SECONDARY_API_KEY",
-)
 ZAI_API_KEY_VARS = (
     "CHATAGENT_ZAI_CODING_API_KEY",
     "CHATAGENT_ZAI_API_KEY",
 )
-ZHIPUAI_PROVIDER_ALIASES = {"zhipu", "zhipuai"}
 ZAI_PROVIDER_ALIASES = {"z.ai", "zai", "z-ai", "zai-coding"}
-DEFAULT_ZHIPUAI_BASE_URL = "https://open.bigmodel.cn/api/paas/v4"
 DEFAULT_ZAI_CODING_BASE_URL = "https://api.z.ai/api/coding/paas/v4"
-DEFAULT_ZAI_CODING_MODEL = "glm-5.2"
+DEFAULT_ZAI_CODING_MODEL = "glm-5.1"
 
 
 def _first_env(*names: str) -> str | None:
@@ -77,8 +71,8 @@ def _default_ragas_provider() -> str:
     explicit = os.getenv("CHATAGENT_EVAL_RAGAS_LLM_PROVIDER")
     if explicit:
         return explicit
-    if _has_any_env(ZHIPUAI_API_KEY_VARS):
-        return "zhipu"
+    if os.getenv("CHATAGENT_DEEPSEEK_API_KEY"):
+        return "deepseek"
     if _has_any_env(ZAI_API_KEY_VARS):
         return "zai"
     return "deepseek"
@@ -88,8 +82,6 @@ def _default_answer_provider() -> str:
     explicit = os.getenv("CHATAGENT_EVAL_ANSWER_LLM_PROVIDER")
     if explicit:
         return explicit
-    if _has_any_env(ZHIPUAI_API_KEY_VARS):
-        return "zhipu"
     if _has_any_env(ZAI_API_KEY_VARS):
         return "zai"
     return "deepseek"
@@ -99,8 +91,6 @@ def _default_model(provider: str, eval_model_var: str) -> str:
     explicit = os.getenv(eval_model_var)
     if explicit:
         return explicit
-    if provider in ZHIPUAI_PROVIDER_ALIASES:
-        return os.getenv("CHATAGENT_ZHIPUAI_MODEL") or "glm-4.5-air"
     if provider in ZAI_PROVIDER_ALIASES:
         return _first_env("CHATAGENT_ZAI_CODING_MODEL", "CHATAGENT_ZAI_MODEL") or DEFAULT_ZAI_CODING_MODEL
     return "deepseek-chat"
@@ -110,8 +100,6 @@ def _default_ragas_base_url(provider: str) -> str | None:
     explicit = os.getenv("CHATAGENT_EVAL_RAGAS_LLM_BASE_URL")
     if explicit:
         return explicit
-    if provider in ZHIPUAI_PROVIDER_ALIASES:
-        return os.getenv("CHATAGENT_ZHIPUAI_BASE_URL") or DEFAULT_ZHIPUAI_BASE_URL
     if provider in ZAI_PROVIDER_ALIASES:
         return _first_env("CHATAGENT_ZAI_CODING_BASE_URL", "CHATAGENT_ZAI_BASE_URL") or DEFAULT_ZAI_CODING_BASE_URL
     return None
@@ -121,8 +109,6 @@ def _default_answer_base_url(provider: str) -> str | None:
     explicit = os.getenv("CHATAGENT_EVAL_ANSWER_LLM_BASE_URL")
     if explicit:
         return explicit
-    if provider in ZHIPUAI_PROVIDER_ALIASES:
-        return os.getenv("CHATAGENT_ZHIPUAI_BASE_URL") or DEFAULT_ZHIPUAI_BASE_URL
     if provider in ZAI_PROVIDER_ALIASES:
         return _first_env("CHATAGENT_ZAI_CODING_BASE_URL", "CHATAGENT_ZAI_BASE_URL") or DEFAULT_ZAI_CODING_BASE_URL
     return os.getenv("CHATAGENT_DEEPSEEK_BASE_URL")
@@ -368,6 +354,18 @@ def main(argv: list[str] | None = None) -> int:
     doc_ingestion_answer.add_argument("--max-samples", type=int)
     doc_ingestion_answer.add_argument("--git-branch", default=os.getenv("GIT_BRANCH", "unknown"))
     doc_ingestion_answer.add_argument("--git-sha", default=os.getenv("GIT_COMMIT", "unknown"))
+    doc_ingestion_headline = subparsers.add_parser(
+        "doc-ingestion-headline",
+        help="Compose the fail-closed PHASE-05 three-metric report from existing artifacts",
+    )
+    doc_ingestion_headline.add_argument("--retrieval-metrics", required=True, type=Path)
+    doc_ingestion_headline.add_argument("--question-manifest", required=True, type=Path)
+    doc_ingestion_headline.add_argument("--answer-artifact", required=True, type=Path)
+    doc_ingestion_headline.add_argument("--ragas-artifact", required=True, type=Path)
+    doc_ingestion_headline.add_argument("--ingestion-provenance", required=True, type=Path)
+    doc_ingestion_headline.add_argument("--output-root", required=True, type=Path)
+    doc_ingestion_headline.add_argument("--run-id", required=True)
+    doc_ingestion_headline.add_argument("--baseline-report", type=Path)
     doc_ingestion_promote = subparsers.add_parser(
         "doc-ingestion-promote",
         help="Legacy diagnostic: write a superseded 10d-B2 control-matrix promotion report",
@@ -655,6 +653,19 @@ def main(argv: list[str] | None = None) -> int:
         run_dir = run_answer_harness(rows=rows, output_root=args.output_root, config=config)
         print(run_dir)
         return 0
+    if args.command == "doc-ingestion-headline":
+        run_dir = write_doc_ingestion_headline_report(
+            retrieval_metrics_path=args.retrieval_metrics,
+            question_manifest_path=args.question_manifest,
+            answer_artifact=args.answer_artifact,
+            ragas_artifact=args.ragas_artifact,
+            ingestion_provenance_path=args.ingestion_provenance,
+            output_root=args.output_root,
+            run_id=args.run_id,
+            baseline_report_path=args.baseline_report,
+        )
+        print(run_dir)
+        return 0
     if args.command == "doc-ingestion-promote":
         run_dir = write_10d_b2_promotion_report(
             candidate_artifact=args.candidate_artifact,
@@ -784,10 +795,10 @@ def _smoke_fixture_rows() -> list[dict]:
                 "referenceContent": "Total revenue for fiscal year 2023 was $42.3 million.",
                 "generationMethod": "template-question",
                 "retrievedContexts": [
-                    {"chunkId": "chunk-a", "documentId": "doc-1", "content": "Total revenue for fiscal year 2023 was $42.3 million.", "score": 0.95},
+                    {"chunkId": "chunk-a", "documentId": "doc-1", "content": "Total revenue for fiscal year 2023 was $42.3 million.", "score": 0.95, "sourceLocator": "Document > block 1"},
                 ],
                 "candidateContexts": [
-                    {"chunkId": "chunk-a", "documentId": "doc-1", "content": "Total revenue for fiscal year 2023 was $42.3 million.", "score": 0.95},
+                    {"chunkId": "chunk-a", "documentId": "doc-1", "content": "Total revenue for fiscal year 2023 was $42.3 million.", "score": 0.95, "sourceLocator": "Document > block 1"},
                 ],
                 "retrievalLatency": {"candidatePathMs": 5.0, "finalProductionPathMs": 8.0},
             },
@@ -804,10 +815,10 @@ def _smoke_fixture_rows() -> list[dict]:
                 "referenceContent": "As of October 31, 2023, the registrant had 152,847,291 shares outstanding.",
                 "generationMethod": "template-question",
                 "retrievedContexts": [
-                    {"chunkId": "chunk-b", "documentId": "doc-2", "content": "The registrant had 152,847,291 shares outstanding.", "score": 0.91},
+                    {"chunkId": "chunk-b", "documentId": "doc-2", "content": "The registrant had 152,847,291 shares outstanding.", "score": 0.91, "sourceLocator": "Document > block 1"},
                 ],
                 "candidateContexts": [
-                    {"chunkId": "chunk-b", "documentId": "doc-2", "content": "The registrant had 152,847,291 shares outstanding.", "score": 0.91},
+                    {"chunkId": "chunk-b", "documentId": "doc-2", "content": "The registrant had 152,847,291 shares outstanding.", "score": 0.91, "sourceLocator": "Document > block 1"},
                 ],
                 "retrievalLatency": {"candidatePathMs": 5.0, "finalProductionPathMs": 8.0},
             },

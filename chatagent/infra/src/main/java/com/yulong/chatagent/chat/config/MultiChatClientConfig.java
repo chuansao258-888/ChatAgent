@@ -6,9 +6,16 @@ import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.deepseek.DeepSeekChatModel;
 import org.springframework.ai.deepseek.DeepSeekChatOptions;
 import org.springframework.ai.deepseek.api.DeepSeekApi;
-import org.springframework.ai.zhipuai.ZhiPuAiChatModel;
+import org.springframework.ai.openai.OpenAiChatModel;
+import org.springframework.ai.openai.OpenAiChatOptions;
+import org.springframework.ai.openai.api.OpenAiApi;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.retry.support.RetryTemplate;
+import org.springframework.web.client.ResponseErrorHandler;
+import org.springframework.web.client.RestClient;
+import org.springframework.web.reactive.function.client.WebClient;
 
 import java.lang.reflect.Field;
 
@@ -65,30 +72,56 @@ public class MultiChatClientConfig {
     /**
      * Creates the Z.AI multimodal chat client (glm-4.6v-flash).
      *
-     * @param zhiPuAiChatModel ZhipuAI Spring AI model (auto-configured)
+     * @param observationRegistry Micrometer observation registry
+     * @param retryTemplate shared Spring AI retry policy
+     * @param responseErrorHandler shared Spring AI response classification
      * @return named chat client bean
      */
     @Bean("glm-4.6v-flash")
-    public ChatClient zaiGlm46vFlashChatClient(ZhiPuAiChatModel zhiPuAiChatModel) {
-        // 复用 ZhiPuAi 协议客户端调用 Z.AI Coding 的 OpenAI-compatible VLM endpoint。
-        return ChatClient.create(zhiPuAiChatModel);
+    public ChatClient zaiGlm46vFlashChatClient(
+            @Value("${spring.ai.openai.base-url}") String baseUrl,
+            @Value("${spring.ai.openai.api-key}") String apiKey,
+            @Value("${spring.ai.openai.chat.completions-path:/chat/completions}") String completionsPath,
+            @Value("${spring.ai.openai.chat.options.model:glm-4.6v-flash}") String modelId,
+            RestClient.Builder restClientBuilder,
+            WebClient.Builder webClientBuilder,
+            ResponseErrorHandler responseErrorHandler,
+            RetryTemplate retryTemplate,
+            ObservationRegistry observationRegistry) {
+        OpenAiApi api = OpenAiApi.builder()
+                .baseUrl(baseUrl)
+                .apiKey(apiKey)
+                .completionsPath(completionsPath)
+                .restClientBuilder(restClientBuilder)
+                .webClientBuilder(webClientBuilder)
+                .responseErrorHandler(responseErrorHandler)
+                .build();
+        OpenAiChatModel model = OpenAiChatModel.builder()
+                .openAiApi(api)
+                .defaultOptions(OpenAiChatOptions.builder()
+                        .model(modelId)
+                        .build())
+                .retryTemplate(retryTemplate)
+                .observationRegistry(observationRegistry)
+                .build();
+        return ChatClient.create(model);
     }
 
     /**
-     * Creates the Z.AI coding-plan GLM-5.2 chat client through the Anthropic-compatible API.
+     * Creates the Z.AI coding-plan GLM-5.1 chat client through the Anthropic-compatible API.
      *
      * @param anthropicChatModel Anthropic-compatible Spring AI model (auto-configured for Z.AI)
      * @return named chat client bean
      */
-    @Bean("glm-5.2")
-    public ChatClient zaiCodingGlm52ChatClient(AnthropicChatModel anthropicChatModel) {
+    @Bean("glm-5.1")
+    public ChatClient zaiCodingGlm51ChatClient(AnthropicChatModel anthropicChatModel) {
         return ChatClient.create(anthropicChatModel);
     }
 
     @SuppressWarnings("SameParameterValue")
     private static <T> T extractField(Object target, String fieldName, Class<T> type) {
         try {
-            // 反射读取 Spring AI 模型里的私有 API 字段，例如 deepSeekApi / zhiPuAiApi。
+            // 反射读取 Spring AI 模型里的私有 API 字段，例如 deepSeekApi。
             // 这样新建派生模型时能复用自动配置好的底层客户端。
             Field field = target.getClass().getDeclaredField(fieldName);
             field.setAccessible(true);

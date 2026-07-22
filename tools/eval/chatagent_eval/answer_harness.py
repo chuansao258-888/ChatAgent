@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import hashlib
 import os
+import re
 import time
 from collections.abc import Mapping, Sequence
 from contextlib import suppress
@@ -25,7 +26,6 @@ from chatagent_eval.parameters import config_fingerprint
 from chatagent_eval.reports import SAFE_RUN_ID, build_manifest, write_json_artifact, write_run_artifacts
 
 ARTIFACT_FILES = ("manifest.json", "samples.jsonl", "failures.jsonl", "report.json")
-DEFAULT_ZHIPUAI_BASE_URL = "https://open.bigmodel.cn/api/paas/v4"
 DEFAULT_ZAI_CODING_BASE_URL = "https://api.z.ai/api/coding/paas/v4"
 
 # ── Control-mode labels ─────────────────────────────────────────────────────
@@ -40,13 +40,18 @@ LEGACY_CONTROL_MATRIX_MODES = (NO_RAG, FULL_RAG, WRONG_CONTEXT, ORACLE_CONTEXT, 
 DEFAULT_CONTROL_MODES = (FULL_RAG,)
 SUPPORTED_CONTROL_MODES = set(LEGACY_CONTROL_MATRIX_MODES)
 
+ANSWER_PROMPT_VERSION = "doc-ingestion-answer-citation-v1"
+CITATION_PARSER_VERSION = "numeric-context-marker-v1"
 PROMPT_SYSTEM = (
     "You are a helpful assistant. Answer the user's question accurately and concisely. "
     "When context is provided, base your answer only on that context and give the shortest answer "
     "that fully answers the question. Prefer the exact requested value, name, date, or phrase. "
-    "Do not add prefaces, explanations, citations, source descriptions, or facts that were not asked for. "
-    "When no context is provided, answer from your own knowledge and say so."
+    "Cite every claim supported by context with the exact numeric marker shown for that context, such as [1]. "
+    "Do not invent markers, cite context that does not support the claim, or use chunk IDs as citations. "
+    "Do not add prefaces, source descriptions, or facts that were not asked for. "
+    "When no context is provided, answer from your own knowledge, say so, and do not add citations."
 )
+ANSWER_PROMPT_SHA256 = hashlib.sha256(PROMPT_SYSTEM.encode("utf-8")).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -103,6 +108,9 @@ class AnswerHarnessConfig:
             "datasetHash": self.dataset_hash,
             "splitHashes": dict(self.split_hashes),
             "sourceArtifact": self.source_artifact,
+            "answerPromptVersion": ANSWER_PROMPT_VERSION,
+            "answerPromptSha256": ANSWER_PROMPT_SHA256,
+            "citationParserVersion": CITATION_PARSER_VERSION,
         }
 
 
@@ -280,6 +288,7 @@ def _generate_row(
             "documentId": str(ctx.get("documentId") or ""),
             "text": _context_text(ctx),
             "score": float(ctx.get("score") or 0.0),
+            "sourceLocator": str(ctx.get("sourceLocator") or ""),
         }
         for i, ctx in enumerate(selected_contexts)
     ]
@@ -497,15 +506,43 @@ def _prompt_contexts(contexts: Sequence[Mapping[str, Any]]) -> list[str]:
 
 
 def _extract_citations(response: str, contexts: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
-    """Simple citation extraction: find chunk IDs referenced in the response."""
+    """Resolve only explicit ``[n]`` markers to traceable retrieved Child rows."""
     citations: list[dict[str, Any]] = []
-    for i, ctx in enumerate(contexts):
-        chunk_id = str(ctx.get("chunkId") or ctx.get("id") or "")
-        if not chunk_id:
+    for match in re.finditer(r"\[(\d+)\]", response):
+        context_index = int(match.group(1))
+        marker = match.group(0)
+        if context_index < 1 or context_index > len(contexts):
+            citations.append({
+                "marker": marker,
+                "contextIndex": context_index,
+                "sourceChunkId": None,
+                "sourceLocator": None,
+                "valid": False,
+                "supported": False,
+                "invalidReason": "out_of_range",
+            })
             continue
-        marker = f"[{i + 1}]"
-        supported = marker in response or chunk_id[:8] in response
-        citations.append({"sourceChunkId": chunk_id, "marker": marker, "supported": supported})
+
+        context = contexts[context_index - 1]
+        chunk_id = str(context.get("chunkId") or context.get("id") or "").strip()
+        source_locator = str(context.get("sourceLocator") or "").strip()
+        invalid_reason = None
+        if not chunk_id:
+            invalid_reason = "missing_child_id"
+        elif not source_locator:
+            invalid_reason = "missing_source_locator"
+        valid = invalid_reason is None
+        citation = {
+            "marker": marker,
+            "contextIndex": context_index,
+            "sourceChunkId": chunk_id or None,
+            "sourceLocator": source_locator or None,
+            "valid": valid,
+            "supported": valid,
+        }
+        if invalid_reason:
+            citation["invalidReason"] = invalid_reason
+        citations.append(citation)
     return citations
 
 
@@ -530,7 +567,7 @@ def _generate_answer(messages: list[dict[str, str]], config: AnswerHarnessConfig
         "temperature": config.llm_temperature,
         "max_tokens": config.llm_max_tokens,
     }
-    if config.llm_provider.lower() in {"zhipu", "zhipuai", "z.ai", "zai", "z-ai", "zai-coding"}:
+    if config.llm_provider.lower() in {"z.ai", "zai", "z-ai", "zai-coding"}:
         create_kwargs["extra_body"] = {"thinking": {"type": "disabled"}}
     response = client.chat.completions.create(**create_kwargs)
     usage = response.usage
@@ -546,13 +583,6 @@ def _generate_answer(messages: list[dict[str, str]], config: AnswerHarnessConfig
 def _provider_api_key(provider: str) -> str | None:
     if provider == "deepseek":
         return os.getenv("CHATAGENT_EVAL_ANSWER_LLM_API_KEY") or os.getenv("CHATAGENT_DEEPSEEK_API_KEY")
-    if provider in {"zhipu", "zhipuai"}:
-        return _first_env(
-            "CHATAGENT_ZHIPUAI_API_KEY",
-            "CHATAGENT_ZHIPUAI_API_KEY_2",
-            "CHATAGENT_ZHIPUAI_SECONDARY_API_KEY",
-            "CHATAGENT_EVAL_ANSWER_LLM_API_KEY",
-        )
     if provider in {"z.ai", "zai", "z-ai", "zai-coding"}:
         return _first_env("CHATAGENT_ZAI_CODING_API_KEY", "CHATAGENT_ZAI_API_KEY", "CHATAGENT_EVAL_ANSWER_LLM_API_KEY")
     if provider == "openai":
@@ -563,12 +593,6 @@ def _provider_api_key(provider: str) -> str | None:
 def _provider_base_url(provider: str) -> str | None:
     if provider == "deepseek":
         return os.getenv("CHATAGENT_EVAL_ANSWER_LLM_BASE_URL") or os.getenv("CHATAGENT_DEEPSEEK_BASE_URL") or "https://api.deepseek.com"
-    if provider in {"zhipu", "zhipuai"}:
-        return (
-            os.getenv("CHATAGENT_EVAL_ANSWER_LLM_BASE_URL")
-            or os.getenv("CHATAGENT_ZHIPUAI_BASE_URL")
-            or DEFAULT_ZHIPUAI_BASE_URL
-        )
     if provider in {"z.ai", "zai", "z-ai", "zai-coding"}:
         return (
             os.getenv("CHATAGENT_EVAL_ANSWER_LLM_BASE_URL")

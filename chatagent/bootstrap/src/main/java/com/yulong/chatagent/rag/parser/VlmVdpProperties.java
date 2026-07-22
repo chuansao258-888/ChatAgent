@@ -5,7 +5,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.stereotype.Component;
 
 /**
- * Runtime settings for the lightweight VLM-backed visual parser used in Phase 5a.
+ * Runtime settings for the lightweight VLM-backed visual parser.
  */
 @Component
 @ConfigurationProperties(prefix = "chatagent.rag.vdp.vlm")

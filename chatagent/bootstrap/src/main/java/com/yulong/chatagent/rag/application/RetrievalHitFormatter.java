@@ -33,12 +33,6 @@ public class RetrievalHitFormatter {
         this.promptLoader = promptLoader;
     }
 
-    // 旧便捷入口已停用：当前调用方需要同时拿到 promptText 和 citations，
-    // 因此统一走 formatWithCitations(...)。
-    // public String formatForPrompt(List<RetrievalHit> hits) {
-    //     return formatWithCitations(hits).promptText();
-    // }
-
     /**
      * Formats retrieval hits for the model prompt and preserves citation metadata for downstream rendering.
      *

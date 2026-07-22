@@ -351,7 +351,7 @@ class B3RebindingContractTest {
             ProductionDocumentIngestionEvalTest.assertCleanQuestionOracleRecallGate(Map.of(
                     "SEC_HTML", 0.80,
                     "WEB_MD", 0.85,
-                    "PDF", 0.916,
+                    "PDF", 0.870,
                     "DOCX", 0.874,
                     "XLSX", 0.761
             ));
@@ -375,12 +375,60 @@ class B3RebindingContractTest {
             assertThatThrownBy(() -> ProductionDocumentIngestionEvalTest.assertCleanQuestionOracleRecallGate(Map.of(
                     "SEC_HTML", 0.90,
                     "WEB_MD", 0.90,
-                    "PDF", 0.91,
-                    "DOCX", 0.90,
+                    "PDF", 0.10,
+                    "DOCX", 0.873,
                     "XLSX", 0.80
             )))
                     .isInstanceOf(AssertionError.class)
-                    .hasMessageContaining("PDF oracle recall");
+                    .hasMessageContaining("DOCX oracle recall");
+        }
+
+        @Test
+        void pdfWaiverReceiptNamesDecisionAndDoesNotClaimPass() {
+            Map<String, Object> waivers = ProductionDocumentIngestionEvalTest.oracleRecallWaivers(
+                    Map.of("PDF", 0.870));
+
+            assertThat(waivers).containsKey("PDF");
+            @SuppressWarnings("unchecked")
+            Map<String, Object> pdfWaiver = (Map<String, Object>) waivers.get("PDF");
+            assertThat(pdfWaiver)
+                    .containsEntry("decision", "RAG-DEC-044")
+                    .containsEntry("status", "waived-not-passed")
+                    .containsEntry("actualOracleRecall", 0.870)
+                    .containsEntry("supersededMinimum", 0.916);
+        }
+    }
+
+    @Nested
+    class RerankerExecutionEvidenceContract {
+
+        @Test
+        void resolvesActualInputCountAndSuccessOutcomeFromMeterDelta() {
+            Map<String, ProductionDocumentIngestionEvalTest.RerankerMeterSnapshot> before = Map.of(
+                    "success", new ProductionDocumentIngestionEvalTest.RerankerMeterSnapshot(4, 48));
+            Map<String, ProductionDocumentIngestionEvalTest.RerankerMeterSnapshot> after = Map.of(
+                    "success", new ProductionDocumentIngestionEvalTest.RerankerMeterSnapshot(5, 60));
+
+            ProductionDocumentIngestionEvalTest.RerankExecutionEvidence evidence =
+                    ProductionDocumentIngestionEvalTest.resolveRerankExecutionEvidence(before, after);
+
+            assertThat(evidence.inputCandidateCount()).isEqualTo(12);
+            assertThat(evidence.outcome()).isEqualTo("success");
+            assertThat(evidence.fallback()).isFalse();
+        }
+
+        @Test
+        void preservesFallbackOutcomeInsteadOfInferringSuccessFromFinalHits() {
+            Map<String, ProductionDocumentIngestionEvalTest.RerankerMeterSnapshot> before = Map.of();
+            Map<String, ProductionDocumentIngestionEvalTest.RerankerMeterSnapshot> after = Map.of(
+                    "timeout", new ProductionDocumentIngestionEvalTest.RerankerMeterSnapshot(1, 12));
+
+            ProductionDocumentIngestionEvalTest.RerankExecutionEvidence evidence =
+                    ProductionDocumentIngestionEvalTest.resolveRerankExecutionEvidence(before, after);
+
+            assertThat(evidence.inputCandidateCount()).isEqualTo(12);
+            assertThat(evidence.outcome()).isEqualTo("timeout");
+            assertThat(evidence.fallback()).isTrue();
         }
     }
 

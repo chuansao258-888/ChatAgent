@@ -1,5 +1,7 @@
 package com.yulong.chatagent.rag.retrieve;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import com.yulong.chatagent.rag.vector.milvus.model.MilvusSearchHit;
@@ -20,6 +22,7 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.ConnectException;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -41,7 +44,6 @@ class BgeHttpRetrievalRerankerTest {
         properties.setBaseUrl("http://localhost:7997");
         properties.setPath("/rerank");
         properties.setReadyPath("/ready");
-        properties.setMaxCandidates(5);
         properties.setMinimumRequestVolume(2);
         properties.setFailureThreshold(1);
         properties.setFailureRateThresholdPercent(1);
@@ -134,25 +136,103 @@ class BgeHttpRetrievalRerankerTest {
     }
 
     @Test
-    void testBuildDocumentIncludesContextAndContent() {
+    void testBuildDocumentUsesRetrievalTextVerbatimWithoutTruncation() {
         BgeHttpRetrievalReranker reranker = createReranker(request -> Mono.just(jsonResponse("""
                 {"results":[{"index":0,"relevance_score":0.95}]}
                 """)));
 
+        // retrievalText is built Content-first by the assemblers and must reach the provider
+        // byte-for-byte with no Java substring truncation (RAG-RR-AC-001).
+        String orderedRetrievalText = "Content: raw child body\n\nDocument: HR Handbook";
         String document = reranker.buildDocument(MilvusSearchHit.builder()
                 .chunkId("id0")
-                .content("Employees may carry over up to five days.")
-                .contextText("Annual leave section")
+                .content("ignored-when-retrieval-text-present")
+                .contextText("ignored-context")
+                .retrievalText(orderedRetrievalText)
                 .build());
 
-        // PHASE-01: documentKeywords/documentQuestions 信号已移除；buildDocument 现在只组装
-        // context + content。documentContext 通过 retrievalText 进入 rerank 输入。
-        assertTrue(document.contains("Annual leave section"));
-        assertTrue(document.contains("Employees may carry over up to five days."));
+        assertEquals(orderedRetrievalText, document);
     }
 
     @Test
-    void testLowConfidenceRerankMarksHitsAsFiltered() {
+    void testBuildDocumentLegacyFallbackPlacesRawChildBeforeContextWithoutTruncation() {
+        BgeHttpRetrievalReranker reranker = createReranker(request -> Mono.just(jsonResponse("""
+                {"results":[{"index":0,"relevance_score":0.95}]}
+                """)));
+
+        String rawChild = "x".repeat(1500);
+        String document = reranker.buildDocument(MilvusSearchHit.builder()
+                .chunkId("id0")
+                .content(rawChild)
+                .contextText("Annual leave section")
+                .build());
+
+        // Legacy blank-retrievalText fallback: Raw Child first, context second, no 900-char truncation.
+        assertTrue(document.startsWith(rawChild), "Raw Child must precede context and remain untruncated");
+        assertTrue(document.contains("Annual leave section"));
+        assertTrue(document.length() > 900);
+    }
+
+    @Test
+    void testRerankSendsAllTwelveCandidatesAndFullRetrievalTextToProvider() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress(0), 0);
+        AtomicReference<JsonNode> capturedRequest = new AtomicReference<>();
+        try {
+            server.createContext("/rerank", exchange -> {
+                capturedRequest.set(new ObjectMapper().readTree(exchange.getRequestBody()));
+                writeJson(exchange, 200, completeRerankResponse(12));
+            });
+            server.start();
+            properties.setBaseUrl("http://127.0.0.1:" + server.getAddress().getPort());
+            BgeHttpRetrievalReranker reranker = new BgeHttpRetrievalReranker(
+                    WebClient.builder(), properties, meterRegistry);
+
+            String longRetrievalText = "Content: " + "x".repeat(1_200)
+                    + " SENTINEL_AFTER_OLD_900_LIMIT\n\nDocument: handbook.md";
+            List<MilvusSearchHit> candidates = new ArrayList<>();
+            for (int index = 0; index < 12; index++) {
+                candidates.add(MilvusSearchHit.builder()
+                        .chunkId("id" + index)
+                        .score(0.9d - index * 0.01d)
+                        .content("raw-" + index)
+                        .retrievalText(index == 0 ? longRetrievalText : "Content: candidate-" + index)
+                        .build());
+            }
+
+            List<MilvusSearchHit> result = reranker.rerank("query", candidates);
+
+            JsonNode documents = capturedRequest.get().path("documents");
+            assertEquals(12, documents.size(), "all candidate-k=12 documents must reach the provider");
+            assertEquals(longRetrievalText, documents.get(0).asText(),
+                    "Java must not truncate retrievalText before the Python model boundary");
+            assertTrue(documents.get(0).asText().contains("SENTINEL_AFTER_OLD_900_LIMIT"));
+            assertEquals(12, result.size());
+            assertEquals("id11", result.get(0).chunkId());
+            assertTrue(result.stream().allMatch(hit -> "reranker".equals(hit.scoreType())));
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void testIncompleteProviderRankingFallsBackInsteadOfClaimingPartialSuccess() {
+        BgeHttpRetrievalReranker reranker = createReranker(request -> Mono.just(jsonResponse("""
+                {"results":[{"index":0,"relevance_score":0.90}]}
+                """)));
+        List<MilvusSearchHit> candidates = List.of(
+                MilvusSearchHit.builder().chunkId("id0").score(0.9).content("doc0").build(),
+                MilvusSearchHit.builder().chunkId("id1").score(0.8).content("doc1").build());
+
+        List<MilvusSearchHit> result = reranker.rerank("query", candidates);
+
+        assertEquals(List.of("id0", "id1"), result.stream().map(MilvusSearchHit::chunkId).toList());
+        assertThatAllFallback(result);
+        assertEquals(1.0, meterRegistry.counter(
+                "chatagent.reranker.requests", "provider", "bge-http", "outcome", "parse_error").count());
+    }
+
+    @Test
+    void testLowConfidenceRerankPreservesFusionOrder() {
         properties.setScoreThreshold(0.15d);
         properties.setEnableConfidenceFilter(true);
         BgeHttpRetrievalReranker reranker = createReranker(request -> Mono.just(jsonResponse("""
@@ -170,10 +250,8 @@ class BgeHttpRetrievalRerankerTest {
         List<MilvusSearchHit> result = reranker.rerank("query", candidates);
 
         assertEquals(2, result.size());
-        assertEquals(0.12d, result.get(0).score());
-        assertEquals(0.08d, result.get(1).score());
-        assertEquals("reranker", result.get(0).scoreType());
-        assertEquals("reranker", result.get(1).scoreType());
+        assertEquals(List.of("id0", "id1"), result.stream().map(MilvusSearchHit::chunkId).toList());
+        assertThatAllFallback(result);
         assertEquals(1.0, meterRegistry.counter("chatagent.reranker.requests", "provider", "bge-http", "outcome", "low_confidence").count());
     }
 
@@ -375,5 +453,19 @@ class BgeHttpRetrievalRerankerTest {
         exchange.sendResponseHeaders(statusCode, bytes.length);
         exchange.getResponseBody().write(bytes);
         exchange.close();
+    }
+
+    private String completeRerankResponse(int candidateCount) {
+        StringBuilder body = new StringBuilder("{\"results\":[");
+        for (int index = candidateCount - 1; index >= 0; index--) {
+            if (index < candidateCount - 1) {
+                body.append(',');
+            }
+            body.append("{\"index\":").append(index)
+                    .append(",\"relevance_score\":")
+                    .append(0.5d + index * 0.01d)
+                    .append('}');
+        }
+        return body.append("]}").toString();
     }
 }

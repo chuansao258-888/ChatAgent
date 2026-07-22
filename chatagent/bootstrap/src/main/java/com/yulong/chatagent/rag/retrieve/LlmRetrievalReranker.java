@@ -53,8 +53,10 @@ public class LlmRetrievalReranker implements RetrievalReranker {
             return candidates;
         }
 
-        int limit = Math.min(candidates.size(), Math.max(2, properties.getMaxCandidates()));
-        List<MilvusSearchHit> rerankCandidates = new ArrayList<>(candidates.subList(0, limit));
+        // The sole candidate-count authority is rag.retrieval.candidate-k, applied by the
+        // searchers and SearchScopeResolver before rerank. The LLM reranker ranks the full
+        // caller list and must not apply a second subList/slice (RAG-RR-AC-004).
+        List<MilvusSearchHit> rerankCandidates = candidates;
         long startTime = System.nanoTime();
         try {
             ChatClient chatClient = chatModelRouter.route(properties.getModelId());
@@ -95,12 +97,11 @@ public class LlmRetrievalReranker implements RetrievalReranker {
             builder.append("- chunkId: ").append(candidate.chunkId()).append("\n");
             builder.append("  documentName: ").append(nullToEmpty(candidate.documentName())).append("\n");
             builder.append("  chunkIndex: ").append(candidate.chunkIndex()).append("\n");
-            // PHASE-01: documentKeywords/documentQuestions 信号已移除；documentContext 通过
-            // retrievalText 进入 rerank 输入，无需运行时信号附加。
+            // documentContext is already carried by retrievalText; reranking performs no query-time signal lookup.
             if (StringUtils.hasText(candidate.contextText())) {
-                builder.append("  context: ").append(toSingleLine(truncate(candidate.contextText()))).append("\n");
+                builder.append("  context: ").append(toSingleLine(candidate.contextText())).append("\n");
             }
-            builder.append("  content: ").append(toSingleLine(truncate(resolveCandidateText(candidate)))).append("\n\n");
+            builder.append("  content: ").append(toSingleLine(resolveCandidateText(candidate))).append("\n\n");
         }
         return builder.toString();
     }
@@ -110,13 +111,6 @@ public class LlmRetrievalReranker implements RetrievalReranker {
             return candidate.retrievalText();
         }
         return candidate.content();
-    }
-
-    private String truncate(String text) {
-        if (!StringUtils.hasText(text) || text.length() <= properties.getMaxChunkChars()) {
-            return text;
-        }
-        return text.substring(0, properties.getMaxChunkChars());
     }
 
     private String toSingleLine(String text) {

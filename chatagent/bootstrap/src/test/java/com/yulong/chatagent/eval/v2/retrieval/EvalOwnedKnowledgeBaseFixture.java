@@ -164,6 +164,35 @@ final class EvalOwnedKnowledgeBaseFixture implements KnowledgeBaseMilvusIndexSer
     }
 
     @Override
+    public List<MilvusSearchHit> searchByKnowledgeDocumentIds(
+            List<String> knowledgeDocumentIds,
+            float[] queryEmbedding,
+            int topK
+    ) {
+        if (knowledgeDocumentIds == null || knowledgeDocumentIds.isEmpty() || topK <= 0
+                || queryEmbedding == null || queryEmbedding.length == 0) {
+            return List.of();
+        }
+        validateEmbeddingDimension(queryEmbedding);
+        return rankedDocumentHits(
+                knowledgeDocumentIds, topK, chunk -> cosine(queryEmbedding, chunk.embedding()), "dense");
+    }
+
+    @Override
+    public List<MilvusSearchHit> searchByKnowledgeDocumentIdsBm25(
+            List<String> knowledgeDocumentIds,
+            String queryText,
+            int topK
+    ) {
+        Set<String> queryTokens = new LinkedHashSet<>(tokens(queryText));
+        if (knowledgeDocumentIds == null || knowledgeDocumentIds.isEmpty() || topK <= 0 || queryTokens.isEmpty()) {
+            return List.of();
+        }
+        return rankedDocumentHits(
+                knowledgeDocumentIds, topK, chunk -> lexicalScore(queryTokens, chunk.bm25Text()), "bm25");
+    }
+
+    @Override
     public void close() {
         new ArrayList<>(ownedKnowledgeBaseIds).forEach(this::deleteByKnowledgeBaseId);
     }
@@ -178,6 +207,25 @@ final class EvalOwnedKnowledgeBaseFixture implements KnowledgeBaseMilvusIndexSer
         return chunksById.values().stream()
                 .filter(KnowledgeBaseMilvusChunkDocument::enabled)
                 .filter(chunk -> allowedIds.contains(chunk.knowledgeBaseId()))
+                .map(chunk -> new ScoredChunk(chunk, scoreFunction.score(chunk)))
+                .filter(scored -> scored.score() > 0.0d)
+                .sorted(Comparator.comparingDouble(ScoredChunk::score).reversed()
+                        .thenComparing(scored -> scored.chunk().chunkId()))
+                .limit(topK)
+                .map(scored -> toHit(scored.chunk(), scored.score(), scoreType))
+                .toList();
+    }
+
+    private List<MilvusSearchHit> rankedDocumentHits(
+            List<String> knowledgeDocumentIds,
+            int topK,
+            ScoreFunction scoreFunction,
+            String scoreType
+    ) {
+        Set<String> allowedIds = new LinkedHashSet<>(knowledgeDocumentIds);
+        return chunksById.values().stream()
+                .filter(KnowledgeBaseMilvusChunkDocument::enabled)
+                .filter(chunk -> allowedIds.contains(chunk.documentId()))
                 .map(chunk -> new ScoredChunk(chunk, scoreFunction.score(chunk)))
                 .filter(scored -> scored.score() > 0.0d)
                 .sorted(Comparator.comparingDouble(ScoredChunk::score).reversed()

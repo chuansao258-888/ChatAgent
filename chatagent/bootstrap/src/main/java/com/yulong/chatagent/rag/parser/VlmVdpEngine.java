@@ -13,7 +13,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.ai.content.Media;
-import org.springframework.ai.zhipuai.ZhiPuAiChatOptions;
+import org.springframework.ai.openai.OpenAiChatOptions;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -109,8 +109,8 @@ public class VlmVdpEngine implements VdpEngine {
                     statusTag = VdpMetricsSupport.pageStatusTag(result);
                     return result;
                 }
-                // TODO Phase 5b: Spring AI Media 1.1.0 still materializes Resource payloads into byte[],
-                // so move this path to provider-safe base64/remote media instead of heap materialization.
+                // Spring AI Media 1.1.0 materializes Resource payloads into byte[], so this
+                // page-image path remains bounded by the upstream file/PDF-page size limits.
                 imageBytes = stream.readAllBytes();
             }
             CacheLookupContext cacheLookupContext = buildCacheLookupContext(imageBytes, options);
@@ -260,7 +260,7 @@ public class VlmVdpEngine implements VdpEngine {
                         .build())
                 .build();
         return Prompt.builder()
-                .chatOptions(ZhiPuAiChatOptions.builder()
+                .chatOptions(OpenAiChatOptions.builder()
                         .model(resolveModelId())
                         .maxTokens(properties.getMaxTokens())
                         .temperature(properties.getTemperature())

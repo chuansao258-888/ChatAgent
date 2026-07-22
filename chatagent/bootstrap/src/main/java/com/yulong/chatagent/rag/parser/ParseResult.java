@@ -48,28 +48,10 @@ public class ParseResult {
         return result;
     }
 
-    // getFullText 是旧测试/诊断便捷入口，生产摄取主链消费结构化 segments。
-    // 测试侧现在直接按 segments 拼接，避免模型对象暴露非主链 API。
-    // public String getFullText() {
-    //     if (segments == null || segments.isEmpty()) {
-    //         return "";
-    //     }
-    //     return segments.stream()
-    //             .map(ParseSegment::text)
-    //             .filter(StringUtils::hasText)
-    //             .collect(Collectors.joining("\n\n"));
-    // }
-
     public int totalChars() {
         if (segments != null && !segments.isEmpty()) {
             return segments.stream().mapToInt(ParseSegment::charCount).sum();
         }
         return 0;
     }
-
-    // 旧便捷判断已停用：当前摄取流程直接使用 segments/totalChars，
-    // 没有独立依赖“是否多段”的分支。
-    // public boolean isMultiSegment() {
-    //     return segments != null && segments.size() > 1;
-    // }
 }

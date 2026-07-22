@@ -13,6 +13,9 @@ from unittest.mock import patch
 
 import run_eval
 from chatagent_eval.answer_harness import (
+    ANSWER_PROMPT_SHA256,
+    ANSWER_PROMPT_VERSION,
+    CITATION_PARSER_VERSION,
     NO_RAG,
     FULL_RAG,
     WRONG_CONTEXT,
@@ -47,7 +50,13 @@ def _retrieval_row(sample_id: str = "s-1", query: str = "What is revenue?",
         ref_chunk_ids = [f"chunk-{sample_id}"]
     if retrieved is None:
         retrieved = [
-            {"chunkId": ref_chunk_ids[0], "documentId": "doc-1", "content": ref_content, "score": 0.95},
+            {
+                "chunkId": ref_chunk_ids[0],
+                "documentId": "doc-1",
+                "content": ref_content,
+                "score": 0.95,
+                "sourceLocator": "Document > block 1",
+            },
         ]
     if ref_answer is None:
         ref_answer = ref_content
@@ -69,6 +78,7 @@ def _retrieval_row(sample_id: str = "s-1", query: str = "What is revenue?",
                     "id": ctx.get("chunkId", f"cand-{i}"),
                     "chunkId": ctx.get("chunkId", f"cand-{i}"),
                     "content": ctx.get("content", ctx.get("text", "")),
+                    "sourceLocator": ctx.get("sourceLocator", "Document > block 1"),
                     "rankSignals": {"candidateRank": i + 1, "denseRank": i + 1},
                 }
                 for i, ctx in enumerate(retrieved)
@@ -106,7 +116,16 @@ class TestPromptBuilding(unittest.TestCase):
         messages = _build_prompt("What is revenue?", ["Revenue was $42M."], FULL_RAG)
         system = messages[0]["content"]
         self.assertIn("Prefer the exact requested value, name, date, or phrase", system)
-        self.assertIn("Do not add prefaces, explanations, citations, source descriptions, or facts", system)
+        self.assertIn("Cite every claim supported by context", system)
+        self.assertIn("Do not add prefaces, source descriptions, or facts", system)
+
+    def test_prompt_contract_is_versioned_and_hashed(self):
+        config = AnswerHarnessConfig(run_id="prompt-contract")
+        self.assertEqual("doc-ingestion-answer-citation-v1", ANSWER_PROMPT_VERSION)
+        self.assertEqual(64, len(ANSWER_PROMPT_SHA256))
+        self.assertEqual(ANSWER_PROMPT_VERSION, config.as_dict()["answerPromptVersion"])
+        self.assertEqual(ANSWER_PROMPT_SHA256, config.as_dict()["answerPromptSha256"])
+        self.assertEqual(CITATION_PARSER_VERSION, config.as_dict()["citationParserVersion"])
 
     def test_oracle_prompt_labels_context_as_reference(self):
         messages = _build_prompt("What is revenue?", ["Revenue was $42M."], ORACLE_CONTEXT)
@@ -330,10 +349,35 @@ class TestGenerateRow(unittest.TestCase):
 class TestCitationExtraction(unittest.TestCase):
     def test_extracts_marker_citations(self):
         response = "Revenue was $42 million [1] according to the filing."
-        contexts = [{"chunkId": "chunk-1"}, {"chunkId": "chunk-2"}]
+        contexts = [
+            {"chunkId": "chunk-1", "sourceLocator": "Page 1"},
+            {"chunkId": "chunk-2", "sourceLocator": "Page 2"},
+        ]
         citations = _extract_citations(response, contexts)
-        self.assertEqual(2, len(citations))
+        self.assertEqual(1, len(citations))
         self.assertTrue(citations[0]["supported"])
+        self.assertEqual("chunk-1", citations[0]["sourceChunkId"])
+        self.assertEqual("Page 1", citations[0]["sourceLocator"])
+
+    def test_no_marker_is_not_fabricated_from_available_contexts(self):
+        contexts = [{"chunkId": "chunk-1", "sourceLocator": "Page 1"}]
+        self.assertEqual([], _extract_citations("Revenue was $42 million.", contexts))
+
+    def test_out_of_range_marker_is_structurally_invalid(self):
+        contexts = [{"chunkId": "chunk-1", "sourceLocator": "Page 1"}]
+        citations = _extract_citations("Revenue was $42 million [99].", contexts)
+        self.assertFalse(citations[0]["valid"])
+        self.assertEqual("out_of_range", citations[0]["invalidReason"])
+
+    def test_chunk_id_prefix_is_not_a_citation(self):
+        contexts = [{"chunkId": "abcdefgh-1234", "sourceLocator": "Page 1"}]
+        self.assertEqual([], _extract_citations("Evidence abcdefgh supports it.", contexts))
+
+    def test_missing_source_locator_is_structurally_invalid(self):
+        contexts = [{"chunkId": "chunk-1"}]
+        citations = _extract_citations("Revenue was $42 million [1].", contexts)
+        self.assertFalse(citations[0]["valid"])
+        self.assertEqual("missing_source_locator", citations[0]["invalidReason"])
 
     def test_empty_contexts_produces_empty_citations(self):
         citations = _extract_citations("No citations.", [])
@@ -512,28 +556,15 @@ class TestConfigValidation(unittest.TestCase):
     def test_clean_base_url_strips_env_file_semicolon(self):
         self.assertEqual("https://api.deepseek.com", _clean_base_url("'https://api.deepseek.com';"))
 
-    def test_answer_provider_prefers_two_zhipu_keys_before_zai_and_deepseek(self):
+    def test_answer_provider_supports_zai_and_deepseek(self):
         with patch.dict(
             os.environ,
             {
-                "CHATAGENT_ZHIPUAI_API_KEY": "fake-zhipu-primary",
-                "CHATAGENT_ZHIPUAI_API_KEY_2": "fake-zhipu-secondary",
                 "CHATAGENT_ZAI_CODING_API_KEY": "fake-zai-key",
                 "CHATAGENT_DEEPSEEK_API_KEY": "fake-deepseek-key",
             },
             clear=True,
         ):
-            self.assertEqual("fake-zhipu-primary", _answer_provider_api_key("zhipu"))
-        with patch.dict(
-            os.environ,
-            {
-                "CHATAGENT_ZHIPUAI_API_KEY_2": "fake-zhipu-secondary",
-                "CHATAGENT_ZAI_CODING_API_KEY": "fake-zai-key",
-                "CHATAGENT_DEEPSEEK_API_KEY": "fake-deepseek-key",
-            },
-            clear=True,
-        ):
-            self.assertEqual("fake-zhipu-secondary", _answer_provider_api_key("zhipu"))
             self.assertEqual("fake-zai-key", _answer_provider_api_key("zai"))
             self.assertEqual("fake-deepseek-key", _answer_provider_api_key("deepseek"))
 
@@ -568,7 +599,7 @@ class TestConfigValidation(unittest.TestCase):
                 AnswerHarnessConfig(
                     run_id="zai-thinking",
                     llm_provider="zai",
-                    llm_model="glm-5.2",
+                    llm_model="glm-5.1",
                     llm_api_key="fake-key",
                     llm_base_url="https://zai.example.test/api/coding/paas/v4",
                 ),
@@ -660,41 +691,7 @@ class TestConfigValidation(unittest.TestCase):
         self.assertEqual(384, captured["config"].llm_max_tokens)
         self.assertEqual((FULL_RAG,), captured["config"].control_modes)
 
-    def test_doc_ingestion_answer_cli_defaults_to_shared_zhipu_config(self):
-        captured: dict[str, AnswerHarnessConfig] = {}
-
-        def fake_harness(*, rows, output_root, config):
-            captured["config"] = config
-            return output_root / config.run_id
-
-        with tempfile.TemporaryDirectory() as tmp:
-            with patch.dict(
-                os.environ,
-                {
-                    "CHATAGENT_ZHIPUAI_API_KEY": "fake-zhipu-key",
-                    "CHATAGENT_ZHIPUAI_BASE_URL": "https://example.test/api/paas/v4",
-                    "CHATAGENT_ZHIPUAI_MODEL": "glm-4.5-air",
-                },
-                clear=True,
-            ):
-                with patch.object(run_eval, "run_answer_harness", side_effect=fake_harness):
-                    status = run_eval.main(
-                        [
-                            "doc-ingestion-answer",
-                            "--output-root",
-                            str(Path(tmp) / "out"),
-                            "--run-id",
-                            "cli-answer-zhipu-defaults",
-                        ]
-                    )
-
-        self.assertEqual(0, status)
-        self.assertEqual("zhipu", captured["config"].llm_provider)
-        self.assertEqual("glm-4.5-air", captured["config"].llm_model)
-        self.assertEqual("https://example.test/api/paas/v4", captured["config"].llm_base_url)
-        self.assertEqual((FULL_RAG,), captured["config"].control_modes)
-
-    def test_doc_ingestion_answer_cli_defaults_to_zai_when_zhipu_keys_absent(self):
+    def test_doc_ingestion_answer_cli_defaults_to_zai(self):
         captured: dict[str, AnswerHarnessConfig] = {}
 
         def fake_harness(*, rows, output_root, config):
@@ -722,7 +719,7 @@ class TestConfigValidation(unittest.TestCase):
 
         self.assertEqual(0, status)
         self.assertEqual("zai", captured["config"].llm_provider)
-        self.assertEqual("glm-5.2", captured["config"].llm_model)
+        self.assertEqual("glm-5.1", captured["config"].llm_model)
         self.assertEqual("https://api.z.ai/api/coding/paas/v4", captured["config"].llm_base_url)
 
 

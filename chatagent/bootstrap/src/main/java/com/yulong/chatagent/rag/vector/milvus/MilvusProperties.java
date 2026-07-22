@@ -14,7 +14,7 @@ public class MilvusProperties {
     private String host = "localhost";
     private int port = 19530;
     private String database = "default";
-    private String collection = "chat_file_chunk";
+    private String collection = "chat_file_parent_child_v2";
     private String username = "";
     private String password = "";
     private String metricType = "COSINE";
@@ -24,5 +24,5 @@ public class MilvusProperties {
     /**
      * Enables the sparse BM25 field/function pair in the collection schema.
      */
-    private boolean bm25Enabled = false;
+    private boolean bm25Enabled = true;
 }

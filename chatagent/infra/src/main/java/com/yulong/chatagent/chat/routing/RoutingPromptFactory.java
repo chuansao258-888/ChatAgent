@@ -10,8 +10,6 @@ import org.springframework.ai.deepseek.DeepSeekChatOptions;
 import org.springframework.ai.model.ModelOptionsUtils;
 import org.springframework.ai.model.tool.ToolCallingChatOptions;
 import org.springframework.ai.tool.ToolCallback;
-import org.springframework.ai.zhipuai.ZhiPuAiChatOptions;
-import org.springframework.ai.zhipuai.api.ZhiPuAiApi;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 
@@ -23,7 +21,7 @@ import java.util.Locale;
  * 把外部 Prompt、system prompt、工具列表与候选模型重组成路由层可调用的 Prompt。
  *
  * <p>核心是按目标厂商复制/转换 ChatOptions、重新挂载运行时工具，并在 deepThinking 时按候选策略
- * 注入 thinking 开关或模型覆盖（智谱 thinking flag / DeepSeek model override）。</p>
+ * 注入 thinking 开关或模型覆盖（Anthropic-compatible thinking / DeepSeek model override）。</p>
  */
 @Component
 public class RoutingPromptFactory {
@@ -80,7 +78,7 @@ public class RoutingPromptFactory {
             return sourceOptions == null ? null : sourceOptions.copy();
         }
         String normalized = key.toLowerCase(Locale.ROOT);
-        // Z.AI coding plan 走 Anthropic-compatible API，不能按 glm 名称误转成 Zhipu options。
+        // Z.AI Coding text models use the Anthropic-compatible transport, so preserve those options.
         if (isZaiCodingModelKey(normalized)) {
             if (sourceOptions instanceof AnthropicChatOptions anthropicChatOptions) {
                 return anthropicChatOptions.copy();
@@ -92,21 +90,6 @@ public class RoutingPromptFactory {
             }
             return sourceOptions == null ? AnthropicChatOptions.builder().build()
                     : ModelOptionsUtils.copyToTarget(sourceOptions, ChatOptions.class, AnthropicChatOptions.class);
-        }
-
-        // 智谱模型需要 ZhiPuAiChatOptions，后续才能调用 setThinking(...)。
-        if (normalized.contains("glm") || normalized.contains("zhipu")) {
-            if (sourceOptions instanceof ZhiPuAiChatOptions zhiPuAiChatOptions) {
-                return zhiPuAiChatOptions.copy();
-            }
-            // ToolCallingChatOptions 含工具相关字段，用它作为源类型复制，尽量保留工具调用配置。
-            if (sourceOptions instanceof ToolCallingChatOptions toolCallingChatOptions) {
-                return ModelOptionsUtils.copyToTarget(toolCallingChatOptions,
-                        ToolCallingChatOptions.class,
-                        ZhiPuAiChatOptions.class);
-            }
-            return sourceOptions == null ? ZhiPuAiChatOptions.builder().build()
-                    : ModelOptionsUtils.copyToTarget(sourceOptions, ChatOptions.class, ZhiPuAiChatOptions.class);
         }
 
         // DeepSeek 模型需要 DeepSeekChatOptions，后续 MODEL_OVERRIDE 可直接 setModel(...)。
@@ -128,7 +111,7 @@ public class RoutingPromptFactory {
 
     private boolean isZaiCodingModelKey(String normalizedKey) {
         return "glm-4.7".equals(normalizedKey)
-                || normalizedKey.startsWith("glm-5.2")
+                || normalizedKey.startsWith("glm-5.1")
                 || normalizedKey.startsWith("zai-");
     }
 
@@ -161,18 +144,8 @@ public class RoutingPromptFactory {
             return;
         }
 
-        // 默认策略下，智谱可以通过 thinking flag 打开思考。
-        // DeepSeek 独立 reasoner 候选通常已经在 ChatClient 层绑定到 reasoner 模型，因此这里无需额外处理。
+        // DeepSeek 独立 reasoner 候选通常已经在 ChatClient 层绑定到 reasoner 模型，因此默认策略无需额外处理。
         if (!StringUtils.hasText(strategy) || "NONE".equalsIgnoreCase(strategy)) {
-            if (options instanceof ZhiPuAiChatOptions zhiPuAiChatOptions) {
-                zhiPuAiChatOptions.setThinking(ZhiPuAiApi.ChatCompletionRequest.Thinking.enabled());
-            }
-            return;
-        }
-
-        // 智谱显式策略：向请求 options 注入 thinking.enabled()。
-        if ("ZHIPU_THINKING_FLAG".equalsIgnoreCase(strategy) && options instanceof ZhiPuAiChatOptions zhiPuAiChatOptions) {
-            zhiPuAiChatOptions.setThinking(ZhiPuAiApi.ChatCompletionRequest.Thinking.enabled());
             return;
         }
 

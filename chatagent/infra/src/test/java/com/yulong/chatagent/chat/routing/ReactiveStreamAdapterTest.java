@@ -5,7 +5,6 @@ import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.Generation;
 import org.springframework.ai.deepseek.DeepSeekAssistantMessage;
-import org.springframework.ai.zhipuai.ZhiPuAiAssistantMessage;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -27,20 +26,6 @@ class ReactiveStreamAdapterTest {
 
         assertThat(callback.contents).containsExactly("final answer");
         assertThat(callback.thinkings).containsExactly("deep reasoning");
-    }
-
-    @Test
-    void shouldDispatchReasoningFromZhiPuProviderMessage() {
-        ZhiPuAiAssistantMessage message = new ZhiPuAiAssistantMessage.Builder()
-                .content("final answer")
-                .reasoningContent("zhipu reasoning")
-                .build();
-        RecordingCallback callback = new RecordingCallback();
-
-        ReactiveStreamAdapter.extractAndDispatch(chatResponse(message), callback);
-
-        assertThat(callback.contents).containsExactly("final answer");
-        assertThat(callback.thinkings).containsExactly("zhipu reasoning");
     }
 
     @Test

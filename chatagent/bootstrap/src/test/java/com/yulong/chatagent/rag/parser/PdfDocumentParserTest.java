@@ -48,7 +48,11 @@ class PdfDocumentParserTest {
                 .containsEntry("pageNumber", 1)
                 .containsEntry("pageState", "PARSED")
                 .containsEntry("pageLlmFallback", false)
+                .containsEntry("pageLlmFallbackCount", 0)
                 .containsEntry("engineId", "mineru");
+        assertThat(result.getSegments())
+                .allSatisfy(segment -> assertThat(segment.metadata())
+                        .containsEntry("pageLlmFallbackCount", 0));
     }
 
     @Test
@@ -66,7 +70,11 @@ class PdfDocumentParserTest {
                 .containsExactly("MinerU page one", "Page LLM page two");
         assertThat(result.getSegments().get(1).metadata())
                 .containsEntry("pageLlmFallback", true)
+                .containsEntry("pageLlmFallbackCount", 1)
                 .containsEntry("engineId", "page-llm");
+        assertThat(result.getSegments())
+                .allSatisfy(segment -> assertThat(segment.metadata())
+                        .containsEntry("pageLlmFallbackCount", 1));
         assertThat(result.getDiagnostics()).containsEntry("pageLlmFallbackCount", 1);
     }
 
@@ -121,6 +129,28 @@ class PdfDocumentParserTest {
         assertThat(pageLlm.calls()).isEqualTo(1);
         assertThat(result.getSegments()).isEmpty();
         assertThat(result.getDiagnostics()).containsEntry("emptyConfirmedPageCount", 1);
+    }
+
+    @Test
+    void shouldPersistFallbackCountWhenCompensatedPageIsEmptyButAnotherPageHasText() throws Exception {
+        RecordingBatchEngine minerU = batch(List.of(
+                parsed(0, "MinerU page one"),
+                failed(1, "missing")
+        ));
+        RecordingPageEngine pageLlm = page(new VdpPageResult(
+                0, "", VdpPageStatus.SUCCESS, Map.of("engineId", "page-llm")));
+
+        ParseResult result = parser(minerU, pageLlm)
+                .parse(createPdf("page one", "blank page two"), "application/pdf", Map.of());
+
+        assertThat(pageLlm.calls()).isEqualTo(1);
+        assertThat(result.getSegments()).singleElement().satisfies(segment -> {
+            assertThat(segment.text()).isEqualTo("MinerU page one");
+            assertThat(segment.metadata()).containsEntry("pageLlmFallbackCount", 1);
+        });
+        assertThat(result.getDiagnostics())
+                .containsEntry("emptyConfirmedPageCount", 1)
+                .containsEntry("pageLlmFallbackCount", 1);
     }
 
     @Test

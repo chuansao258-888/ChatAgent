@@ -26,7 +26,7 @@ class BaseIngestionContextTest {
     }
 
     @Test
-    void shouldReturnParserSegmentsWhenNoEnhancedSegmentsExist() {
+    void shouldReturnSessionParserSegmentsDirectly() {
         SessionIngestionContext context = SessionIngestionContext.builder()
                 .segments(List.of(new ParseSegment("parser segment", 0, SegmentType.FULL, Map.of())))
                 .build();

@@ -92,7 +92,7 @@ public class SegmentAwareChunkerRouter implements DocumentChunker {
     private UnsupportedOperationException unsupportedParentChild(SegmentType segmentType) {
         return new UnsupportedOperationException(
                 "Parent/Child formation for segment type " + segmentType
-                        + " is not enabled for this format in the current phase");
+                        + " is unsupported for the supplied parser provenance");
     }
 
     @Override

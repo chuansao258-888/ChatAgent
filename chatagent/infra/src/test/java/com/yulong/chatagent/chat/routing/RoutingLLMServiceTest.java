@@ -29,7 +29,7 @@ class RoutingLLMServiceTest {
         ProviderDirectStreamSupport providerDirectStreamSupport = mock(ProviderDirectStreamSupport.class);
         RoutingLLMService service = service(properties, modelSelector, providerDirectStreamSupport);
 
-        ModelTarget primary = target("glm-5.2");
+        ModelTarget primary = target("glm-5.1");
         ModelTarget fallback = target("deepseek-v4-flash");
         when(modelSelector.selectChatCandidates(false)).thenReturn(List.of(primary, fallback));
 
@@ -60,7 +60,7 @@ class RoutingLLMServiceTest {
         ProviderDirectStreamSupport providerDirectStreamSupport = mock(ProviderDirectStreamSupport.class);
         RoutingLLMService service = service(properties, modelSelector, providerDirectStreamSupport);
 
-        ModelTarget primary = target("glm-5.2");
+        ModelTarget primary = target("glm-5.1");
         ModelTarget fallback = target("deepseek-v4-flash");
         when(modelSelector.selectChatCandidates(false)).thenReturn(List.of(primary, fallback));
 
@@ -99,7 +99,7 @@ class RoutingLLMServiceTest {
         ProviderDirectStreamSupport providerDirectStreamSupport = mock(ProviderDirectStreamSupport.class);
         RoutingLLMService service = service(properties, modelSelector, providerDirectStreamSupport);
 
-        ModelTarget primary = target("glm-5.2");
+        ModelTarget primary = target("glm-5.1");
         ModelTarget fallback = target("deepseek-v4-flash");
         when(modelSelector.selectChatCandidates(false)).thenReturn(List.of(primary, fallback));
 
@@ -131,7 +131,7 @@ class RoutingLLMServiceTest {
         ProviderDirectStreamSupport providerDirectStreamSupport = mock(ProviderDirectStreamSupport.class);
         RoutingLLMService service = service(properties, modelSelector, providerDirectStreamSupport);
 
-        ModelTarget primary = target("glm-5.2");
+        ModelTarget primary = target("glm-5.1");
         ModelTarget fallback = target("deepseek-v4-flash");
         when(modelSelector.selectChatCandidates(false)).thenReturn(List.of(primary, fallback));
 
@@ -168,7 +168,7 @@ class RoutingLLMServiceTest {
         ProviderDirectStreamSupport providerDirectStreamSupport = mock(ProviderDirectStreamSupport.class);
         RoutingLLMService service = service(properties, modelSelector, providerDirectStreamSupport);
 
-        ModelTarget primary = target("glm-5.2");
+        ModelTarget primary = target("glm-5.1");
         ModelTarget fallback = target("deepseek-v4-flash");
         when(modelSelector.selectChatCandidates(false)).thenReturn(List.of(primary, fallback));
 
@@ -202,7 +202,7 @@ class RoutingLLMServiceTest {
         ProviderDirectStreamSupport providerDirectStreamSupport = mock(ProviderDirectStreamSupport.class);
         RoutingLLMService service = service(properties, modelSelector, providerDirectStreamSupport);
 
-        ModelTarget primary = target("glm-5.2");
+        ModelTarget primary = target("glm-5.1");
         when(modelSelector.selectChatCandidates(false)).thenReturn(List.of(primary));
 
         RecordingDisposable primaryDisposable = new RecordingDisposable();

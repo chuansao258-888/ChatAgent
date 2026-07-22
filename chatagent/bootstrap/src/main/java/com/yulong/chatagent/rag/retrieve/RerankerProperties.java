@@ -14,14 +14,9 @@ public class RerankerProperties {
 
     private String provider = "none";
     private String modelId = "BAAI/bge-reranker-v2-m3";
-    /**
-     * Upper bound on the number of fused candidates sent to the reranker.
-     */
-    private int maxCandidates = 8;
-    /**
-     * Maximum characters per candidate when building reranker input payloads.
-     */
-    private int maxChunkChars = 900;
+    // The sole candidate-count authority is rag.retrieval.candidate-k; rerankers must
+    // rank the full caller list. The model input bound lives entirely in the Python
+    // FlagEmbedding layer (max_length=8192), so no Java character window remains here.
     private String baseUrl = "http://localhost:7997";
     private String path = "/rerank";
     private String readyPath = "/ready";

@@ -119,7 +119,7 @@ async function assertFixturePrerequisites(api: {
   token: string;
 }, testInfo: { attach: (name: string, options: { body: string; contentType: string }) => Promise<void> }) {
   const state = await readRoutingState(api);
-  const primary = state.candidates.find((candidate) => candidate.id === "glm-5.2");
+  const primary = state.candidates.find((candidate) => candidate.id === "glm-5.1");
   const fallback = state.candidates.find(
     (candidate) => candidate.id === "deepseek-v4-flash",
   );
@@ -129,7 +129,7 @@ async function assertFixturePrerequisites(api: {
   expect(fallback?.effectiveEnabled).toBe(true);
   expect(fallback?.registered).toBe(true);
   expect(state.registeredModels).toEqual(
-    expect.arrayContaining(["glm-5.2", "deepseek-v4-flash"]),
+    expect.arrayContaining(["glm-5.1", "deepseek-v4-flash"]),
   );
   expect(state.firstPacketTimeoutSeconds).toBeLessThanOrEqual(3);
   await testInfo.attach("chat-routing-admin-state-before", {
@@ -266,7 +266,7 @@ test.describe("@routing @routing-real real-provider routing smoke", () => {
     const adminApi = await createAdminApi();
     try {
       const before = await readRoutingState(adminApi);
-      const primary = before.candidates.find((candidate) => candidate.id === "glm-5.2");
+      const primary = before.candidates.find((candidate) => candidate.id === "glm-5.1");
       const fallback = before.candidates.find(
         (candidate) => candidate.id === "deepseek-v4-flash",
       );

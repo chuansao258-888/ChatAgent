@@ -85,8 +85,14 @@ class RagRetrievalExportRunnerTest {
             ).get(0));
             assertThat(sample.path("retrievedContexts").get(0).has("sourceId")).isTrue();
             assertThat(sample.path("retrievedContexts").get(0).has("score")).isTrue();
+            assertThat(sample.path("retrievedContexts").get(0).path("text").asText())
+                    .isEqualTo("Alpha evidence supports the treatment.")
+                    .doesNotContain("Alpha study");
             assertThat(sample.path("metadata").path("latencyMs").isNumber()).isTrue();
             assertThat(sample.path("metadata").path("candidateContexts").size()).isGreaterThan(1);
+            assertThat(sample.path("metadata").path("candidateContexts").get(0).path("text").asText())
+                    .isEqualTo("Alpha evidence supports the treatment.")
+                    .doesNotContain("Alpha study");
             JsonNode firstCandidateSignals = sample.path("metadata").path("candidateContexts").get(0).path("rankSignals");
             assertThat(firstCandidateSignals.path("candidateRank").intValue()).isEqualTo(1);
             assertThat(firstCandidateSignals.path("denseRank").isInt()).isTrue();

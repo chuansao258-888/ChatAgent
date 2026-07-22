@@ -4,8 +4,6 @@ import io.micrometer.observation.ObservationRegistry;
 import org.springframework.ai.deepseek.DeepSeekChatModel;
 import org.springframework.ai.deepseek.DeepSeekChatOptions;
 import org.springframework.ai.deepseek.api.DeepSeekApi;
-import org.springframework.ai.zhipuai.ZhiPuAiChatModel;
-import org.springframework.ai.zhipuai.api.ZhiPuAiApi;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
@@ -30,8 +28,6 @@ public class ChatModelProviderRegistry {
 
     public ChatModelProviderRegistry(ObjectProvider<DeepSeekChatModel> deepSeekChatModelProvider,
                                      ObjectProvider<DeepSeekApi> deepSeekApiProvider,
-                                     ObjectProvider<ZhiPuAiChatModel> zhiPuAiChatModelProvider,
-                                     ObjectProvider<ZhiPuAiApi> zhiPuAiApiProvider,
                                      ObjectProvider<ObservationRegistry> observationRegistryProvider) {
         // 使用 LinkedHashMap 构造，便于调试时保持注册顺序；最终用 Map.copyOf 固化为不可变表。
         Map<String, ProviderBinding> bindings = new LinkedHashMap<>();
@@ -61,14 +57,6 @@ public class ChatModelProviderRegistry {
                     new DeepSeekBinding("deepseek-v4-pro", proModel, deepSeekApi));
         }
 
-        ZhiPuAiChatModel zhiPuAiChatModel = zhiPuAiChatModelProvider.getIfAvailable();
-        ZhiPuAiApi zhiPuAiApi = zhiPuAiApiProvider.getIfAvailable();
-        if (zhiPuAiChatModel != null && zhiPuAiApi != null) {
-            // 自动配置创建的 Z.AI Coding VLM 模型，对应 glm-4.6v-flash。
-            bindings.put("glm-4.6v-flash",
-                    new ZhiPuAiBinding("glm-4.6v-flash", zhiPuAiChatModel, zhiPuAiApi));
-        }
-
         this.bindingsByKey = Map.copyOf(bindings);
     }
 
@@ -96,8 +84,7 @@ public class ChatModelProviderRegistry {
     // }
 
     public enum ProviderType {
-        DEEPSEEK,
-        ZHIPU_AI
+        DEEPSEEK
     }
 
     /**
@@ -106,7 +93,7 @@ public class ChatModelProviderRegistry {
      * <p>它既提供 spring-client-key，也暴露 provider 类型和 thinking 能力；
      * 具体厂商 record 还会携带 ChatModel 与底层 Api，供 ProviderDirectStreamSupport 复用。</p>
      */
-    public sealed interface ProviderBinding permits DeepSeekBinding, ZhiPuAiBinding {
+    public sealed interface ProviderBinding permits DeepSeekBinding {
         String springClientKey();
 
         ProviderType providerType();
@@ -133,21 +120,4 @@ public class ChatModelProviderRegistry {
         }
     }
 
-    public record ZhiPuAiBinding(
-            String springClientKey,
-            ZhiPuAiChatModel chatModel,
-            ZhiPuAiApi api
-    ) implements ProviderBinding {
-
-        @Override
-        public ProviderType providerType() {
-            return ProviderType.ZHIPU_AI;
-        }
-
-        @Override
-        public boolean supportsThinking() {
-            // 智谱有明确 thinking flag，因此 provider 层可以默认声明支持。
-            return true;
-        }
-    }
 }

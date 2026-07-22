@@ -49,8 +49,8 @@ public class KnowledgeBaseSimilaritySearcher {
 
     public List<RetrievalHit> searchByKnowledgeBaseIds(List<String> knowledgeBaseIds, String queryText) {
         List<MilvusSearchHit> candidates = searchCandidateHitsByKnowledgeBaseIds(knowledgeBaseIds, queryText);
-        // PHASE-01: 查询时不再附加 KnowledgeDocumentSignal；documentContext 已随每条 Child 持久化，
-        // 由 retrievalText 进入 rerank，不需要运行时 Redis/PG 信号查找。
+        // documentContext is persisted with each Child and enters reranking through retrievalText;
+        // query-time Redis/PG document-signal lookup is not part of the retrieval contract.
         List<MilvusSearchHit> rerankedHits = retrievalReranker.rerank(queryText, candidates);
         // Parent-aware finalization: rerank → 按 Parent 分组保留最佳 Child → TopK 数 Parent。
         // 与 SearchScopeResolver 共用同一个 finalizer，保证单源与混合源只做一次聚合。

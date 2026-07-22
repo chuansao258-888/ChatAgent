@@ -80,6 +80,7 @@ class SearchScopeResolverTest {
                 retrievalReranker,
                 new ParentAwareRetrievalFinalizer(),
                 3,
+                12,
                 60,
                 meterRegistryProvider
         );
@@ -135,6 +136,92 @@ class SearchScopeResolverTest {
         when(chatSessionRepository.findById("missing")).thenReturn(null);
 
         assertThat(searchScopeResolver.searchBySession("missing", "any")).isEmpty();
+    }
+
+    @Test
+    void shouldBoundMixedCrossSourcePoolToCandidateKBeforeRerank() {
+        when(chatSessionRepository.findById("session-1")).thenReturn(ChatSessionDTO.builder()
+                .id("session-1").agentId("assistant-1").build());
+        when(chatSessionFileRepository.findBySessionId("session-1")).thenReturn(List.of(
+                ChatSessionFileDTO.builder().id("file-1").build()));
+        when(agentKnowledgeBaseRepository.findKnowledgeBaseIdsByAgentId("assistant-1")).thenReturn(List.of());
+        when(knowledgeBaseRepository.filterActiveIds(List.of())).thenReturn(List.of());
+
+        // Supply more than candidateK (12) fused candidates across both sources so the
+        // cross-source RRF pool exceeds 12 unless bounded exactly once (RAG-RR-AC-005).
+        java.util.List<MilvusSearchHit> kbHits = new java.util.ArrayList<>();
+        java.util.List<MilvusSearchHit> sessionHits = new java.util.ArrayList<>();
+        for (int i = 0; i < 10; i++) {
+            kbHits.add(candidateHit("kb-" + i, "kb-1", "doc-kb", "KB Doc", i, "KB", "kb content " + i, "kb content " + i, 0.9d - i * 0.01));
+        }
+        for (int i = 0; i < 10; i++) {
+            sessionHits.add(candidateHit("sf-" + i, "file-1", "file-1", "upload.md", i, null, "session content " + i, "session content " + i, 0.9d - i * 0.01));
+        }
+        when(knowledgeBaseSimilaritySearcher.searchCandidateHitsByKnowledgeBaseIds(List.of(), "policy")).thenReturn(kbHits);
+        when(sessionFileSimilaritySearcher.searchCandidateHitsBySessionFileIds(List.of("file-1"), "policy")).thenReturn(sessionHits);
+
+        org.mockito.ArgumentCaptor<java.util.List<MilvusSearchHit>> captor = org.mockito.ArgumentCaptor.forClass(java.util.List.class);
+        when(retrievalReranker.rerank(eq("policy"), captor.capture()))
+                .thenAnswer(invocation -> invocation.getArgument(1));
+
+        searchScopeResolver.searchBySession("session-1", "policy");
+
+        // Exactly candidateK (12) cross-source RRF candidates reach the reranker, not 20.
+        assertThat(captor.getValue()).hasSize(12);
+    }
+
+    @Test
+    void shouldBoundKnowledgeOnlyPoolToCandidateKBeforeRerank() {
+        when(chatSessionRepository.findById("session-1")).thenReturn(ChatSessionDTO.builder()
+                .id("session-1").agentId("assistant-1").build());
+        when(chatSessionFileRepository.findBySessionId("session-1")).thenReturn(List.of());
+        when(sessionFileSimilaritySearcher.searchCandidateHitsBySessionFileIds(List.of(), "policy"))
+                .thenReturn(List.of());
+        when(agentKnowledgeBaseRepository.findKnowledgeBaseIdsByAgentId("assistant-1"))
+                .thenReturn(List.of("kb-1"));
+        when(knowledgeBaseRepository.filterActiveIds(List.of("kb-1"))).thenReturn(List.of("kb-1"));
+        List<MilvusSearchHit> kbHits = new java.util.ArrayList<>();
+        for (int index = 0; index < 20; index++) {
+            kbHits.add(candidateHit("kb-" + index, "kb-1", "doc-" + index, "KB Doc", index,
+                    "KB", "content " + index, "content " + index, 0.9d - index * 0.01d));
+        }
+        when(knowledgeBaseSimilaritySearcher.searchCandidateHitsByKnowledgeBaseIds(List.of("kb-1"), "policy"))
+                .thenReturn(kbHits);
+        org.mockito.ArgumentCaptor<java.util.List<MilvusSearchHit>> captor =
+                org.mockito.ArgumentCaptor.forClass(java.util.List.class);
+        when(retrievalReranker.rerank(eq("policy"), captor.capture()))
+                .thenAnswer(invocation -> invocation.getArgument(1));
+
+        searchScopeResolver.searchBySession("session-1", "policy");
+
+        assertThat(captor.getValue()).hasSize(12);
+    }
+
+    @Test
+    void shouldBoundSessionOnlyPoolToCandidateKBeforeRerank() {
+        when(chatSessionRepository.findById("session-1")).thenReturn(ChatSessionDTO.builder()
+                .id("session-1").agentId("assistant-1").build());
+        when(chatSessionFileRepository.findBySessionId("session-1")).thenReturn(List.of(
+                ChatSessionFileDTO.builder().id("file-1").build()));
+        when(agentKnowledgeBaseRepository.findKnowledgeBaseIdsByAgentId("assistant-1")).thenReturn(List.of());
+        when(knowledgeBaseRepository.filterActiveIds(List.of())).thenReturn(List.of());
+        when(knowledgeBaseSimilaritySearcher.searchCandidateHitsByKnowledgeBaseIds(List.of(), "policy"))
+                .thenReturn(List.of());
+        List<MilvusSearchHit> sessionHits = new java.util.ArrayList<>();
+        for (int index = 0; index < 20; index++) {
+            sessionHits.add(candidateHit("sf-" + index, "file-1", "file-1", "upload.md", index,
+                    null, "content " + index, "content " + index, 0.9d - index * 0.01d));
+        }
+        when(sessionFileSimilaritySearcher.searchCandidateHitsBySessionFileIds(List.of("file-1"), "policy"))
+                .thenReturn(sessionHits);
+        org.mockito.ArgumentCaptor<java.util.List<MilvusSearchHit>> captor =
+                org.mockito.ArgumentCaptor.forClass(java.util.List.class);
+        when(retrievalReranker.rerank(eq("policy"), captor.capture()))
+                .thenAnswer(invocation -> invocation.getArgument(1));
+
+        searchScopeResolver.searchBySession("session-1", "policy");
+
+        assertThat(captor.getValue()).hasSize(12);
     }
 
     @Test

@@ -8,6 +8,7 @@ import os
 import asyncio
 import time
 import urllib.request
+from importlib import metadata as importlib_metadata
 from collections.abc import Iterable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
@@ -29,8 +30,10 @@ REQUIRED_FIELDS = {
     "semantic_similarity": ("response", "reference"),
 }
 ARTIFACT_FILES = ("manifest.json", "metrics.json", "samples.jsonl", "failures.jsonl", "report.json")
-DEFAULT_ZHIPUAI_BASE_URL = "https://open.bigmodel.cn/api/paas/v4"
 DEFAULT_ZAI_CODING_BASE_URL = "https://api.z.ai/api/coding/paas/v4"
+FACTUAL_CORRECTNESS_MODE = "f1"
+FACTUAL_CORRECTNESS_ATOMICITY = "low"
+FACTUAL_CORRECTNESS_COVERAGE = "low"
 
 
 class RagasUnavailable(RuntimeError):
@@ -87,6 +90,11 @@ class RagasRunnerConfig:
             raise ValueError("embedding_num_gpu must be non-negative")
 
     def as_dict(self) -> dict[str, Any]:
+        scorer_config = {
+            "factualCorrectnessMode": FACTUAL_CORRECTNESS_MODE,
+            "factualCorrectnessAtomicity": FACTUAL_CORRECTNESS_ATOMICITY,
+            "factualCorrectnessCoverage": FACTUAL_CORRECTNESS_COVERAGE,
+        }
         return {
             "metricNames": list(self.metric_names),
             "failureMode": self.failure_mode,
@@ -108,6 +116,9 @@ class RagasRunnerConfig:
             "experimentName": self.experiment_name,
             "batchSize": self.batch_size,
             "batchDelaySeconds": self.batch_delay_seconds,
+            "ragasVersion": _ragas_version(),
+            "scorerConfig": scorer_config,
+            "scorerConfigFingerprint": config_fingerprint(scorer_config),
         }
 
 
@@ -188,9 +199,11 @@ def run_ragas(
 
     deterministic_prefixed = {f"deterministic.{key}": value for key, value in deterministic_metrics.items() if _is_metric_value(value)}
     ragas_metrics = aggregate_ragas_metrics(ragas_evaluation.rows, config.metric_names)
+    metric_completion = _metric_completion(scored_samples, config.metric_names)
     merged_report_metrics = deterministic_prefixed | {f"ragas.{key}": value for key, value in ragas_metrics.items()}
     has_null_ragas_metric = any(value is None for value in ragas_metrics.values())
-    status = "warn" if failures or has_null_ragas_metric else "pass"
+    has_incomplete_metric = any(value["numeric"] != value["expected"] for value in metric_completion.values())
+    status = "warn" if failures or has_null_ragas_metric or has_incomplete_metric else "pass"
 
     manifest = build_manifest(
         run_id=config.run_id,
@@ -210,6 +223,7 @@ def run_ragas(
         "status": status,
         "deterministic": deterministic_prefixed,
         "ragas": ragas_metrics,
+        "completion": metric_completion,
         "merged": merged_report_metrics,
     }
     report = build_report(
@@ -491,6 +505,34 @@ def aggregate_ragas_metrics(rows: Sequence[RagasScoreRow], metric_names: Sequenc
     return aggregates
 
 
+def _metric_completion(
+    samples: Sequence[Mapping[str, Any]],
+    metric_names: Sequence[str],
+) -> dict[str, dict[str, int]]:
+    completion: dict[str, dict[str, int]] = {}
+    for metric_name in metric_names:
+        expected = 0
+        numeric = 0
+        for sample in samples:
+            metadata = sample.get("metadata") or {}
+            inapplicable = set(metadata.get("ragasInapplicableMetrics") or ()) if isinstance(metadata, Mapping) else set()
+            if metric_name in inapplicable:
+                continue
+            expected += 1
+            scores = metadata.get("ragasScores") or {} if isinstance(metadata, Mapping) else {}
+            if isinstance(scores, Mapping) and _json_metric(scores.get(metric_name)) is not None:
+                numeric += 1
+        completion[metric_name] = {"expected": expected, "numeric": numeric}
+    return completion
+
+
+def _ragas_version() -> str:
+    try:
+        return importlib_metadata.version("ragas")
+    except importlib_metadata.PackageNotFoundError:
+        return "unavailable"
+
+
 class OfficialRagasEvaluator:
     def evaluate(self, records: Sequence[Mapping[str, Any]], config: RagasRunnerConfig) -> RagasEvaluation:
         try:
@@ -563,7 +605,12 @@ def _build_metric(name: str, *, llm: Any, embeddings: Any, response_relevancy_st
                 embeddings=embeddings,
                 strictness=response_relevancy_strictness,
             ),
-            "factual_correctness": lambda: FactualCorrectness(llm=llm),
+            "factual_correctness": lambda: FactualCorrectness(
+                llm=llm,
+                mode=FACTUAL_CORRECTNESS_MODE,
+                atomicity=FACTUAL_CORRECTNESS_ATOMICITY,
+                coverage=FACTUAL_CORRECTNESS_COVERAGE,
+            ),
             "semantic_similarity": lambda: SemanticSimilarity(embeddings=embeddings),
         }
         if name in factories:
@@ -587,7 +634,12 @@ def _build_metric(name: str, *, llm: Any, embeddings: Any, response_relevancy_st
     if name == "factual_correctness":
         from ragas.metrics import FactualCorrectness
 
-        return FactualCorrectness(llm=llm)
+        return FactualCorrectness(
+            llm=llm,
+            mode=FACTUAL_CORRECTNESS_MODE,
+            atomicity=FACTUAL_CORRECTNESS_ATOMICITY,
+            coverage=FACTUAL_CORRECTNESS_COVERAGE,
+        )
     if name == "semantic_similarity":
         from ragas.metrics import SemanticSimilarity
 
@@ -839,13 +891,6 @@ def _provider_api_key(provider: str) -> str | None:
         return os.getenv("CHATAGENT_EVAL_RAGAS_LLM_API_KEY") or f"{provider}-local"
     if provider == "deepseek":
         return os.getenv("CHATAGENT_EVAL_RAGAS_LLM_API_KEY") or os.getenv("CHATAGENT_DEEPSEEK_API_KEY")
-    if provider in {"zhipu", "zhipuai"}:
-        return _first_env(
-            "CHATAGENT_ZHIPUAI_API_KEY",
-            "CHATAGENT_ZHIPUAI_API_KEY_2",
-            "CHATAGENT_ZHIPUAI_SECONDARY_API_KEY",
-            "CHATAGENT_EVAL_RAGAS_LLM_API_KEY",
-        )
     if provider in {"z.ai", "zai", "z-ai", "zai-coding"}:
         return _first_env("CHATAGENT_ZAI_CODING_API_KEY", "CHATAGENT_ZAI_API_KEY", "CHATAGENT_EVAL_RAGAS_LLM_API_KEY")
     if provider == "openai":
@@ -860,12 +905,6 @@ def _provider_base_url(provider: str) -> str | None:
         return os.getenv("CHATAGENT_EVAL_RAGAS_LLM_BASE_URL") or "http://127.0.0.1:8080/v1"
     if provider == "deepseek":
         return os.getenv("CHATAGENT_EVAL_RAGAS_LLM_BASE_URL") or os.getenv("CHATAGENT_DEEPSEEK_BASE_URL") or "https://api.deepseek.com"
-    if provider in {"zhipu", "zhipuai"}:
-        return (
-            os.getenv("CHATAGENT_EVAL_RAGAS_LLM_BASE_URL")
-            or os.getenv("CHATAGENT_ZHIPUAI_BASE_URL")
-            or DEFAULT_ZHIPUAI_BASE_URL
-        )
     if provider in {"z.ai", "zai", "z-ai", "zai-coding"}:
         return (
             os.getenv("CHATAGENT_EVAL_RAGAS_LLM_BASE_URL")
@@ -907,7 +946,7 @@ def _judge_llm_kwargs(config: RagasRunnerConfig) -> dict[str, Any]:
     }
     think = _effective_judge_think(config)
     if think is not None:
-        if config.judge_provider in {"zhipu", "zhipuai", "z.ai", "zai", "z-ai", "zai-coding"}:
+        if config.judge_provider in {"z.ai", "zai", "z-ai", "zai-coding"}:
             kwargs["extra_body"] = {"thinking": {"type": "enabled" if think else "disabled"}}
         else:
             kwargs["extra_body"] = {"reasoning_effort": "medium" if think else "none"}

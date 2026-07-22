@@ -42,7 +42,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * HTTP client for a locally deployed BGE reranker service.
- * Refactored for Stage 1/2/3 optimization: timeout, circuit breaker, retry, metrics and confidence filtering.
+ * Applies bounded timeout, circuit breaker, connection retry, metrics and low-confidence observation.
  */
 @Component
 @Primary
@@ -140,8 +140,10 @@ public class BgeHttpRetrievalReranker implements RetrievalReranker {
             }
         }
 
-        int limit = Math.min(candidates.size(), Math.max(2, properties.getMaxCandidates()));
-        List<MilvusSearchHit> rerankCandidates = new ArrayList<>(candidates.subList(0, limit));
+        // The sole candidate-count authority is rag.retrieval.candidate-k, applied by the
+        // searchers and SearchScopeResolver before rerank. Rerankers rank the full caller
+        // list and must not apply a second subList/slice (RAG-RR-AC-004).
+        List<MilvusSearchHit> rerankCandidates = candidates;
         List<String> documents = rerankCandidates.stream()
                 .map(this::buildDocument)
                 .toList();
@@ -151,7 +153,7 @@ public class BgeHttpRetrievalReranker implements RetrievalReranker {
                 properties.getModelId(),
                 queryText,
                 documents,
-                limit,
+                rerankCandidates.size(),
                 false
         );
 
@@ -172,24 +174,27 @@ public class BgeHttpRetrievalReranker implements RetrievalReranker {
             }
 
             List<RankedIdAndScore> rankedResults = extractRankedIdsAndScores(response, rerankCandidates);
-            if (rankedResults.isEmpty()) {
+            if (!hasCompleteRanking(rankedResults, rerankCandidates)) {
                 recordOutcome("parse_error", sample, payloadChars, candidates.size(), 0);
                 circuitBreaker.recordFailure();
-                log.warn("BGE rerank returned no usable scores: traceId={}, modelId={}, breakerState={}",
-                        TraceContext.getTraceId(), properties.getModelId(), circuitBreaker.getState());
+                log.warn("BGE rerank returned incomplete or malformed scores: traceId={}, modelId={}, expected={}, actual={}, breakerState={}",
+                        TraceContext.getTraceId(), properties.getModelId(), rerankCandidates.size(),
+                        rankedResults.size(), circuitBreaker.getState());
                 return markAsFallback(candidates);
             }
 
             if (shouldFilterLowConfidence(rankedResults)) {
-                log.warn("BGE rerank low-confidence (still applying ranking): traceId={}, modelId={}, topScore={}, threshold={}, breakerState={}",
+                recordOutcome("low_confidence", sample, payloadChars, candidates.size(), rankedResults.size());
+                circuitBreaker.recordSuccess();
+                log.warn("BGE rerank low-confidence; preserving fused candidate order: traceId={}, modelId={}, topScore={}, threshold={}, breakerState={}",
                         TraceContext.getTraceId(), properties.getModelId(), rankedResults.get(0).score(), properties.getScoreThreshold(), circuitBreaker.getState());
+                return markAsFallback(candidates);
             }
 
             List<MilvusSearchHit> reranked = applyRankingWithScores(candidates, rankedResults);
             long durationMs = (System.nanoTime() - startTime) / 1_000_000;
 
-            String outcome = shouldFilterLowConfidence(rankedResults) ? "low_confidence"
-                    : attempts.get() > 1 ? "connect_retry_success" : "success";
+            String outcome = attempts.get() > 1 ? "connect_retry_success" : "success";
             recordOutcome(outcome, sample, payloadChars, candidates.size(), rankedResults.size());
             circuitBreaker.recordSuccess();
 
@@ -311,14 +316,6 @@ public class BgeHttpRetrievalReranker implements RetrievalReranker {
                 .toList();
     }
 
-    // 低置信过滤原本计划把候选标记为 filtered 后继续返回；当前主流程在
-    // shouldFilterLowConfidence(...) 命中时直接返回空列表，因此这个标记分支没有调用点。
-    // private List<MilvusSearchHit> markAsFiltered(List<MilvusSearchHit> candidates) {
-    //     return candidates.stream()
-    //             .map(hit -> hit.withScore(null).withScoreType("filtered"))
-    //             .toList();
-    // }
-
     private boolean shouldFilterLowConfidence(List<RankedIdAndScore> rankedResults) {
         if (!properties.isEnableConfidenceFilter() || rankedResults.isEmpty()) {
             return false;
@@ -374,27 +371,20 @@ public class BgeHttpRetrievalReranker implements RetrievalReranker {
     }
 
     String buildDocument(MilvusSearchHit hit) {
-        String content = StringUtils.hasText(hit.retrievalText()) ? hit.retrievalText() : hit.content();
-        content = content == null ? "" : content;
-        StringBuilder builder = new StringBuilder();
-        // PHASE-01: documentKeywords/documentQuestions 信号已移除；documentContext 通过
-        // retrievalText 进入 rerank 输入，无需运行时信号附加。
+        // Assemblers build retrievalText with Raw Child first; it already carries any
+        // documentContext/contextPrefix in the accepted field order. Use it verbatim with
+        // no Java character truncation — the Python FlagEmbedding layer is the sole model
+        // input bound (max_length=8192).
+        if (StringUtils.hasText(hit.retrievalText())) {
+            return hit.retrievalText();
+        }
+        // Legacy hit with blank retrievalText: serialize Raw Child first, optional
+        // contextText second, without Java substring truncation (RAG-RR-AC-001).
+        String content = hit.content() == null ? "" : hit.content();
         if (!StringUtils.hasText(hit.contextText())) {
-            builder.append(content);
-            return truncate(builder.toString());
+            return content;
         }
-        builder.append("Context: ").append(hit.contextText()).append("\n\nContent: ").append(content);
-        return truncate(builder.toString());
-    }
-
-    private String truncate(String text) {
-        if (text == null) {
-            return "";
-        }
-        if (text.length() <= properties.getMaxChunkChars()) {
-            return text;
-        }
-        return text.substring(0, properties.getMaxChunkChars());
+        return content + "\n\nContext: " + hit.contextText();
     }
 
     private List<RankedIdAndScore> extractRankedIdsAndScores(BgeRerankResponse response, List<MilvusSearchHit> candidates) {
@@ -421,6 +411,14 @@ public class BgeHttpRetrievalReranker implements RetrievalReranker {
             return result.score();
         }
         return null;
+    }
+
+    private boolean hasCompleteRanking(List<RankedIdAndScore> rankedResults,
+                                       List<MilvusSearchHit> candidates) {
+        if (rankedResults.size() != candidates.size()) {
+            return false;
+        }
+        return rankedResults.stream().map(RankedIdAndScore::id).distinct().count() == candidates.size();
     }
 
     private List<MilvusSearchHit> applyRankingWithScores(List<MilvusSearchHit> original, List<RankedIdAndScore> rankedResults) {

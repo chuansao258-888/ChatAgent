@@ -51,7 +51,11 @@ logger = logging.getLogger("bge-reranker-server")
 
 DEFAULT_MODEL = os.getenv("BGE_RERANKER_MODEL", "BAAI/bge-reranker-v2-m3")
 DEFAULT_QUERY_MAX_LENGTH = int(os.getenv("BGE_RERANKER_QUERY_MAX_LENGTH", "256"))
-DEFAULT_PASSAGE_MAX_LENGTH = int(os.getenv("BGE_RERANKER_PASSAGE_MAX_LENGTH", "512"))
+# The sole model input authority: the BAAI/bge-reranker-v2-m3 tokenizer declares
+# model_max_length=8192, and installed FlagEmbedding uses prepare_for_model with
+# max_length as the total query+passage+special-tokens pair bound. 8192 is the total
+# pair length, never 8192 + 256 (RAG-RR-AC-003).
+DEFAULT_MAX_LENGTH = int(os.getenv("BGE_RERANKER_MAX_LENGTH", "8192"))
 DEFAULT_USE_FP16 = env_flag("BGE_RERANKER_USE_FP16", True)
 DEFAULT_DEVICE = os.getenv("BGE_RERANKER_DEVICE", "").strip()
 DEFAULT_HOST = os.getenv("BGE_RERANKER_HOST", "0.0.0.0")
@@ -96,7 +100,7 @@ class ServiceStatus:
             "device": DEFAULT_DEVICE or "auto",
             "use_fp16": DEFAULT_USE_FP16,
             "query_max_length": DEFAULT_QUERY_MAX_LENGTH,
-            "passage_max_length": DEFAULT_PASSAGE_MAX_LENGTH,
+            "max_length": DEFAULT_MAX_LENGTH,
             "preload_on_start": PRELOAD_ON_START,
             "warmup_enabled": WARMUP_ENABLED,
             "max_concurrent_requests": MAX_CONCURRENT_REQUESTS,
@@ -194,7 +198,7 @@ class RerankerRegistry:
 
             kwargs: dict[str, Any] = {
                 "query_max_length": DEFAULT_QUERY_MAX_LENGTH,
-                "passage_max_length": DEFAULT_PASSAGE_MAX_LENGTH,
+                "max_length": DEFAULT_MAX_LENGTH,
                 "use_fp16": DEFAULT_USE_FP16,
             }
             if DEFAULT_DEVICE:
@@ -265,7 +269,7 @@ def build_warmup_documents() -> list[str]:
         if docs:
             return docs
 
-    target = max(DEFAULT_PASSAGE_MAX_LENGTH, 512)
+    target = max(DEFAULT_MAX_LENGTH, 512)
     return [
         pad_text("The employee handbook explains travel reimbursement timelines and approval routing.", target),
         pad_text("The HR policy describes leave carry-over rules, annual leave eligibility, and payroll cutoffs.", target),
@@ -408,7 +412,7 @@ async def lifespan(_: FastAPI):
     configure_runtime_threads()
     preload_models = parse_preload_models()
     logger.info(
-        "Starting BGE reranker server: defaultModel=%s, preload=%s, preloadModels=%s, warmup=%s, device=%s, useFp16=%s, queryMax=%s, passageMax=%s, memory=%s",
+        "Starting BGE reranker server: defaultModel=%s, preload=%s, preloadModels=%s, warmup=%s, device=%s, useFp16=%s, queryMax=%s, maxLength=%s, memory=%s",
         normalize_model_name(DEFAULT_MODEL),
         PRELOAD_ON_START,
         preload_models,
@@ -416,7 +420,7 @@ async def lifespan(_: FastAPI):
         DEFAULT_DEVICE or "auto",
         DEFAULT_USE_FP16,
         DEFAULT_QUERY_MAX_LENGTH,
-        DEFAULT_PASSAGE_MAX_LENGTH,
+        DEFAULT_MAX_LENGTH,
         memory_snapshot(),
     )
 

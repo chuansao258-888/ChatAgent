@@ -71,7 +71,7 @@ final class RagRetrievalExportRunner {
             Set<String> relevant = new LinkedHashSet<>(evalCase.referenceContextIds());
             expectedSources.addAll(relevant);
             retrievedDocumentIds.stream().filter(relevant::contains).forEach(retrievedRelevantSources::add);
-            List<String> retrievedTexts = topHits.stream().map(hit -> hit.content() != null ? hit.content() : hit.retrievalText()).toList();
+            List<String> retrievedTexts = topHits.stream().map(MilvusSearchHit::content).toList();
             sampleMetrics.add(new SampleMetrics(
                     DeterministicEvalMetrics.hitAtK(retrievedDocumentIds, relevant, request.config().topK()),
                     DeterministicEvalMetrics.recallAtK(retrievedDocumentIds, relevant, request.config().topK()),
@@ -144,8 +144,13 @@ final class RagRetrievalExportRunner {
             MilvusSearchHit hit = candidate.hit();
             Map<String, Object> context = new LinkedHashMap<>();
             context.put("id", hit.documentId());
-            context.put("text", hit.content() != null ? hit.content() : hit.retrievalText());
+            context.put("text", hit.content());
             context.put("sourceId", hit.sourceId());
+            context.put("chunkId", hit.chunkId());
+            context.put("documentId", hit.documentId());
+            context.put("documentName", hit.documentName());
+            context.put("chunkIndex", hit.chunkIndex());
+            context.put("sourceLocator", hit.sourceLocator());
             context.put("score", candidate.fusedScore());
             context.put("scoreType", "rrf");
             Map<String, Object> rankSignals = new LinkedHashMap<>();
@@ -170,8 +175,13 @@ final class RagRetrievalExportRunner {
     private Map<String, Object> toContext(MilvusSearchHit hit) {
         Map<String, Object> context = new LinkedHashMap<>();
         context.put("id", hit.documentId());
-        context.put("text", hit.content() != null ? hit.content() : hit.retrievalText());
+        context.put("text", hit.content());
         context.put("sourceId", hit.sourceId());
+        context.put("chunkId", hit.chunkId());
+        context.put("documentId", hit.documentId());
+        context.put("documentName", hit.documentName());
+        context.put("chunkIndex", hit.chunkIndex());
+        context.put("sourceLocator", hit.sourceLocator());
         context.put("score", hit.score());
         return context;
     }

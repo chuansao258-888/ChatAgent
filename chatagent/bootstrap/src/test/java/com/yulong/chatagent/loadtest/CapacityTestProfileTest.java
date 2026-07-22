@@ -37,6 +37,13 @@ class CapacityTestProfileTest {
             assertThat(source.getProperty("chatagent.capacity-test.mock-ttft-ms")).isEqualTo(100);
             assertThat(source.getProperty("spring.ai.anthropic.api-key")).isEqualTo("REDACTED_API_KEY");
             assertThat(source.getProperty("spring.ai.anthropic.base-url")).isEqualTo("http://127.0.0.1:1");
+            assertThat(source.getProperty("spring.ai.openai.api-key")).isEqualTo("REDACTED_API_KEY");
+            assertThat(source.getProperty("spring.ai.openai.base-url"))
+                    .isEqualTo("http://127.0.0.1:1/api/coding/paas/v4");
+            assertThat(source.getProperty("spring.ai.openai.chat.completions-path"))
+                    .isEqualTo("/chat/completions");
+            assertThat(source.getProperty("spring.ai.openai.chat.options.model"))
+                    .isEqualTo("glm-4.6v-flash");
         });
     }
 

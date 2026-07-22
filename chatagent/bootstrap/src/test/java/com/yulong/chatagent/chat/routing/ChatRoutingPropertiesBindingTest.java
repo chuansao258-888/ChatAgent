@@ -16,9 +16,9 @@ class ChatRoutingPropertiesBindingTest {
     void shouldBindRoutingPropertiesFromApplicationYaml() throws Exception {
         ChatRoutingProperties properties = bindFromApplicationYaml();
 
-        assertThat(properties.getDefaultModel()).isEqualTo("glm-5.2");
-        assertThat(properties.getDeepThinkingModel()).isEqualTo("glm-5.2");
-        assertThat(properties.getAgentPrimaryModel()).isEqualTo("glm-5.2");
+        assertThat(properties.getDefaultModel()).isEqualTo("glm-5.1");
+        assertThat(properties.getDeepThinkingModel()).isEqualTo("glm-5.1");
+        assertThat(properties.getAgentPrimaryModel()).isEqualTo("glm-5.1");
         assertThat(properties.getAgentFallbackModel()).isEqualTo("deepseek-v4-flash");
         assertThat(properties.getFirstPacketTimeoutSeconds()).isEqualTo(60);
         assertThat(properties.getDecisionTotalTimeoutSeconds()).isEqualTo(180);
@@ -35,9 +35,9 @@ class ChatRoutingPropertiesBindingTest {
 
         assertThat(properties.getCandidates())
                 .extracting(ChatRoutingProperties.CandidateConfig::getId)
-                .containsExactly("glm-5.2", "deepseek-v4-flash");
+                .containsExactly("glm-5.1", "deepseek-v4-flash");
         ChatRoutingProperties.CandidateConfig glm = properties.getCandidates().get(0);
-        assertThat(glm.getSpringClientKey()).isEqualTo("glm-5.2");
+        assertThat(glm.getSpringClientKey()).isEqualTo("glm-5.1");
         assertThat(glm.getPriority()).isEqualTo(5);
         assertThat(glm.getEnabled()).isTrue();
         assertThat(glm.getSupportsThinking()).isTrue();

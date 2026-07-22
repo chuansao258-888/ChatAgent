@@ -60,13 +60,17 @@ class ResilienceTestProfileTest {
                 .contains("127.0.0.1:8890");
         assertThat(value(sources, "spring.ai.deepseek.base-url").toString())
                 .contains("127.0.0.1:8890");
-        assertThat(value(sources, "spring.ai.zhipuai.base-url").toString())
-                .contains("127.0.0.1:8890");
+        assertThat(value(sources, "spring.ai.openai.base-url"))
+                .isEqualTo("http://127.0.0.1:8890/api/coding/paas/v4");
+        assertThat(value(sources, "spring.ai.openai.chat.completions-path"))
+                .isEqualTo("/chat/completions");
+        assertThat(value(sources, "spring.ai.openai.chat.options.model"))
+                .isEqualTo("glm-4.6v-flash");
         assertThat(value(sources, "spring.ai.anthropic.api-key"))
                 .isEqualTo("REDACTED_API_KEY");
         assertThat(value(sources, "spring.ai.deepseek.api-key"))
                 .isEqualTo("REDACTED_API_KEY");
-        assertThat(value(sources, "spring.ai.zhipuai.api-key"))
+        assertThat(value(sources, "spring.ai.openai.api-key"))
                 .isEqualTo("REDACTED_API_KEY");
     }
 
@@ -77,13 +81,13 @@ class ResilienceTestProfileTest {
                 Map.of(
                         "SPRING_AI_ANTHROPIC_BASE_URL", "http://127.0.0.1:8891",
                         "SPRING_AI_DEEPSEEK_BASE_URL", "http://127.0.0.1:8891",
-                        "SPRING_AI_ZHIPUAI_BASE_URL", "http://127.0.0.1:8891"));
+                        "SPRING_AI_OPENAI_BASE_URL", "http://127.0.0.1:8891"));
 
         assertThat(overrides.getProperty("spring.ai.anthropic.base-url"))
                 .isEqualTo("http://127.0.0.1:8891");
         assertThat(overrides.getProperty("spring.ai.deepseek.base-url"))
                 .isEqualTo("http://127.0.0.1:8891");
-        assertThat(overrides.getProperty("spring.ai.zhipuai.base-url"))
+        assertThat(overrides.getProperty("spring.ai.openai.base-url"))
                 .isEqualTo("http://127.0.0.1:8891");
     }
 

@@ -106,11 +106,45 @@ class KnowledgeBaseIndexedChunkAssemblerTest {
 
         assertThat(indexed.contextText()).isNull();
         assertThat(indexed.rawParentContent()).isEqualTo("Raw parent must be stored but not embedded.");
-        assertThat(indexed.retrievalText())
-                .contains("Document: policy.md", "Section: Approval", "Location: Approval > block 1",
-                        "Document context: Document type: policy",
-                        "Context prefix: This chunk describes approval.",
-                        "Content: Raw matched child.")
-                .doesNotContain("Raw parent must be stored", "legacy generated context");
+        // Raw Child (Content) must lead so the model's hard boundary preserves evidence before
+        // generated context (RAG-RR-AC-002): Content → Document → Section → Location →
+        // Context prefix → Document context.
+        assertThat(indexed.retrievalText()).isEqualTo(String.join(
+                System.lineSeparator() + System.lineSeparator(),
+                "Content: Raw matched child.",
+                "Document: policy.md",
+                "Section: Approval",
+                "Location: Approval > block 1",
+                "Context prefix: This chunk describes approval.",
+                "Document context: Document type: policy"));
+        assertThat(indexed.retrievalText()).doesNotContain("Raw parent must be stored", "legacy generated context");
+    }
+
+    @Test
+    void shouldOmitBlankOptionalParentChildFieldsWithoutChangingFieldOrder() {
+        KnowledgeDocumentDTO document = KnowledgeDocumentDTO.builder()
+                .id("doc-v2")
+                .originalFilename("policy.md")
+                .build();
+        KnowledgeChunkDTO chunk = KnowledgeChunkDTO.builder()
+                .id("chunk-v2")
+                .content("Raw child evidence.")
+                .parentId("parent-v2")
+                .parentContent("Stored parent evidence.")
+                .sourceLocator("   ")
+                .contextPrefix(null)
+                .documentContext("Document summary")
+                .metadata("{\"sectionPath\":\"Approval\"}")
+                .build();
+
+        IndexedChunkDocument indexed = assembler.assemble("kb-1", document, List.of(chunk)).get(0);
+
+        assertThat(indexed.retrievalText()).isEqualTo(String.join(
+                System.lineSeparator() + System.lineSeparator(),
+                "Content: Raw child evidence.",
+                "Document: policy.md",
+                "Section: Approval",
+                "Document context: Document summary"));
+        assertThat(indexed.retrievalText()).doesNotContain("Location:", "Context prefix:");
     }
 }

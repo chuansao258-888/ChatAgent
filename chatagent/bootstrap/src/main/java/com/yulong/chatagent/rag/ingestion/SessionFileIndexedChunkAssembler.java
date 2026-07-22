@@ -123,12 +123,15 @@ public class SessionFileIndexedChunkAssembler {
 
         List<String> parts = new ArrayList<>();
         if (chunk != null && StringUtils.hasText(chunk.getParentId())) {
+            // Raw Child first so the model's unavoidable hard boundary preserves evidence
+            // before generated context. Order is fixed by RAG-RR-AC-002:
+            // Content → Document → Section → Location → Context prefix → Document context.
+            addLabeled(parts, "Content", content);
             addLabeled(parts, "Document", resolveDocumentName(sessionFile));
             addLabeled(parts, "Section", resolveSectionPath(metadata));
             addLabeled(parts, "Location", chunk.getSourceLocator());
-            addLabeled(parts, "Document context", chunk.getDocumentContext());
             addLabeled(parts, "Context prefix", chunk.getContextPrefix());
-            addLabeled(parts, "Content", content);
+            addLabeled(parts, "Document context", chunk.getDocumentContext());
             return String.join(System.lineSeparator() + System.lineSeparator(), parts);
         }
 

@@ -16,7 +16,7 @@ class AgentModelRoutingConfigurationValidatorTest {
     @Test
     void shouldAcceptConfiguredPrimaryAndFallbackCandidates() {
         ChatRoutingProperties properties = validProperties();
-        ChatClientRegistry registry = registrySupporting("glm-5.2", "deepseek-v4-flash");
+        ChatClientRegistry registry = registrySupporting("glm-5.1", "deepseek-v4-flash");
         ModelCapabilityResolver capabilityResolver = capabilityResolver(true);
 
         AgentModelRoutingConfigurationValidator validator =
@@ -38,7 +38,7 @@ class AgentModelRoutingConfigurationValidatorTest {
     @Test
     void shouldRejectDuplicatePrimaryAndFallbackModel() {
         ChatRoutingProperties properties = validProperties();
-        properties.setAgentFallbackModel("glm-5.2");
+        properties.setAgentFallbackModel("glm-5.1");
 
         assertThatThrownBy(validator(properties)::validate)
                 .isInstanceOf(IllegalStateException.class)
@@ -81,7 +81,7 @@ class AgentModelRoutingConfigurationValidatorTest {
 
         assertThatThrownBy(new AgentModelRoutingConfigurationValidator(
                 properties,
-                registrySupporting("glm-5.2", "deepseek-v4-flash"),
+                registrySupporting("glm-5.1", "deepseek-v4-flash"),
                 capabilityResolver(false))::validate)
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("must support DeepThink routing");
@@ -90,16 +90,16 @@ class AgentModelRoutingConfigurationValidatorTest {
     private static AgentModelRoutingConfigurationValidator validator(ChatRoutingProperties properties) {
         return new AgentModelRoutingConfigurationValidator(
                 properties,
-                registrySupporting("glm-5.2", "deepseek-v4-flash"),
+                registrySupporting("glm-5.1", "deepseek-v4-flash"),
                 capabilityResolver(true));
     }
 
     private static ChatRoutingProperties validProperties() {
         ChatRoutingProperties properties = new ChatRoutingProperties();
-        properties.setAgentPrimaryModel("glm-5.2");
+        properties.setAgentPrimaryModel("glm-5.1");
         properties.setAgentFallbackModel("deepseek-v4-flash");
         properties.setCandidates(List.of(
-                candidate("glm-5.2", "glm-5.2"),
+                candidate("glm-5.1", "glm-5.1"),
                 candidate("deepseek-v4-flash", "deepseek-v4-flash")
         ));
         return properties;

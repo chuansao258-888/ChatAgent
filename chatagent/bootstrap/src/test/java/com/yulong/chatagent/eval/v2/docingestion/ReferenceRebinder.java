@@ -17,8 +17,10 @@ import java.util.stream.Collectors;
  *
  * <p>Maps old dataset references (from the baseline 200-source run) to new chunks
  * produced after the HTML chunking fix. The algorithm uses exact semantic-text
- * containment first, then a high-coverage fallback only for HTML-backed sources,
- * to produce exactly one new reference per row.</p>
+ * containment first, then a high-coverage fallback for HTML-backed sources. PDF
+ * and spreadsheet rows whose legacy chunks no longer exist after structural
+ * parsing bind to the same frozen source's raw Child with the greatest non-zero
+ * token overlap.</p>
  *
  * <p>Fail-closed: rows below the allowed matching threshold are never silently dropped.
  * Natural duplicate evidence is resolved deterministically and recorded in the receipt.</p>
@@ -74,7 +76,7 @@ class ReferenceRebinder {
      * @param newReferenceChunkId the selected primary chunk (null unless "bound")
      * @param auditWindowChunkIds the shortest contiguous window (empty unless "bound")
      * @param windowLength       number of chunks in the window (0 unless "bound")
-     * @param matchMethod        exact, html-token-coverage, or none
+     * @param matchMethod        exact, html-token-coverage, structural-best-overlap, or none
      * @param matchCoverage      normalized token-multiset coverage of the audit window
      * @param tieBreak           deterministic tie-break decision, or none
      */
@@ -146,6 +148,9 @@ class ReferenceRebinder {
         WindowResult window = findShortestExactWindow(sourceChunks, normalizedOld);
         if (window == null && htmlFallbackAllowed(input)) {
             window = findShortestCoverageWindow(sourceChunks, normalizedOld);
+        }
+        if (window == null && structuralFallbackAllowed(input)) {
+            window = findBestOverlapChunk(sourceChunks, normalizedOld);
         }
         if (window == null) {
             return new RebindOutput(input.sampleId(), input.oldReferenceChunkId(),
@@ -227,6 +232,33 @@ class ReferenceRebinder {
         return candidates.isEmpty() ? null : selectWindow(candidates, "html-token-coverage");
     }
 
+    private static WindowResult findBestOverlapChunk(List<NewChunk> chunks, String normalizedOld) {
+        Map<String, Integer> oldTokens = tokenFrequencies(normalizedOld);
+        NewChunk best = null;
+        double bestCoverage = 0.0;
+        boolean tied = false;
+        for (NewChunk chunk : chunks) {
+            double coverage = tokenMultisetCoverage(
+                    oldTokens,
+                    tokenFrequencies(normalizedMatchText(chunk.content())));
+            if (coverage > bestCoverage) {
+                best = chunk;
+                bestCoverage = coverage;
+                tied = false;
+            } else if (best != null && Double.compare(coverage, bestCoverage) == 0) {
+                tied = true;
+            }
+        }
+        if (best == null) {
+            return null;
+        }
+        return new WindowResult(
+                List.of(best),
+                "structural-best-overlap",
+                bestCoverage,
+                tied ? "earliest-window" : "none");
+    }
+
     private static WindowResult selectWindow(List<WindowCandidate> candidates, String matchMethod) {
         double bestCoverage = candidates.stream()
                 .mapToDouble(WindowCandidate::coverage)
@@ -252,6 +284,10 @@ class ReferenceRebinder {
         String filename = input.filename() == null ? "" : input.filename().toLowerCase(Locale.ROOT);
         return ("SEC_HTML".equals(input.format()) || "WEB_MD".equals(input.format()))
                 && (filename.endsWith(".html") || filename.endsWith(".htm"));
+    }
+
+    private static boolean structuralFallbackAllowed(RebindInput input) {
+        return "PDF".equals(input.format()) || "XLSX".equals(input.format()) || "XLS".equals(input.format());
     }
 
     private static void mergeTokenFrequencies(Map<String, Integer> target, Map<String, Integer> addition) {

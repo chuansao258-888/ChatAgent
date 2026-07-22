@@ -101,7 +101,7 @@ class RetrievalContractIntegrationTest {
                 chatSessionRepository, chatSessionFileRepository, agentKbRepository,
                 knowledgeBaseRepository, sessionSearcher, kbSearcher,
                 reranker, new com.yulong.chatagent.rag.retrieve.ParentAwareRetrievalFinalizer(),
-                3, 60, meterProvider);
+                3, 12, 60, meterProvider);
         RagService ragService = new RagService(mock(OllamaEmbeddingClient.class), resolver);
         CurrentTurnCitationHolder citationHolder = new CurrentTurnCitationHolder();
         SessionFileTools tools = new SessionFileTools(
@@ -196,7 +196,7 @@ class RetrievalContractIntegrationTest {
                 chatSessionRepository, chatSessionFileRepository, agentKbRepository,
                 knowledgeBaseRepository, sessionSearcher, kbSearcher,
                 reranker, new com.yulong.chatagent.rag.retrieve.ParentAwareRetrievalFinalizer(),
-                3, 60, meterProvider);
+                3, 12, 60, meterProvider);
         CurrentTurnCitationHolder citationHolder = new CurrentTurnCitationHolder();
         SessionFileTools tools = new SessionFileTools(
                 new RagService(mock(OllamaEmbeddingClient.class), resolver),

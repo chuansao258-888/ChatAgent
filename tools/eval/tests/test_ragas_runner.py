@@ -38,6 +38,15 @@ class RagasRunnerTest(unittest.TestCase):
     def test_default_ragas_metrics_match_one_run_b3_4_scope(self) -> None:
         self.assertEqual(("faithfulness", "factual_correctness"), RagasRunnerConfig(run_id="default-scope").metric_names)
 
+    def test_manifest_config_records_exact_ragas_and_scorer_identity(self) -> None:
+        config = RagasRunnerConfig(run_id="identity", metric_names=("factual_correctness",))
+        value = config.as_dict()
+        self.assertEqual("f1", value["scorerConfig"]["factualCorrectnessMode"])
+        self.assertEqual("low", value["scorerConfig"]["factualCorrectnessAtomicity"])
+        self.assertEqual("low", value["scorerConfig"]["factualCorrectnessCoverage"])
+        self.assertTrue(value["ragasVersion"])
+        self.assertEqual(64, len(value["scorerConfigFingerprint"]))
+
     def test_converts_v2_samples_to_ragas_records(self) -> None:
         sample = _sample("sample-1")
         records, converted, failures = to_ragas_records([sample], ("faithfulness", "context_precision"))
@@ -49,35 +58,16 @@ class RagasRunnerTest(unittest.TestCase):
         self.assertEqual(["doc-1"], records[0]["reference_context_ids"])
         self.assertIn("ragasRequiredFields", converted[0]["metadata"])
 
-    def test_zhipu_provider_uses_shared_eval_environment(self) -> None:
+    def test_provider_environment_supports_zai_and_deepseek(self) -> None:
         with mock.patch.dict(
             os.environ,
             {
-                "CHATAGENT_ZHIPUAI_API_KEY": "fake-zhipu-primary",
-                "CHATAGENT_ZHIPUAI_API_KEY_2": "fake-zhipu-secondary",
-                "CHATAGENT_ZAI_CODING_API_KEY": "fake-zai-key",
-                "CHATAGENT_DEEPSEEK_API_KEY": "fake-deepseek-key",
-                "CHATAGENT_ZHIPUAI_BASE_URL": "https://example.test/api/paas/v4",
-            },
-            clear=True,
-        ):
-            self.assertEqual("fake-zhipu-primary", _provider_api_key("zhipu"))
-            self.assertEqual("https://example.test/api/paas/v4", _provider_base_url("zhipu"))
-        with mock.patch.dict(os.environ, {"CHATAGENT_ZHIPUAI_API_KEY": "fake-zhipu-primary"}, clear=True):
-            self.assertEqual("https://open.bigmodel.cn/api/paas/v4", _provider_base_url("zhipu"))
-
-    def test_provider_priority_uses_second_zhipu_then_zai_then_deepseek(self) -> None:
-        with mock.patch.dict(
-            os.environ,
-            {
-                "CHATAGENT_ZHIPUAI_API_KEY_2": "fake-zhipu-secondary",
                 "CHATAGENT_ZAI_CODING_API_KEY": "fake-zai-key",
                 "CHATAGENT_DEEPSEEK_API_KEY": "fake-deepseek-key",
                 "CHATAGENT_ZAI_CODING_BASE_URL": "https://zai.example.test/api/paas/v4",
             },
             clear=True,
         ):
-            self.assertEqual("fake-zhipu-secondary", _provider_api_key("zhipu"))
             self.assertEqual("fake-zai-key", _provider_api_key("zai"))
             self.assertEqual("https://zai.example.test/api/paas/v4", _provider_base_url("zai"))
             self.assertEqual("fake-deepseek-key", _provider_api_key("deepseek"))
@@ -294,44 +284,7 @@ class RagasRunnerTest(unittest.TestCase):
             self.assertEqual(1, manifest["config"]["judgeMaxWorkers"])
             self.assertEqual(2.5, manifest["config"]["batchDelaySeconds"])
 
-    def test_cli_ragas_smoke_defaults_to_shared_zhipu_config(self) -> None:
-        sample = _sample("sample-1")
-        sample.pop("response")
-        with tempfile.TemporaryDirectory() as temp_dir:
-            temp_path = Path(temp_dir)
-            source_run = _write_source_run(temp_path / "source", [sample])
-
-            with mock.patch.dict(
-                os.environ,
-                {
-                    "CHATAGENT_ZHIPUAI_API_KEY": "fake-zhipu-key",
-                    "CHATAGENT_ZHIPUAI_BASE_URL": "https://example.test/api/paas/v4",
-                    "CHATAGENT_ZHIPUAI_MODEL": "glm-4.5-air",
-                },
-                clear=True,
-            ):
-                with contextlib.redirect_stdout(io.StringIO()):
-                    exit_code = run_eval.main(
-                        [
-                            "ragas-smoke",
-                            "--input-run-dir",
-                            str(source_run),
-                            "--output-root",
-                            str(temp_path / "out"),
-                            "--run-id",
-                            "cli-ragas-zhipu-defaults",
-                            "--metrics",
-                            "faithfulness",
-                        ]
-                    )
-
-            manifest = json.loads((temp_path / "out" / "cli-ragas-zhipu-defaults" / "manifest.json").read_text(encoding="utf-8"))
-            self.assertEqual(0, exit_code)
-            self.assertEqual("zhipu", manifest["config"]["judgeProvider"])
-            self.assertEqual("glm-4.5-air", manifest["config"]["judgeModel"])
-            self.assertEqual("https://example.test/api/paas/v4", manifest["config"]["judgeBaseUrl"])
-
-    def test_cli_ragas_smoke_defaults_to_zai_when_zhipu_keys_absent(self) -> None:
+    def test_cli_ragas_smoke_defaults_to_zai_when_deepseek_key_is_absent(self) -> None:
         sample = _sample("sample-1")
         sample.pop("response")
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -363,7 +316,7 @@ class RagasRunnerTest(unittest.TestCase):
             manifest = json.loads((temp_path / "out" / "cli-ragas-zai-defaults" / "manifest.json").read_text(encoding="utf-8"))
             self.assertEqual(0, exit_code)
             self.assertEqual("zai", manifest["config"]["judgeProvider"])
-            self.assertEqual("glm-5.2", manifest["config"]["judgeModel"])
+            self.assertEqual("glm-5.1", manifest["config"]["judgeModel"])
             self.assertEqual("https://api.z.ai/api/coding/paas/v4", manifest["config"]["judgeBaseUrl"])
 
     def test_nan_ragas_scores_are_serialized_as_null_with_failures(self) -> None:
@@ -611,15 +564,6 @@ class RagasRunnerTest(unittest.TestCase):
         )
         self.assertFalse(config.as_dict()["judgeThink"])
         self.assertEqual("ragas_default", config.as_dict()["judgeStructuredOutputMode"])
-
-    def test_zhipu_judge_uses_provider_thinking_enable_when_explicit(self) -> None:
-        config = RagasRunnerConfig(run_id="zhipu-think", judge_provider="zhipu", judge_think=True)
-
-        self.assertEqual(
-            {"temperature": 0.0, "max_tokens": 1024, "extra_body": {"thinking": {"type": "enabled"}}},
-            _judge_llm_kwargs(config),
-        )
-        self.assertTrue(config.as_dict()["judgeThink"])
 
     def test_ollama_judge_uses_native_json_schema_mode(self) -> None:
         import instructor

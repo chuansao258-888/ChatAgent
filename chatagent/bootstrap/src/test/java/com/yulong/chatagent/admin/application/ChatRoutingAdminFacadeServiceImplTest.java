@@ -117,7 +117,7 @@ class ChatRoutingAdminFacadeServiceImplTest {
         properties.getHealth().setFailureThreshold(1);
         properties.setCandidates(List.of(
                 candidate("deepseek-chat", "deepseek-chat", 10, false, "NONE"),
-                candidate("glm-4", "glm-4.6", 20, true, "ZHIPU_THINKING_FLAG")
+                candidate("glm-4", "glm-4.6", 20, true, "ANTHROPIC_THINKING")
         ));
         RoutingRuntimeOverridesStore overrides = new RoutingRuntimeOverridesStore();
         ModelHealthStore healthStore = new ModelHealthStore(properties);

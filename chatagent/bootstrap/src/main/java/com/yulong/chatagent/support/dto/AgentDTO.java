@@ -46,7 +46,6 @@ public class AgentDTO {
     public enum ModelType {
         DEEPSEEK_V4_FLASH("deepseek-v4-flash"),
         DEEPSEEK_V4_PRO("deepseek-v4-pro"),
-        GLM_5_2("glm-5.2"),
         GLM_4_7("glm-4.7"),
         /** Legacy values are kept so old request/DB payloads can still be parsed during migration. */
         DEEPSEEK_CHAT("deepseek-chat"),

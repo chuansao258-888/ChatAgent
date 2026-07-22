@@ -170,7 +170,7 @@ ChatAgent/
 | 领域 | 技术 |
 | --- | --- |
 | 后端 | Java 17, Spring Boot 3.5.8, Spring Web, WebFlux, Actuator |
-| AI Provider 层 | Spring AI BOM 1.1.0, DeepSeek 兼容配置, ZhipuAI 兼容配置 |
+| AI Provider 层 | Spring AI BOM 1.1.0, Z.AI Coding Anthropic/OpenAI 兼容客户端, DeepSeek 兼容兜底 |
 | 持久化 | PostgreSQL, MyBatis, Flyway |
 | 缓存与协调 | Redis, Caffeine, 会话保护锁, 分布式锁 |
 | 消息队列 | RabbitMQ, Spring AMQP, outbox, retry/DLQ |
@@ -276,8 +276,6 @@ $env:CHATAGENT_SECRETS_FILE='../docs/env_variables.txt'
 | `CHATAGENT_RABBITMQ_PASSWORD` | 凭据不同于本地 YAML 默认值时需要 | RabbitMQ 密码。 |
 | `CHATAGENT_DEEPSEEK_API_KEY` | 使用 DeepSeek 时需要 | Chat provider 凭据。 |
 | `CHATAGENT_ZAI_CODING_API_KEY` | 使用 Z.AI Coding 时需要 | Z.AI Coding Plan provider 凭据。 |
-| `CHATAGENT_ZHIPUAI_API_KEY` | 使用 ZhipuAI 时需要 | Chat/VLM provider 凭据。 |
-| `CHATAGENT_ZHIPUAI_API_KEY_2` | 评测可选 | 第二个 ZhipuAI provider 凭据。 |
 | `CHATAGENT_RAG_RERANKER_API_KEY` | reranker 需要鉴权时 | Reranker 凭据。 |
 | `CHATAGENT_RAG_VDP_MINERU_BEARER_TOKEN` | MinerU 需要鉴权时 | MinerU bearer token。 |
 | `CHATAGENT_MILVUS_PASSWORD` | 启用 Milvus 鉴权时 | Milvus 密码。 |

@@ -76,6 +76,12 @@ class V26AgentModelNormalizationPostgresIntegrationTest {
         assertThat(chatOptionInt(jdbcTemplate, "unchanged", "tokenBudget")).isEqualTo(256000);
         assertThat(templateChatOptionInt(jdbcTemplate, "template", "messageLength")).isEqualTo(120);
         assertThat(templateChatOptionInt(jdbcTemplate, "template", "tokenBudget")).isEqualTo(256000);
+
+        executeMigration(dataSource, "db/migration/V38__normalize_glm_5_1_model_id.sql");
+        assertThat(model(jdbcTemplate, "glm")).isEqualTo("glm-5.1");
+        assertThat(templateModel(jdbcTemplate, "template")).isEqualTo("glm-5.1");
+        assertThat(chatOptionInt(jdbcTemplate, "glm", "messageLength")).isEqualTo(120);
+        assertThat(chatOptionInt(jdbcTemplate, "glm", "tokenBudget")).isEqualTo(256000);
     }
 
     @Test
@@ -92,8 +98,9 @@ class V26AgentModelNormalizationPostgresIntegrationTest {
         executeMigration(dataSource, "db/migration/V28__upgrade_agent_primary_to_glm_5_2_1m.sql");
         executeMigration(dataSource, "db/migration/V29__normalize_glm_5_2_api_model_id.sql");
         executeMigration(dataSource, "db/migration/V30__raise_agent_context_window_for_glm_5_2.sql");
+        executeMigration(dataSource, "db/migration/V38__normalize_glm_5_1_model_id.sql");
 
-        assertThat(model(jdbcTemplate, "glm")).isEqualTo("glm-5.2");
+        assertThat(model(jdbcTemplate, "glm")).isEqualTo("glm-5.1");
         assertThat(chatOptionInt(jdbcTemplate, "glm", "messageLength")).isEqualTo(120);
         assertThat(chatOptionInt(jdbcTemplate, "glm", "tokenBudget")).isEqualTo(256000);
     }

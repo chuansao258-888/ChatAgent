@@ -32,7 +32,7 @@ public class CapacityStubChatModelRouter extends ChatModelRouter {
     public CapacityStubChatModelRouter(ChatClientRegistry chatClientRegistry, CapacityTestProperties properties) {
         // The registry + default model satisfy the parent constructor; the stub
         // overrides route(...) regardless of the requested model id.
-        super(chatClientRegistry, "glm-5.2");
+        super(chatClientRegistry, "glm-5.1");
         this.stubChatClient = ChatClient.create(new CapacityStubChatModel(
                 properties.getMockTtftMs(), properties.getMockStreamTotalMs()));
     }

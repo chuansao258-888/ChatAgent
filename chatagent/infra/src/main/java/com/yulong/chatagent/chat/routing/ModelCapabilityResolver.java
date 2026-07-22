@@ -11,7 +11,7 @@ import java.util.Optional;
  *
  * <p>判定优先级：YAML/运行时 override 的显式 {@code supports-thinking} 最高，其次是配置了
  * 非 NONE 的 thinking-strategy，再次从 provider binding 读取能力，最后按 spring-client-key
- * 名称（glm/zhipu/reasoner）兜底推断。这样既尊重业务显式配置，也能适配尚未接入
+ * 名称（glm/reasoner）兜底推断。这样既尊重业务显式配置，也能适配尚未接入
  * providerRegistry 的新模型。</p>
  */
 @Component
@@ -54,7 +54,6 @@ public class ModelCapabilityResolver {
         // 最后才按 key 名称兜底推断，适配未来未接入 providerRegistry 的模型 key。
         String normalized = key.toLowerCase(Locale.ROOT);
         return normalized.contains("glm")
-                || normalized.contains("zhipu")
                 || normalized.contains("reasoner");
     }
 }

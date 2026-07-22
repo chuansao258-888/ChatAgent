@@ -29,9 +29,6 @@ import org.springframework.boot.autoconfigure.jdbc.DataSourceAutoConfiguration;
 import org.springframework.boot.autoconfigure.jdbc.JdbcTemplateAutoConfiguration;
 import org.springframework.ai.model.anthropic.autoconfigure.AnthropicChatAutoConfiguration;
 import org.springframework.ai.model.deepseek.autoconfigure.DeepSeekChatAutoConfiguration;
-import org.springframework.ai.model.zhipuai.autoconfigure.ZhiPuAiChatAutoConfiguration;
-import org.springframework.ai.model.zhipuai.autoconfigure.ZhiPuAiEmbeddingAutoConfiguration;
-import org.springframework.ai.model.zhipuai.autoconfigure.ZhiPuAiImageAutoConfiguration;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
@@ -158,7 +155,7 @@ class ChatRoutingAdminControllerJwtIntegrationTest {
                                   "enabled": true,
                                   "priority": 30,
                                   "supportsThinking": true,
-                                  "thinkingStrategy": "ZHIPU_THINKING_FLAG",
+                                  "thinkingStrategy": "ANTHROPIC_THINKING",
                                   "thinkingModel": "glm-4.6"
                                 }
                                 """))
@@ -170,7 +167,7 @@ class ChatRoutingAdminControllerJwtIntegrationTest {
                         && Boolean.TRUE.equals(request.getEnabled())
                         && Integer.valueOf(30).equals(request.getPriority())
                         && Boolean.TRUE.equals(request.getSupportsThinking())
-                        && "ZHIPU_THINKING_FLAG".equals(request.getThinkingStrategy())
+                        && "ANTHROPIC_THINKING".equals(request.getThinkingStrategy())
                         && "glm-4.6".equals(request.getThinkingModel())
         ));
     }
@@ -208,10 +205,7 @@ class ChatRoutingAdminControllerJwtIntegrationTest {
             RedisRepositoriesAutoConfiguration.class,
             RabbitAutoConfiguration.class,
             AnthropicChatAutoConfiguration.class,
-            DeepSeekChatAutoConfiguration.class,
-            ZhiPuAiChatAutoConfiguration.class,
-            ZhiPuAiEmbeddingAutoConfiguration.class,
-            ZhiPuAiImageAutoConfiguration.class
+            DeepSeekChatAutoConfiguration.class
     })
     @Import({
             ChatRoutingAdminController.class,

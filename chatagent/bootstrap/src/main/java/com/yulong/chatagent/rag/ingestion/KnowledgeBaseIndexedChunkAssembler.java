@@ -119,13 +119,16 @@ public class KnowledgeBaseIndexedChunkAssembler {
                                         String content,
                                         Map<String, Object> metadata) {
         if (isParentChild(chunk)) {
+            // Raw Child first so the model's unavoidable hard boundary preserves evidence
+            // before generated context. Order is fixed by RAG-RR-AC-002:
+            // Content → Document → Section → Location → Context prefix → Document context.
             List<String> parts = new ArrayList<>();
+            addLabeled(parts, "Content", content);
             addLabeled(parts, "Document", resolveDocumentName(document));
             addLabeled(parts, "Section", resolveSectionPath(metadata));
             addLabeled(parts, "Location", chunk.getSourceLocator());
-            addLabeled(parts, "Document context", chunk.getDocumentContext());
             addLabeled(parts, "Context prefix", chunk.getContextPrefix());
-            addLabeled(parts, "Content", content);
+            addLabeled(parts, "Document context", chunk.getDocumentContext());
             return String.join(System.lineSeparator() + System.lineSeparator(), parts);
         }
 

@@ -28,9 +28,6 @@ ENV_REQUIREMENTS = {
     "databasePassword": {"variables": ("CHATAGENT_DB_PASSWORD",), "required": True},
     "ragasJudgeApiKey": {
         "variables": (
-            "CHATAGENT_ZHIPUAI_API_KEY",
-            "CHATAGENT_ZHIPUAI_API_KEY_2",
-            "CHATAGENT_ZHIPUAI_SECONDARY_API_KEY",
             "CHATAGENT_ZAI_CODING_API_KEY",
             "CHATAGENT_ZAI_API_KEY",
             "CHATAGENT_EVAL_RAGAS_LLM_API_KEY",
@@ -40,9 +37,6 @@ ENV_REQUIREMENTS = {
     },
     "answerLlmApiKey": {
         "variables": (
-            "CHATAGENT_ZHIPUAI_API_KEY",
-            "CHATAGENT_ZHIPUAI_API_KEY_2",
-            "CHATAGENT_ZHIPUAI_SECONDARY_API_KEY",
             "CHATAGENT_ZAI_CODING_API_KEY",
             "CHATAGENT_ZAI_API_KEY",
             "CHATAGENT_EVAL_ANSWER_LLM_API_KEY",

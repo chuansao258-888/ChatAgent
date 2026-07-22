@@ -15,20 +15,20 @@ class ModelSelectorTest {
     @Test
     void shouldSelectConfiguredAgentPrimaryBeforeFallback() {
         ChatRoutingProperties properties = new ChatRoutingProperties();
-        properties.setAgentPrimaryModel("glm-5.2");
+        properties.setAgentPrimaryModel("glm-5.1");
         properties.setAgentFallbackModel("deepseek-v4-flash");
         properties.setCandidates(List.of(
                 candidate("deepseek-v4-flash", "deepseek-v4-flash", 1, true),
-                candidate("glm-5.2", "glm-5.2", 99, true),
+                candidate("glm-5.1", "glm-5.1", 99, true),
                 candidate("third", "third", 0, true)
         ));
 
         ChatClient glmClient = mock(ChatClient.class);
         ChatClient deepseekClient = mock(ChatClient.class);
         ChatClientRegistry registry = mock(ChatClientRegistry.class);
-        when(registry.supports("glm-5.2")).thenReturn(true);
+        when(registry.supports("glm-5.1")).thenReturn(true);
         when(registry.supports("deepseek-v4-flash")).thenReturn(true);
-        when(registry.getRequired("glm-5.2")).thenReturn(glmClient);
+        when(registry.getRequired("glm-5.1")).thenReturn(glmClient);
         when(registry.getRequired("deepseek-v4-flash")).thenReturn(deepseekClient);
 
         ModelSelector selector = new ModelSelector(
@@ -41,7 +41,7 @@ class ModelSelectorTest {
 
         assertThat(targets)
                 .extracting(ModelTarget::id)
-                .containsExactly("glm-5.2", "deepseek-v4-flash");
+                .containsExactly("glm-5.1", "deepseek-v4-flash");
         assertThat(targets.get(0).chatClient()).isSameAs(glmClient);
         assertThat(targets.get(1).chatClient()).isSameAs(deepseekClient);
     }
@@ -49,18 +49,18 @@ class ModelSelectorTest {
     @Test
     void shouldDropConfiguredCandidateWhenRegisteredBeanKeyDoesNotExist() {
         ChatRoutingProperties properties = new ChatRoutingProperties();
-        properties.setAgentPrimaryModel("glm-5.2");
+        properties.setAgentPrimaryModel("glm-5.1");
         properties.setAgentFallbackModel("deepseek-v4-flash");
         properties.setCandidates(List.of(
-                candidate("glm-5.2", "glm-5.2", 10, true),
+                candidate("glm-5.1", "glm-5.1", 10, true),
                 candidate("deepseek-v4-flash", "missing-client", 20, true)
         ));
 
         ChatClient glmClient = mock(ChatClient.class);
         ChatClientRegistry registry = mock(ChatClientRegistry.class);
-        when(registry.supports("glm-5.2")).thenReturn(true);
+        when(registry.supports("glm-5.1")).thenReturn(true);
         when(registry.supports("missing-client")).thenReturn(false);
-        when(registry.getRequired("glm-5.2")).thenReturn(glmClient);
+        when(registry.getRequired("glm-5.1")).thenReturn(glmClient);
 
         ModelSelector selector = new ModelSelector(
                 properties,
@@ -70,16 +70,16 @@ class ModelSelectorTest {
 
         assertThat(selector.selectChatCandidates(false))
                 .extracting(ModelTarget::id)
-                .containsExactly("glm-5.2");
+                .containsExactly("glm-5.1");
     }
 
     @Test
     void shouldApplyRuntimeOverridesBeforeFilteringAndThinkingChecksWithoutReorderingThirdModel() {
         ChatRoutingProperties properties = new ChatRoutingProperties();
-        properties.setAgentPrimaryModel("glm-5.2");
+        properties.setAgentPrimaryModel("glm-5.1");
         properties.setAgentFallbackModel("deepseek-v4-flash");
         properties.setCandidates(List.of(
-                candidate("glm-5.2", "glm-5.2", 30, true),
+                candidate("glm-5.1", "glm-5.1", 30, true),
                 candidate("deepseek-v4-flash", "deepseek-v4-flash", 20, false),
                 candidate("third", "third", 1, true)
         ));
@@ -98,7 +98,7 @@ class ModelSelectorTest {
                 "MODEL_OVERRIDE",
                 "deepseek-v4-pro"));
         overrides.upsert(new RoutingRuntimeOverridesStore.CandidateOverride(
-                "glm-5.2",
+                "glm-5.1",
                 false,
                 null,
                 null,
@@ -136,21 +136,21 @@ class ModelSelectorTest {
     @Test
     void shouldUseSameConfiguredPairForDeepThinking() {
         ChatRoutingProperties properties = new ChatRoutingProperties();
-        properties.setAgentPrimaryModel("glm-5.2");
+        properties.setAgentPrimaryModel("glm-5.1");
         properties.setAgentFallbackModel("deepseek-v4-flash");
         properties.setDeepThinkingModel("third");
         properties.setCandidates(List.of(
                 candidate("third", "third", 1, true),
-                candidate("glm-5.2", "glm-5.2", 10, true),
+                candidate("glm-5.1", "glm-5.1", 10, true),
                 candidate("deepseek-v4-flash", "deepseek-v4-flash", 20, true)
         ));
 
         ChatClient glmClient = mock(ChatClient.class);
         ChatClient deepseekClient = mock(ChatClient.class);
         ChatClientRegistry registry = mock(ChatClientRegistry.class);
-        when(registry.supports("glm-5.2")).thenReturn(true);
+        when(registry.supports("glm-5.1")).thenReturn(true);
         when(registry.supports("deepseek-v4-flash")).thenReturn(true);
-        when(registry.getRequired("glm-5.2")).thenReturn(glmClient);
+        when(registry.getRequired("glm-5.1")).thenReturn(glmClient);
         when(registry.getRequired("deepseek-v4-flash")).thenReturn(deepseekClient);
 
         ModelSelector selector = new ModelSelector(
@@ -161,7 +161,7 @@ class ModelSelectorTest {
 
         assertThat(selector.selectChatCandidates(true))
                 .extracting(ModelTarget::id)
-                .containsExactly("glm-5.2", "deepseek-v4-flash");
+                .containsExactly("glm-5.1", "deepseek-v4-flash");
     }
 
     private static ModelCapabilityResolver capabilityResolver(boolean supportsThinking) {

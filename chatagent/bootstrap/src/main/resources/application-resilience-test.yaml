@@ -6,9 +6,13 @@ spring: # Groups spring configuration.
     deepseek: # Groups deepseek configuration.
       api-key: REDACTED_API_KEY # Sets api key for ai deepseek.
       base-url: http://127.0.0.1:8890 # Sets the service endpoint for ai deepseek.
-    zhipuai: # Groups zhipuai configuration.
-      api-key: REDACTED_API_KEY # Sets api key for ai zhipuai.
-      base-url: http://127.0.0.1:8890 # Sets the service endpoint for ai zhipuai.
+    openai: # Configures the manually constructed OpenAI-compatible VLM client.
+      api-key: REDACTED_API_KEY # Supplies a test-only placeholder credential.
+      base-url: http://127.0.0.1:8890/api/coding/paas/v4 # Keeps the exact Coding endpoint shape on loopback.
+      chat: # Groups chat configuration.
+        completions-path: /chat/completions # Completes the exact OpenAI-compatible path.
+        options: # Groups options configuration.
+          model: glm-4.6v-flash # Keeps the production VLM model identity.
 
 chat: # Groups chat configuration.
   routing: # Groups routing configuration.

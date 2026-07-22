@@ -20,6 +20,7 @@ from chatagent_eval.control_analysis import (
     _rows_by_control,
     _metric_value,
     compute_citation_support_recall,
+    oracle_citation_summary,
     compute_control_deltas,
     control_delta_matrix,
     compute_token_summary,
@@ -377,6 +378,35 @@ class TestCitationSupport(unittest.TestCase):
 
     def test_missing_full_rag_rows_returns_none(self):
         self.assertIsNone(compute_citation_support_recall([_answer_row("a", NO_RAG)]))
+
+    def test_oracle_citation_uses_fixed_denominator_and_no_marker_is_a_miss(self):
+        hit = _answer_row("a", FULL_RAG)
+        hit["metadata"]["citations"] = [{
+            "sourceChunkId": "chunk-a",
+            "sourceLocator": "Page 1",
+            "marker": "[1]",
+            "valid": True,
+            "supported": True,
+        }]
+        miss = _answer_row("b", FULL_RAG)
+        miss["metadata"]["citations"] = []
+        summary = oracle_citation_summary([hit, miss], expected_rows=3)
+        self.assertEqual(1 / 3, summary["oracleCitationHitRate"])
+        self.assertEqual(1, summary["rowsWithoutCitation"])
+        self.assertFalse(summary["complete"])
+
+    def test_oracle_citation_rejects_missing_locator(self):
+        row = _answer_row("a", FULL_RAG)
+        row["metadata"]["citations"] = [{
+            "sourceChunkId": "chunk-a",
+            "marker": "[1]",
+            "valid": False,
+            "supported": False,
+            "invalidReason": "missing_source_locator",
+        }]
+        summary = oracle_citation_summary([row], expected_rows=1)
+        self.assertEqual(1, summary["invalidCitationCount"])
+        self.assertFalse(summary["complete"])
 
 
 # ── Promotion gates ─────────────────────────────────────────────────────────

@@ -32,7 +32,7 @@ class AgentConverterTest {
 
         Agent entity = converter.toEntity(dto);
 
-        assertThat(entity.getModel()).isEqualTo("glm-5.2");
+        assertThat(entity.getModel()).isEqualTo("glm-5.1");
     }
 
     @Test
@@ -48,7 +48,7 @@ class AgentConverterTest {
 
         AgentDTO dto = converter.toDTO(legacy);
 
-        assertThat(dto.getModel()).isEqualTo(AgentDTO.ModelType.GLM_5_2);
+        assertThat(dto.getModel()).isEqualTo(AgentDTO.ModelType.GLM_5_1);
     }
 
     @Test
@@ -61,7 +61,7 @@ class AgentConverterTest {
 
         AgentDTO dto = converter.toDTO(request);
 
-        assertThat(dto.getModel()).isEqualTo(AgentDTO.ModelType.GLM_5_2);
+        assertThat(dto.getModel()).isEqualTo(AgentDTO.ModelType.GLM_5_1);
     }
 
     @Test
@@ -79,6 +79,6 @@ class AgentConverterTest {
         converter.updateDTOFromRequest(dto, request);
 
         assertThat(dto.getName()).isEqualTo("New");
-        assertThat(dto.getModel()).isEqualTo(AgentDTO.ModelType.GLM_5_2);
+        assertThat(dto.getModel()).isEqualTo(AgentDTO.ModelType.GLM_5_1);
     }
 }

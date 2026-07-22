@@ -8,6 +8,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.prompt.Prompt;
+import org.springframework.ai.openai.OpenAiChatOptions;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
@@ -95,6 +96,28 @@ class VlmVdpEngineTest {
         assertThat(result.metadata()).containsEntry("visualType", "TABLE");
         assertThat(result.metadata()).containsEntry("interpretiveNote", "Simple table");
         assertThat(result.metadata()).containsEntry("modelId", "glm-4.6v-flash");
+    }
+
+    @Test
+    void shouldBuildOpenAiCompatibleVlmOptions() {
+        AtomicReference<Prompt> capturedPrompt = new AtomicReference<>();
+        when(chatModelRouter.route("glm-4.6v-flash")).thenReturn(chatClient);
+        doAnswer(invocation -> {
+            capturedPrompt.set(invocation.getArgument(0));
+            return requestSpec;
+        }).when(chatClient).prompt(any(Prompt.class));
+        when(requestSpec.call()).thenReturn(responseSpec);
+        when(responseSpec.content()).thenReturn("{\"markdown\":\"visible text\",\"visualType\":\"IMAGE\"}");
+
+        VlmVdpEngine engine = new VlmVdpEngine(
+                TestPromptLoader.create(), chatModelRouter, new ObjectMapper(), properties,
+                cacheServiceWithoutRedis(), executor);
+
+        assertThat(engine.parsePage(imageSupplier(), "png", new VdpOptions(false, "en", null)).status())
+                .isEqualTo(VdpPageStatus.SUCCESS);
+        assertThat(capturedPrompt.get().getOptions()).isInstanceOfSatisfying(
+                OpenAiChatOptions.class,
+                options -> assertThat(options.getModel()).isEqualTo("glm-4.6v-flash"));
     }
 
     @Test

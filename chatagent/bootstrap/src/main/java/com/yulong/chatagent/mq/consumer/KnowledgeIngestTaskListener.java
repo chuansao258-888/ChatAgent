@@ -96,9 +96,8 @@ public class KnowledgeIngestTaskListener extends AbstractRetryingMqConsumer<Know
                 || !StringUtils.hasText(payload.ingestionRevision())) {
             throw new IllegalArgumentException("Invalid knowledge ingest payload");
         }
-        // PHASE-01 (RAG-DEC-025 / RAG-AC-024): a stale-revision, missing or deleted task is
-        // ACK + SKIP — return without invoking ingestion. The newer revision or the delete
-        // is the authoritative state; replaying an old task must not overwrite it.
+        // A stale-revision, missing or deleted task is ACK + SKIP. The newer revision or
+        // delete is authoritative, so replaying an old task must not invoke ingestion.
         KnowledgeDocumentDTO knowledgeDocument = knowledgeDocumentRepository.findById(payload.documentId());
         if (knowledgeDocument == null) {
             log.info("Knowledge ingest task skipped (document missing): eventId={}, documentId={}",
@@ -119,8 +118,8 @@ public class KnowledgeIngestTaskListener extends AbstractRetryingMqConsumer<Know
                     identity.eventId(), payload.documentId(), payload.ingestionRevision(), knowledgeDocument.getIngestionRevision());
             return;
         }
-        // PHASE-01: cleanup is owned by the ingestion state owner under a revision-scoped
-        // replace; the transport layer no longer deletes chunks/index before ingestion.
+        // Cleanup belongs to the ingestion state owner under a revision-scoped replace;
+        // the transport layer never deletes chunks or index rows before ingestion.
         knowledgeDocumentIngestionService.ingestSync(payload.knowledgeBaseId(), knowledgeDocument);
         log.info("Knowledge ingest task processed: eventId={}, documentId={}, revision={}",
                 identity.eventId(), payload.documentId(), payload.ingestionRevision());

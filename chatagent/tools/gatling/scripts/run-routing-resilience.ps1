@@ -22,7 +22,7 @@ $env:Path = "$env:JAVA_HOME\bin;$env:Path"
 $env:SPRING_PROFILES_ACTIVE = 'resilience-test'
 $env:SPRING_AI_ANTHROPIC_BASE_URL = $FixtureBaseUrl
 $env:SPRING_AI_DEEPSEEK_BASE_URL = $FixtureBaseUrl
-$env:SPRING_AI_ZHIPUAI_BASE_URL = $FixtureBaseUrl
+$env:SPRING_AI_OPENAI_BASE_URL = "$FixtureBaseUrl/api/coding/paas/v4"
 $env:CHAT_ROUTING_HEALTH_FAILURE_THRESHOLD = '4'
 $env:CHAT_ROUTING_HEALTH_OPEN_DURATION_MS = '5000'
 $env:CHAT_ROUTING_HEALTH_HALF_OPEN_FLIGHT_TIMEOUT_MS = '5000'
@@ -113,13 +113,13 @@ try {
     $lateCalls = @($primaryScenarioCalls | Where-Object scenario -eq 'late').Count
     $errorCalls = @($primaryScenarioCalls | Where-Object scenario -eq 'error').Count
     $successCalls = @($primaryScenarioCalls | Where-Object scenario -in @('success', 'slow-success')).Count
-    $opened = Get-ChatAgentMetricValue $port 'chatagent.llm.circuit.events' @('model:glm-5.2', 'event:opened')
-    $halfOpen = Get-ChatAgentMetricValue $port 'chatagent.llm.circuit.events' @('model:glm-5.2', 'event:half_open')
-    $probeAdmitted = Get-ChatAgentMetricValue $port 'chatagent.llm.circuit.events' @('model:glm-5.2', 'event:half_open_probe_admitted')
-    $closed = Get-ChatAgentMetricValue $port 'chatagent.llm.circuit.events' @('model:glm-5.2', 'event:closed')
-    $reopened = Get-ChatAgentMetricValue $port 'chatagent.llm.circuit.events' @('model:glm-5.2', 'event:reopened')
-    $deniedOpen = Get-ChatAgentMetricValue $port 'chatagent.llm.circuit.decisions' @('model:glm-5.2', 'decision:denied_open')
-    $deniedHalfOpen = Get-ChatAgentMetricValue $port 'chatagent.llm.circuit.decisions' @('model:glm-5.2', 'decision:denied_half_open')
+    $opened = Get-ChatAgentMetricValue $port 'chatagent.llm.circuit.events' @('model:glm-5.1', 'event:opened')
+    $halfOpen = Get-ChatAgentMetricValue $port 'chatagent.llm.circuit.events' @('model:glm-5.1', 'event:half_open')
+    $probeAdmitted = Get-ChatAgentMetricValue $port 'chatagent.llm.circuit.events' @('model:glm-5.1', 'event:half_open_probe_admitted')
+    $closed = Get-ChatAgentMetricValue $port 'chatagent.llm.circuit.events' @('model:glm-5.1', 'event:closed')
+    $reopened = Get-ChatAgentMetricValue $port 'chatagent.llm.circuit.events' @('model:glm-5.1', 'event:reopened')
+    $deniedOpen = Get-ChatAgentMetricValue $port 'chatagent.llm.circuit.decisions' @('model:glm-5.1', 'decision:denied_open')
+    $deniedHalfOpen = Get-ChatAgentMetricValue $port 'chatagent.llm.circuit.decisions' @('model:glm-5.1', 'decision:denied_half_open')
     $userMessages = Invoke-ChatAgentSqlScalar "SELECT COUNT(*) FROM chat_message WHERE session_id IN ($sessionLiterals) AND role='user';"
     $assistantMessages = Invoke-ChatAgentSqlScalar "SELECT COUNT(*) FROM chat_message WHERE session_id IN ($sessionLiterals) AND role='assistant';"
     $lateLeaks = Invoke-ChatAgentSqlScalar "SELECT COUNT(*) FROM chat_message WHERE session_id IN ($sessionLiterals) AND content LIKE '%PRIMARY-LATE-LEAK%';"

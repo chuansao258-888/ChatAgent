@@ -6,15 +6,11 @@ import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.ai.deepseek.DeepSeekChatModel;
 import org.springframework.ai.deepseek.api.DeepSeekApi;
 import org.springframework.ai.model.ModelOptionsUtils;
-import org.springframework.ai.zhipuai.ZhiPuAiChatModel;
-import org.springframework.ai.zhipuai.api.ZhiPuAiApi;
-import org.springframework.http.HttpHeaders;
 import org.springframework.stereotype.Component;
 import org.springframework.util.CollectionUtils;
 import org.springframework.util.StringUtils;
 import org.springframework.web.reactive.function.client.WebClient;
 import reactor.core.Disposable;
-import reactor.core.publisher.Mono;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
@@ -28,7 +24,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * 基于厂商原始 SSE 的流式通道（DeepSeek / 智谱）。
+ * 基于 DeepSeek 原始 SSE 的流式通道。
  *
  * <p>当候选在 provider binding 中存在时，直接解析原始 SSE，把正文、thinking 和工具调用分片转换成
  * 路由层统一的 StreamCallback 事件；找不到 binding 时返回 empty，让外层回退到 ReactiveStreamAdapter
@@ -94,13 +90,9 @@ public class ProviderDirectStreamSupport {
                               StreamCallback callback,
                               ChatRoutingProperties.CandidateConfig candidate,
                               boolean deepThinking) {
-        // ProviderBinding 是 sealed interface，目前只允许 DeepSeekBinding 和 ZhiPuAiBinding。
-        // 这里根据实际 binding 类型选择对应厂商的原始 SSE 实现。
+        // ProviderBinding 当前只允许 DeepSeekBinding。
         if (binding instanceof ChatModelProviderRegistry.DeepSeekBinding deepSeekBinding) {
             return submitDeepSeek(deepSeekBinding, prompt, callback, candidate, deepThinking);
-        }
-        if (binding instanceof ChatModelProviderRegistry.ZhiPuAiBinding zhiPuAiBinding) {
-            return submitZhiPu(zhiPuAiBinding, prompt, callback);
         }
         throw new IllegalStateException("Unsupported provider binding: " + binding.providerType());
     }
@@ -173,43 +165,6 @@ public class ProviderDirectStreamSupport {
         return candidate != null && "MODEL_OVERRIDE".equalsIgnoreCase(candidate.getThinkingStrategy());
     }
 
-    private Disposable submitZhiPu(ChatModelProviderRegistry.ZhiPuAiBinding binding,
-                                   Prompt prompt,
-                                   StreamCallback callback) {
-        // 智谱路径和 DeepSeek 一样，也复用 Spring AI 的请求构造逻辑来生成 stream=true 请求体。
-        Prompt requestPrompt = buildRequestPrompt(binding.chatModel(), prompt);
-        ZhiPuAiApi.ChatCompletionRequest request = createRequest(binding.chatModel(), requestPrompt,
-                ZhiPuAiApi.ChatCompletionRequest.class);
-        // 复用 Spring AI ZhiPuAiApi 内部 WebClient，保持 base-url、底层配置和普通 ChatClient 一致。
-        WebClient webClient = readField(binding.api(), "webClient", WebClient.class);
-        // 智谱的 chat completions 路径是固定字段 completionsPath，不需要像 DeepSeek 那样根据 request 计算 endpoint。
-        String completionsPath = readField(binding.api(), "completionsPath", String.class);
-        RawToolCallAccumulator toolCalls = new RawToolCallAccumulator();
-        RawSseStreamHandle handle = new RawSseStreamHandle(binding.springClientKey(), binding.providerType());
-        StreamCallback guardedCallback = new CancellationAwareStreamCallback(callback, handle);
-        log.debug("Using raw ZhiPu SSE parser for modelKey={}, endpoint={}", binding.springClientKey(), completionsPath);
-        Disposable upstream = webClient.post()
-                .uri(completionsPath)
-                // 智谱的 Authorization header 由 ZhiPuAiApi 内部 addDefaultHeadersIfMissing 补齐。
-                // 这里用反射调用它，避免重新实现鉴权细节。
-                .headers(headers -> invokeVoid(binding.api(), "addDefaultHeadersIfMissing",
-                        new Class<?>[]{HttpHeaders.class}, headers))
-                .body(Mono.just(request), ZhiPuAiApi.ChatCompletionRequest.class)
-                .retrieve()
-                .bodyToFlux(String.class)
-                .takeUntil(this::containsDoneSignal)
-                .subscribe(
-                        raw -> dispatchZhiPuRawSse(raw, toolCalls, guardedCallback, binding.springClientKey()),
-                        guardedCallback::onError,
-                        () -> {
-                            toolCalls.flush(guardedCallback);
-                            guardedCallback.onComplete();
-                        }
-                );
-        handle.setUpstream(upstream);
-        return handle;
-    }
-
     private void dispatchDeepSeekRawSse(String raw,
                                         RawToolCallAccumulator toolCalls,
                                         StreamCallback callback,
@@ -227,23 +182,6 @@ public class ProviderDirectStreamSupport {
             // 只要成功解析到一个有效 chunk，就通知首包等待器：模型已经开始响应。
             callback.onSignal();
             dispatchDeepSeekChunk(chunk, toolCalls, callback);
-        }
-    }
-
-    private void dispatchZhiPuRawSse(String raw,
-                                     RawToolCallAccumulator toolCalls,
-                                     StreamCallback callback,
-                                     String modelKey) {
-        // 智谱 raw SSE 的处理流程和 DeepSeek 一致，只是 JSON 目标类型换成 ZhiPuAi 的 chunk。
-        for (String payload : extractSsePayloads(raw)) {
-            if (SSE_DONE.equals(payload)) {
-                break;
-            }
-            ZhiPuAiApi.ChatCompletionChunk chunk = parseRawChunk(
-                    payload, ZhiPuAiApi.ChatCompletionChunk.class,
-                    ChatModelProviderRegistry.ProviderType.ZHIPU_AI, modelKey);
-            callback.onSignal();
-            dispatchZhiPuChunk(chunk, toolCalls, callback);
         }
     }
 
@@ -284,39 +222,6 @@ public class ProviderDirectStreamSupport {
         }
     }
 
-    private void dispatchZhiPuChunk(ZhiPuAiApi.ChatCompletionChunk chunk,
-                                    RawToolCallAccumulator toolCalls,
-                                    StreamCallback callback) {
-        if (chunk == null || CollectionUtils.isEmpty(chunk.choices())) {
-            return;
-        }
-        for (ZhiPuAiApi.ChatCompletionChunk.ChunkChoice choice : chunk.choices()) {
-            // 智谱的 chunk 结构和 DeepSeek 类似，也通过 delta 表达当前增量。
-            ZhiPuAiApi.ChatCompletionMessage delta = choice.delta();
-            if (delta == null) {
-                continue;
-            }
-            if (StringUtils.hasText(delta.content())) {
-                callback.onContent(delta.content());
-            }
-            if (StringUtils.hasText(delta.reasoningContent())) {
-                callback.onThinking(delta.reasoningContent());
-            }
-            if (!CollectionUtils.isEmpty(delta.toolCalls())) {
-                // 智谱这里没有使用 index 归组，传 null 后会由 id 或 activeKey 兜底区分工具调用分片。
-                delta.toolCalls().forEach(toolCall ->
-                        toolCalls.merge(null,
-                                toolCall.id(),
-                                toolCall.type(),
-                                toolCall.function() == null ? null : toolCall.function().name(),
-                                toolCall.function() == null ? null : toolCall.function().arguments()));
-            }
-            if (isToolCallFinish(choice.finishReason())) {
-                toolCalls.flush(callback);
-            }
-        }
-    }
-
 
     private Prompt buildRequestPrompt(Object chatModel, Prompt prompt) {
         // Spring AI 的 ChatModel 内部会把默认 options 和当前 Prompt 合并成真正请求用的 Prompt。
@@ -351,15 +256,6 @@ public class ProviderDirectStreamSupport {
             Throwable cause = e.getCause() == null ? e : e.getCause();
             throw new ProviderDirectStreamUnavailableException("Provider stream method failed: " + methodName, cause);
         }
-    }
-
-    private void invokeVoid(Object target,
-                            String methodName,
-                            Class<?>[] parameterTypes,
-                            Object... args) {
-        // 专门表达“调用一个没有业务返回值的方法”。
-        // 当前用于调用 ZhiPuAiApi.addDefaultHeadersIfMissing(headers) 来补鉴权头。
-        invoke(target, methodName, parameterTypes, Void.class, args);
     }
 
     private <T> T readField(Object target, String fieldName, Class<T> expectedType) {

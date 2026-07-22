@@ -64,7 +64,7 @@ class DefaultAgentRuntimeContextLoaderTest {
     @BeforeEach
     void setUp() {
         chatRoutingProperties = new ChatRoutingProperties();
-        chatRoutingProperties.setAgentPrimaryModel("glm-5.2");
+        chatRoutingProperties.setAgentPrimaryModel("glm-5.1");
         loader = new DefaultAgentRuntimeContextLoader(
                 TestPromptLoader.create(),
                 agentDefinitionLoader,
@@ -115,7 +115,7 @@ class DefaultAgentRuntimeContextLoaderTest {
                 .isLessThan(systemPrompt.indexOf("[Intent Routing Context]"));
         assertThat(systemPrompt.indexOf("[Intent Routing Context]"))
                 .isLessThan(systemPrompt.indexOf("[Session Context]"));
-        assertThat(context.model()).isEqualTo("glm-5.2");
+        assertThat(context.model()).isEqualTo("glm-5.1");
     }
 
     @Test

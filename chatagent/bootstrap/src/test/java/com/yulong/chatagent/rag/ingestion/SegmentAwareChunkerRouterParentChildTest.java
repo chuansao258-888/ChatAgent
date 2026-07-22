@@ -149,7 +149,7 @@ class SegmentAwareChunkerRouterParentChildTest {
         assertThatThrownBy(() -> router.chunkParentChild(
                 "rev-1", RagSourceType.KNOWLEDGE_BASE, "kb-1", "doc-1", pageSegments))
                 .isInstanceOf(UnsupportedOperationException.class)
-                .hasMessageContaining("current phase");
+                .hasMessageContaining("unsupported for the supplied parser provenance");
     }
 
     @Test
@@ -161,19 +161,21 @@ class SegmentAwareChunkerRouterParentChildTest {
                         Map.of(
                                 "docType", "pdf",
                                 "contentFormat", "MARKDOWN",
-                                "engineId", "mineru",
-                                "pageState", "PARSED",
-                                "vdpStatus", "SUCCESS",
-                                "pageLlmFallback", false)),
+                                 "engineId", "mineru",
+                                 "pageState", "PARSED",
+                                 "vdpStatus", "SUCCESS",
+                                 "pageLlmFallback", false,
+                                 "pageLlmFallbackCount", 0)),
                 new ParseSegment(
                         "# Details\n\nSecond PDF page evidence.", 1, SegmentType.PAGE, "Page 2",
                         Map.of(
                                 "docType", "pdf",
                                 "contentFormat", "MARKDOWN",
-                                "engineId", "mineru",
-                                "pageState", "PARSED",
-                                "vdpStatus", "SUCCESS",
-                                "pageLlmFallback", false))
+                                 "engineId", "mineru",
+                                 "pageState", "PARSED",
+                                 "vdpStatus", "SUCCESS",
+                                 "pageLlmFallback", false,
+                                 "pageLlmFallbackCount", 0))
         );
 
         List<ParentChildChunkDraft> drafts = router.chunkParentChild(
@@ -183,9 +185,10 @@ class SegmentAwareChunkerRouterParentChildTest {
         assertThat(drafts)
                 .allSatisfy(draft -> assertThat(draft.metadata())
                         .contains("\"engineId\":\"mineru\"")
-                        .contains("\"pageState\":\"PARSED\"")
-                        .contains("\"vdpStatus\":\"SUCCESS\"")
-                        .contains("\"pageLlmFallback\":false"));
+                         .contains("\"pageState\":\"PARSED\"")
+                         .contains("\"vdpStatus\":\"SUCCESS\"")
+                         .contains("\"pageLlmFallback\":false")
+                         .contains("\"pageLlmFallbackCount\":0"));
         assertThat(drafts).extracting(ParentChildChunkDraft::parentOrdinal).containsExactly(0, 1);
         assertThat(drafts).extracting(ParentChildChunkDraft::childOrdinal).containsExactly(0, 1);
         assertThat(drafts).extracting(ParentChildChunkDraft::sourceLocator)

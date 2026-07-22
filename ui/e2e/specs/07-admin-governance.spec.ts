@@ -238,9 +238,9 @@ async function attachRoutingEvidence(api: AdminApi, testInfo: TestInfo) {
     "/api/admin/chat-routing/state",
     api.token,
   );
-  expect(state.defaultModel).toBe("glm-5.2");
+  expect(state.defaultModel).toBe("glm-5.1");
   expect(state.registeredModels).toEqual(
-    expect.arrayContaining(["glm-5.2", "deepseek-v4-flash"]),
+    expect.arrayContaining(["glm-5.1", "deepseek-v4-flash"]),
   );
   expect(
     state.candidates.some(

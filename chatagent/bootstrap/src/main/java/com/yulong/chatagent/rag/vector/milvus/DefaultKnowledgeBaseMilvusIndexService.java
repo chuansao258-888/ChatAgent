@@ -271,19 +271,7 @@ public class DefaultKnowledgeBaseMilvusIndexService implements KnowledgeBaseMilv
         if (knowledgeBaseIds == null || knowledgeBaseIds.isEmpty() || queryEmbedding == null || queryEmbedding.length == 0 || topK <= 0) {
             return List.of();
         }
-
-        ensureCollection();
-        SearchResp response = milvusClient.search(SearchReq.builder()
-                .databaseName(properties.getDatabase())
-                .collectionName(knowledgeBaseProperties.getCollection())
-                .annsField(KnowledgeBaseMilvusCollectionFields.EMBEDDING)
-                .data(List.of(new FloatVec(queryEmbedding)))
-                .filter(knowledgeBaseIdsFilter(knowledgeBaseIds))
-                .topK(topK)
-                .outputFields(outputFields())
-                .consistencyLevel(parseConsistencyLevel())
-                .build());
-        return toHits(response);
+        return searchDense(knowledgeBaseIdsFilter(knowledgeBaseIds), queryEmbedding, topK);
     }
 
     @Override
@@ -291,6 +279,45 @@ public class DefaultKnowledgeBaseMilvusIndexService implements KnowledgeBaseMilv
         if (!properties.isBm25Enabled() || knowledgeBaseIds == null || knowledgeBaseIds.isEmpty() || queryText == null || queryText.isBlank() || topK <= 0) {
             return List.of();
         }
+        return searchBm25(knowledgeBaseIdsFilter(knowledgeBaseIds), queryText, topK);
+    }
+
+    @Override
+    public List<MilvusSearchHit> searchByKnowledgeDocumentIds(
+            List<String> knowledgeDocumentIds, float[] queryEmbedding, int topK) {
+        if (knowledgeDocumentIds == null || knowledgeDocumentIds.isEmpty()
+                || queryEmbedding == null || queryEmbedding.length == 0 || topK <= 0) {
+            return List.of();
+        }
+        return searchDense(knowledgeDocumentIdsFilter(knowledgeDocumentIds), queryEmbedding, topK);
+    }
+
+    @Override
+    public List<MilvusSearchHit> searchByKnowledgeDocumentIdsBm25(
+            List<String> knowledgeDocumentIds, String queryText, int topK) {
+        if (!properties.isBm25Enabled() || knowledgeDocumentIds == null || knowledgeDocumentIds.isEmpty()
+                || queryText == null || queryText.isBlank() || topK <= 0) {
+            return List.of();
+        }
+        return searchBm25(knowledgeDocumentIdsFilter(knowledgeDocumentIds), queryText, topK);
+    }
+
+    private List<MilvusSearchHit> searchDense(String filter, float[] queryEmbedding, int topK) {
+        ensureCollection();
+        SearchResp response = milvusClient.search(SearchReq.builder()
+                .databaseName(properties.getDatabase())
+                .collectionName(knowledgeBaseProperties.getCollection())
+                .annsField(KnowledgeBaseMilvusCollectionFields.EMBEDDING)
+                .data(List.of(new FloatVec(queryEmbedding)))
+                .filter(filter)
+                .topK(topK)
+                .outputFields(outputFields())
+                .consistencyLevel(parseConsistencyLevel())
+                .build());
+        return toHits(response);
+    }
+
+    private List<MilvusSearchHit> searchBm25(String filter, String queryText, int topK) {
         MilvusBm25Encoding.requireUtf8DefaultCharset();
         String sanitizedQueryText = sanitizeBm25Text(queryText);
         if (sanitizedQueryText.isBlank()) {
@@ -303,7 +330,7 @@ public class DefaultKnowledgeBaseMilvusIndexService implements KnowledgeBaseMilv
                 .collectionName(knowledgeBaseProperties.getCollection())
                 .annsField(KnowledgeBaseMilvusCollectionFields.BM25_SPARSE)
                 .data(List.of(new EmbeddedText(sanitizedQueryText)))
-                .filter(knowledgeBaseIdsFilter(knowledgeBaseIds))
+                .filter(filter)
                 .topK(topK)
                 .outputFields(outputFields())
                 .consistencyLevel(parseConsistencyLevel())
@@ -435,6 +462,10 @@ public class DefaultKnowledgeBaseMilvusIndexService implements KnowledgeBaseMilv
 
     private String knowledgeBaseIdsFilter(List<String> knowledgeBaseIds) {
         return KnowledgeBaseMilvusCollectionFields.KNOWLEDGE_BASE_ID + " in [" + joinQuotedValues(knowledgeBaseIds) + "]";
+    }
+
+    private String knowledgeDocumentIdsFilter(List<String> knowledgeDocumentIds) {
+        return KnowledgeBaseMilvusCollectionFields.DOCUMENT_ID + " in [" + joinQuotedValues(knowledgeDocumentIds) + "]";
     }
 
     private List<Float> toFloatList(float[] values) {

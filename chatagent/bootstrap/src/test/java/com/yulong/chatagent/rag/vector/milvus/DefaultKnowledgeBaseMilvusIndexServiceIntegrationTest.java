@@ -167,6 +167,13 @@ class DefaultKnowledgeBaseMilvusIndexServiceIntegrationTest {
         });
         assertThat(service.searchByKnowledgeBaseIds(
                 List.of("kb-missing"), new float[]{1F, 0F, 0F, 0F}, 5)).isEmpty();
+        assertThat(service.searchByKnowledgeDocumentIds(
+                List.of("doc-a"), new float[]{1F, 0F, 0F, 0F}, 5))
+                .singleElement()
+                .extracting(MilvusSearchHit::chunkId)
+                .isEqualTo("child-a");
+        assertThat(service.searchByKnowledgeDocumentIds(
+                List.of("doc-missing"), new float[]{1F, 0F, 0F, 0F}, 5)).isEmpty();
 
         service.deleteByKnowledgeDocumentId("doc-a");
 
@@ -191,6 +198,10 @@ class DefaultKnowledgeBaseMilvusIndexServiceIntegrationTest {
                 new float[]{1F, 0F, 0F, 0F})));
 
         assertThat(service.searchByKnowledgeBaseIdsBm25(List.of("kb-bm25"), "carryover", 5))
+                .singleElement()
+                .extracting(MilvusSearchHit::chunkId)
+                .isEqualTo("child-bm25");
+        assertThat(service.searchByKnowledgeDocumentIdsBm25(List.of("doc-bm25"), "carryover", 5))
                 .singleElement()
                 .extracting(MilvusSearchHit::chunkId)
                 .isEqualTo("child-bm25");

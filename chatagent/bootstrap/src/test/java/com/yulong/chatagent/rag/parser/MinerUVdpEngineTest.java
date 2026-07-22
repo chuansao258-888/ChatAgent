@@ -1,5 +1,7 @@
 package com.yulong.chatagent.rag.parser;
 
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.support.StaticListableBeanFactory;
@@ -11,6 +13,9 @@ import org.springframework.web.reactive.function.client.WebClient;
 import reactor.core.publisher.Mono;
 
 import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletionException;
@@ -185,6 +190,59 @@ class MinerUVdpEngineTest {
     }
 
     @Test
+    void shouldDecodeTaskResultLargerThanDefaultWebClientBuffer() throws Exception {
+        String padding = "x".repeat(300_000);
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/tasks", exchange -> {
+            exchange.getRequestBody().transferTo(java.io.OutputStream.nullOutputStream());
+            String path = exchange.getRequestURI().getPath();
+            if ("POST".equals(exchange.getRequestMethod()) && "/tasks".equals(path)) {
+                sendJson(exchange, 202, "{\"task_id\":\"large-task\",\"status\":\"pending\"}");
+                return;
+            }
+            if ("GET".equals(exchange.getRequestMethod()) && "/tasks/large-task".equals(path)) {
+                sendJson(exchange, 200, "{\"task_id\":\"large-task\",\"status\":\"completed\"}");
+                return;
+            }
+            if ("GET".equals(exchange.getRequestMethod()) && "/tasks/large-task/result".equals(path)) {
+                sendJson(exchange, 200, """
+                        {"task_id":"large-task","status":"completed","padding":"%s","results":{
+                          "document":{"content_list":[{"type":"text","page_idx":0,"text":"Large result decoded"}]}
+                        }}
+                        """.formatted(padding));
+                return;
+            }
+            exchange.sendResponseHeaders(404, -1);
+            exchange.close();
+        });
+        server.start();
+        try {
+            MinerUProperties properties = new MinerUProperties();
+            properties.setBaseUrl("http://127.0.0.1:" + server.getAddress().getPort());
+            properties.setMaxPdfSizeMb(1);
+            properties.setPollIntervalMs(1L);
+            properties.setMaxPollAttempts(2);
+            MinerUVdpEngine engine = new MinerUVdpEngine(
+                    WebClient.builder(),
+                    properties,
+                    new StaticListableBeanFactory().getBeanProvider(io.micrometer.core.instrument.MeterRegistry.class));
+
+            List<VdpPageResult> results = engine.parsePagesAsync(
+                    () -> new ByteArrayInputStream(new byte[]{1, 2, 3}),
+                    List.of(0),
+                    new VdpOptions(false, "en", null),
+                    Runnable::run).join();
+
+            assertThat(results).singleElement().satisfies(result -> {
+                assertThat(result.pageIndex()).isZero();
+                assertThat(result.markdown()).isEqualTo("Large result decoded");
+            });
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
     void shouldRecordParsePagesLatencyMetric() {
         AtomicInteger statusCalls = new AtomicInteger();
         SimpleMeterRegistry meterRegistry = new SimpleMeterRegistry();
@@ -346,5 +404,13 @@ class MinerUVdpEngineTest {
                 .header("Content-Type", "application/json")
                 .body(json)
                 .build();
+    }
+
+    private static void sendJson(HttpExchange exchange, int status, String json) throws IOException {
+        byte[] bytes = json.getBytes(StandardCharsets.UTF_8);
+        exchange.getResponseHeaders().set("Content-Type", "application/json");
+        exchange.sendResponseHeaders(status, bytes.length);
+        exchange.getResponseBody().write(bytes);
+        exchange.close();
     }
 }

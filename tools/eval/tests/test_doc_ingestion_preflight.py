@@ -42,13 +42,13 @@ class DocIngestionPreflightTest(unittest.TestCase):
             self.assertEqual([24, 32, 50], preflight["checks"][-1]["candidateK"]["approved"])
             self.assertEqual("pass", _check(preflight, "service.redis")["status"])
 
-    def test_preflight_accepts_shared_zhipu_key_without_serializing_value(self) -> None:
+    def test_preflight_accepts_shared_zai_key_without_serializing_value(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             env = {
                 "CHATAGENT_DB_URL": "jdbc:postgresql://localhost:5432/chatagent",
                 "CHATAGENT_DB_USERNAME": "eval_user",
                 "CHATAGENT_DB_PASSWORD": "secret-password",
-                "CHATAGENT_ZHIPUAI_API_KEY": "secret-zhipu-key",
+                "CHATAGENT_ZAI_CODING_API_KEY": "secret-zai-key",
             }
             with mock.patch.dict(os.environ, env, clear=True):
                 run_dir = run_doc_ingestion_preflight(
@@ -64,8 +64,8 @@ class DocIngestionPreflightTest(unittest.TestCase):
             serialized = json.dumps(preflight, ensure_ascii=False)
             self.assertEqual("pass", _check(preflight, "env.ragasJudgeApiKey")["status"])
             self.assertEqual("pass", _check(preflight, "env.answerLlmApiKey")["status"])
-            self.assertIn("CHATAGENT_ZHIPUAI_API_KEY", serialized)
-            self.assertNotIn("secret-zhipu-key", serialized)
+            self.assertIn("CHATAGENT_ZAI_CODING_API_KEY", serialized)
+            self.assertNotIn("secret-zai-key", serialized)
 
     def test_preflight_fails_when_factual_correctness_metric_unavailable(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

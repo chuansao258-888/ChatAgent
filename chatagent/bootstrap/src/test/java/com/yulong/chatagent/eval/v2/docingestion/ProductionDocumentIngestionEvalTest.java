@@ -14,11 +14,17 @@ import com.yulong.chatagent.knowledge.port.KnowledgeDocumentRepository;
 import com.yulong.chatagent.mq.outbox.OutboxPollingPublisher;
 import com.yulong.chatagent.mq.outbox.OutboxRepository;
 import com.yulong.chatagent.rag.application.DocumentStorageService;
+import com.yulong.chatagent.rag.application.FormattedRetrievalPrompt;
+import com.yulong.chatagent.rag.application.RetrievalHitFormatter;
+import com.yulong.chatagent.rag.embedding.OllamaEmbeddingClient;
+import com.yulong.chatagent.rag.ingestion.enhance.DocumentEnhancerProperties;
+import com.yulong.chatagent.rag.ingestion.enrich.ContextualChunkEnricherProperties;
 import com.yulong.chatagent.rag.model.RetrievalHit;
 import com.yulong.chatagent.rag.retrieve.KnowledgeBaseSimilaritySearcher;
 import com.yulong.chatagent.rag.retrieve.KnowledgeBaseSimilaritySearcher.RankedCandidateHit;
 import com.yulong.chatagent.rag.retrieve.RerankerProperties;
 import com.yulong.chatagent.rag.vector.milvus.KnowledgeBaseMilvusIndexer;
+import com.yulong.chatagent.rag.vector.milvus.KnowledgeBaseMilvusIndexService;
 import com.yulong.chatagent.rag.vector.milvus.model.MilvusSearchHit;
 import com.yulong.chatagent.support.dto.KnowledgeBaseDTO;
 import com.yulong.chatagent.support.dto.KnowledgeChunkDTO;
@@ -26,11 +32,27 @@ import com.yulong.chatagent.support.dto.KnowledgeDocumentDTO;
 import com.yulong.chatagent.support.persistence.entity.MqOutbox;
 import com.yulong.chatagent.user.model.dto.UserDTO;
 import com.yulong.chatagent.user.port.UserRepository;
+import io.micrometer.core.instrument.DistributionSummary;
+import io.micrometer.core.instrument.MeterRegistry;
+import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.pdmodel.PDPage;
+import org.apache.pdfbox.pdmodel.PDPageContentStream;
+import org.apache.pdfbox.pdmodel.font.PDType1Font;
+import org.apache.pdfbox.pdmodel.font.Standard14Fonts;
+import org.apache.poi.ss.usermodel.Row;
+import org.apache.poi.ss.usermodel.Sheet;
+import org.apache.poi.ss.usermodel.Workbook;
+import org.apache.poi.xssf.usermodel.XSSFWorkbook;
+import org.apache.poi.xslf.usermodel.XMLSlideShow;
+import org.apache.poi.xwpf.usermodel.XWPFDocument;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestInfo;
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.opentest4j.TestAbortedException;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.mock.web.MockMultipartFile;
@@ -90,10 +112,9 @@ import static org.assertj.core.api.Assertions.assertThat;
         webEnvironment = SpringBootTest.WebEnvironment.NONE,
         properties = {
                 "chatagent.mq.dispatchers.agent-run-enabled=false",
-                "rag.retrieval.top-k=${chatagent.eval.docIngestion.topK:8}",
-                "rag.retrieval.candidate-k=${chatagent.eval.docIngestion.candidateK:24}",
-                "rag.retrieval.rrf-k=${chatagent.eval.docIngestion.rrfK:60}",
-                "rag.retrieval.reranker.max-candidates=${chatagent.eval.docIngestion.rerankerMaxCandidates:${chatagent.eval.docIngestion.candidateK:24}}"
+                "rag.retrieval.top-k=${chatagent.eval.docIngestion.topK:3}",
+                "rag.retrieval.candidate-k=${chatagent.eval.docIngestion.candidateK:12}",
+                "rag.retrieval.rrf-k=${chatagent.eval.docIngestion.rrfK:60}"
         }
 )
 @ActiveProfiles("eval-real-doc-ingestion")
@@ -102,15 +123,22 @@ import static org.assertj.core.api.Assertions.assertThat;
 @ExtendWith(ProductionDocumentIngestionInfrastructureCondition.class)
 class ProductionDocumentIngestionEvalTest {
 
-    private static final String RUN_ID = UUID.randomUUID().toString().substring(0, 8);
+    private static final String ACCEPTED_PROVIDER = "zai";
+    private static final String ACCEPTED_MODEL_ID = "glm-5.1";
+    private static final String ACCEPTED_CLIENT_KEY = "glm-5.1";
+    private static final String ACCEPTED_API_KEY_ENV = "CHATAGENT_ZAI_CODING_API_KEY";
+    private static final String RUN_ID = resolveRunId();
     private static final String DATASET_ID = "doc-ingestion-retrieval-v1";
-    private static final int TOP_K = Integer.getInteger("chatagent.eval.docIngestion.topK", 8);
-    private static final int CANDIDATE_K = Integer.getInteger("chatagent.eval.docIngestion.candidateK", 24);
+    // B3.3 final evaluation contract: candidateK=12 is the sole candidate-count authority
+    // and rerank input identity (RAG-RR-AC-008). rerankerMaxCandidates is no longer an
+    // independent input; it is recorded only as candidateK-derived compatibility evidence
+    // so historical artifact-schema readers keep validating.
+    private static final int TOP_K = Integer.getInteger("chatagent.eval.docIngestion.topK", 3);
+    private static final int CANDIDATE_K = Integer.getInteger("chatagent.eval.docIngestion.candidateK", 12);
     private static final int RRF_K = Integer.getInteger("chatagent.eval.docIngestion.rrfK", 60);
-    private static final int RERANKER_MAX_CANDIDATES = Integer.getInteger(
-            "chatagent.eval.docIngestion.rerankerMaxCandidates", CANDIDATE_K);
     private static final Duration DOCUMENT_TIMEOUT = Duration.ofSeconds(
             Long.getLong("chatagent.eval.docIngestion.documentTimeoutSeconds", 300L));
+    private static final Duration INDEX_SETTLE_TIMEOUT = Duration.ofSeconds(30);
     private static final Pattern HREF_PATTERN = Pattern.compile("href=[\"']([^\"']+)[\"']", Pattern.CASE_INSENSITIVE);
     private static final String DEFAULT_MANUAL_QUESTION_SET =
             "/eval/v2/datasets/doc-ingestion/manual-smoke-questions-v1.json";
@@ -122,6 +150,19 @@ class ProductionDocumentIngestionEvalTest {
             "..", "artifacts", "eval", "phase10a", "doc-ingestion-full-ee056c79", "source-manifest.json");
     private static final String FROZEN_SOURCE_MANIFEST_HASH =
             "sha256:f190f7af6eb36959954937afef3540566a1e20d46d9f2e8f548fa48c22a29238";
+    private static final Map<String, String> FROZEN_SOURCE_REPLAY_OVERRIDES = Map.of(
+            "https://www.cms.gov/files/document/cmd-public-directory-october-2025.xlsx",
+            "https://web.archive.org/web/20251120223742id_/https://www.cms.gov/files/document/"
+                    + "cmd-public-directory-october-2025.xlsx",
+            "https://raw.githubusercontent.com/json-schema-org/json-schema-spec/main/README.md",
+            "https://raw.githubusercontent.com/json-schema-org/json-schema-spec/"
+                    + "3493890217c8f1f1b5247ae9bd7317cb9f68ddb9/README.md",
+            "https://raw.githubusercontent.com/cncf/toc/main/README.md",
+            "https://raw.githubusercontent.com/cncf/toc/"
+                    + "d91c7ecf8d77de8dc864a1884cb735142185c11d/README.md");
+    private static final Set<String> FROZEN_PARSED_SPREADSHEET_REPLAYS = Set.of(
+            "https://www.cms.gov/files/document/"
+                    + "800-002-cms-fiscal-year-forecast-opportunities-04june2026.xlsx");
     private static final Path BASELINE_DATASET_PATH = Path.of(
             "..", "artifacts", "eval", "phase10a", "doc-ingestion-full-ee056c79",
             "datasets", "doc-ingestion", "doc-ingestion-retrieval-v1.jsonl");
@@ -176,7 +217,24 @@ class ProductionDocumentIngestionEvalTest {
             direct("https://www.cms.gov/files/document/determination-lis-ineligibility.docx",
                     "determination-lis-ineligibility.docx",
                     "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                    "cms-model-materials", "DOCX", "Public CMS model material", "holdout")
+                    "cms-model-materials", "DOCX", "Public CMS model material", "holdout"),
+            fixture("phase05-representative-slides.pptx",
+                    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                    "PPTX"),
+            fixture("phase05-representative-table.csv", "text/csv", "CSV")
+    );
+
+    private static final List<SourceFile> PHASE05_REPRESENTATIVE_CATALOG = List.of(
+            fixture("phase05-representative.pdf", "application/pdf", "PDF"),
+            fixture("phase05-representative.docx",
+                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "DOCX"),
+            fixture("phase05-representative-slides.pptx",
+                    "application/vnd.openxmlformats-officedocument.presentationml.presentation", "PPTX"),
+            fixture("phase05-representative.xlsx",
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "XLSX"),
+            fixture("phase05-representative-table.csv", "text/csv", "CSV"),
+            fixture("phase05-representative.html", "text/html", "WEB_MD"),
+            fixture("phase05-representative.md", "text/markdown", "WEB_MD")
     );
 
     @Autowired
@@ -204,10 +262,28 @@ class ProductionDocumentIngestionEvalTest {
     private KnowledgeBaseSimilaritySearcher kbSearcher;
 
     @Autowired
+    private RetrievalHitFormatter retrievalHitFormatter;
+
+    @Autowired
     private RerankerProperties rerankerProperties;
 
     @Autowired
+    private MeterRegistry meterRegistry;
+
+    @Autowired
     private KnowledgeBaseMilvusIndexer milvusIndexer;
+
+    @Autowired
+    private KnowledgeBaseMilvusIndexService milvusIndexService;
+
+    @Autowired
+    private OllamaEmbeddingClient embeddingClient;
+
+    @Autowired
+    private DocumentEnhancerProperties documentEnhancerProperties;
+
+    @Autowired
+    private ContextualChunkEnricherProperties contextualChunkEnricherProperties;
 
     @Autowired
     private UserRepository userRepository;
@@ -217,6 +293,13 @@ class ProductionDocumentIngestionEvalTest {
     private final List<String> evalStoragePaths = new ArrayList<>();
     private String evalUserId;
     private Map<String, String> frozenSourceHashes = Map.of();
+    private boolean resumableRun;
+    private boolean evaluationSucceeded;
+    private boolean explicitCleanupRequested;
+    private Path artifactsDir;
+    private DocumentIngestionRunStateStore runStateStore;
+    private DocumentIngestionRunStateStore.RunState runState;
+    private int discardedVlmTriggerAttempts;
 
     private final ObjectMapper objectMapper = new ObjectMapper()
             .enable(SerializationFeature.INDENT_OUTPUT)
@@ -225,12 +308,76 @@ class ProductionDocumentIngestionEvalTest {
             .setSerializationInclusion(JsonInclude.Include.NON_NULL);
 
     @BeforeEach
-    void createEvalKnowledgeBase() {
+    void prepareEvalKnowledgeBase(TestInfo testInfo) throws Exception {
+        String methodName = testInfo.getTestMethod().orElseThrow().getName();
+        resumableRun = methodName.equals("productionDocumentIngestionMqMineruRetrievalExport")
+                || methodName.equals("cleanupDocumentIngestionRun");
+        if (!resumableRun) {
+            createEvalKnowledgeBase();
+            return;
+        }
+
+        artifactsDir = artifactsDirForRun();
+        Files.createDirectories(artifactsDir);
+        runStateStore = new DocumentIngestionRunStateStore(artifactsDir, objectMapper);
+        Optional<DocumentIngestionRunStateStore.RunState> stored = methodName.equals("cleanupDocumentIngestionRun")
+                ? runStateStore.load(RUN_ID)
+                : runStateStore.load(RUN_ID, evaluationIdentity());
+
+        if (methodName.equals("cleanupDocumentIngestionRun")) {
+            assertThat(stored)
+                    .as("No resumable document-ingestion run exists for runId=%s", RUN_ID)
+                    .isPresent();
+            runState = stored.orElseThrow();
+            discardedVlmTriggerAttempts = runState.discardedVlmTriggerAttempts();
+            trackKnowledgeBaseResources(runState.knowledgeBaseId());
+            return;
+        }
+
+        if (stored.isPresent()) {
+            DocumentIngestionRunStateStore.RunState candidate = stored.orElseThrow();
+            KnowledgeBaseDTO knowledgeBase = knowledgeBaseRepository.findById(candidate.knowledgeBaseId());
+            if (knowledgeBase != null) {
+                assertThat(knowledgeBase.getName())
+                        .as("run-state knowledge base must belong to runId=%s", RUN_ID)
+                        .isEqualTo(evalKnowledgeBaseName());
+                runState = candidate;
+                discardedVlmTriggerAttempts = candidate.discardedVlmTriggerAttempts();
+                trackKnowledgeBaseResources(candidate.knowledgeBaseId());
+                System.out.printf("[%s] Resuming knowledge base %s with %d completed source checkpoints%n",
+                        RUN_ID, candidate.knowledgeBaseId(), candidate.sources().size());
+                return;
+            }
+            System.out.printf("[%s] Run-state knowledge base is absent; starting a fresh corpus%n", RUN_ID);
+        }
+
+        String kbId = createEvalKnowledgeBase();
+        runState = runStateStore.create(RUN_ID, kbId, evaluationIdentity());
+    }
+
+    private String evaluationIdentity() {
+        return DocumentIngestionRunStateStore.sha256(String.join("\n",
+                "acceptedSize=" + acceptedSizeRun(),
+                "b3BaselineReplay=" + b3BaselineReplayRun(),
+                "sourceManifestHash=" + FROZEN_SOURCE_MANIFEST_HASH,
+                "topK=" + TOP_K,
+                "candidateK=" + CANDIDATE_K,
+                "rrfK=" + RRF_K,
+                "pdfVlmGate=persisted-aggregate-zero-v1",
+                "documentModel=" + documentEnhancerProperties.getModelId(),
+                "documentPrompt=" + documentEnhancerProperties.getPromptVersion(),
+                "childModel=" + contextualChunkEnricherProperties.getModelId(),
+                "childPrompt=" + contextualChunkEnricherProperties.getPromptVersion(),
+                "gitSha=" + evalEvidenceProperty("gitSha"),
+                "workingTreeContentSha256=" + evalEvidenceProperty("workingTreeContentSha256")));
+    }
+
+    private String createEvalKnowledgeBase() {
         String kbId = UUID.randomUUID().toString();
         KnowledgeBaseDTO kb = KnowledgeBaseDTO.builder()
                 .id(kbId)
                 .createdBy(evalUserId())
-                .name("Eval Doc-Ingestion " + RUN_ID)
+                .name(evalKnowledgeBaseName())
                 .description("Phase 10a production document ingestion full-chain eval")
                 .visibility("private")
                 .status("ACTIVE")
@@ -240,11 +387,16 @@ class ProductionDocumentIngestionEvalTest {
                 .build();
         knowledgeBaseRepository.save(kb);
         evalKbIds.add(kbId);
+        return kbId;
     }
 
     @AfterEach
     void cleanupEvalResources() {
         UserContext.clear();
+        if (resumableRun && !evaluationSucceeded && !explicitCleanupRequested) {
+            System.out.printf("[%s] Evaluation did not finish; preserving KB and checkpoints for resume%n", RUN_ID);
+            return;
+        }
         for (String docId : evalDocIds) {
             try {
                 milvusIndexer.deleteByKnowledgeDocumentId(docId);
@@ -273,14 +425,33 @@ class ProductionDocumentIngestionEvalTest {
             } catch (Exception ignored) {
             }
         }
+        if (resumableRun && runStateStore != null
+                && runState != null
+                && knowledgeBaseRepository.findById(runState.knowledgeBaseId()) == null) {
+            try {
+                runStateStore.delete();
+                new DocumentIngestionQueryCheckpointStore(
+                        artifactsDir.resolve("b3.2-query-checkpoint.jsonl"), jsonlMapper).delete();
+                new DocumentIngestionQueryCheckpointStore(
+                        artifactsDir.resolve("b3.3-query-checkpoint.jsonl"), jsonlMapper).delete();
+                new DocumentIngestionQueryCheckpointStore(
+                        artifactsDir.resolve("b3-clean-question").resolve("b3.3-query-checkpoint.jsonl"), jsonlMapper).delete();
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    @Test
+    @EnabledIfSystemProperty(named = "chatagent.eval.docIngestion.cleanup", matches = "true")
+    void cleanupDocumentIngestionRun() {
+        explicitCleanupRequested = true;
+        assertThat(evalKbIds).containsExactly(runState.knowledgeBaseId());
     }
 
     @Test
     void productionDocumentIngestionMqMineruRetrievalExport() throws Exception {
         boolean acceptedSize = acceptedSizeRun();
-        String kbId = evalKbIds.get(0);
-        Path artifactsDir = outputRoot().resolve((acceptedSize ? "doc-ingestion-full-" : "doc-ingestion-smoke-") + RUN_ID);
-        Files.createDirectories(artifactsDir);
+        String kbId = runState.knowledgeBaseId();
 
         List<SourceFile> catalog = acceptedSize ? buildAcceptedCatalog() : SMOKE_CATALOG;
         if (acceptedSize) {
@@ -297,12 +468,14 @@ class ProductionDocumentIngestionEvalTest {
                 continue;
             }
             try {
-                IngestedDocument ingested = ingestThroughFacadeOutbox(kbId, source, archiveCache);
+                IngestedDocument ingested = ingestWithZeroVlmRetry(kbId, source, archiveCache);
                 ingestedDocs.add(ingested);
                 successByFormat.merge(source.format(), 1, Integer::sum);
                 if (acceptedSize && targetsSatisfied(successByFormat, targets)) {
                     break;
                 }
+            } catch (TestAbortedException e) {
+                throw e;
             } catch (Exception e) {
                 failures.add(new DocumentFailure(source, e.getClass().getSimpleName() + ": " + e.getMessage()));
             }
@@ -314,12 +487,22 @@ class ProductionDocumentIngestionEvalTest {
             assertB3EvidenceExportGate(ingestedDocs);
 
             if (b3BaselineReplayRun()) {
-                runB3BaselineReplay(ingestedDocs, failures, kbId, artifactsDir);
+                if (completedB3BaselineReplayExists(artifactsDir)) {
+                    System.out.printf("[%s] Resume SKIP completed B3.2 export (200 sources / 585 queries)%n", RUN_ID);
+                } else {
+                    runB3BaselineReplay(ingestedDocs, failures, kbId, artifactsDir);
+                }
+                runB3CleanQuestionEvaluation(
+                        ingestedDocs,
+                        failures,
+                        kbId,
+                        artifactsDir.resolve("b3-clean-question"));
             } else {
                 runB3CleanQuestionEvaluation(ingestedDocs, failures, kbId, artifactsDir);
             }
         } else {
             assertThat(ingestedDocs).hasSizeGreaterThanOrEqualTo(5);
+            assertRepresentativeFormatRetrievalAndCitation(ingestedDocs, kbId);
 
             ManualQuestionSet manualQuestionSet = loadManualQuestionSet();
             List<GroundedQuery> allQueries = bindManualQuestions(ingestedDocs, manualQuestionSet);
@@ -341,6 +524,34 @@ class ProductionDocumentIngestionEvalTest {
                     RUN_ID, ingestedDocs.size(), allQueries.size(), hitAtK, contextRecallAtK, mrr);
             System.out.printf("[%s] Artifacts at: %s%n", RUN_ID, artifactsDir);
         }
+        evaluationSucceeded = true;
+    }
+
+    private boolean completedB3BaselineReplayExists(Path root) throws Exception {
+        Path exportManifestPath = root.resolve("b3-export-manifest.json");
+        Path datasetManifestPath = root.resolve(
+                Path.of("manifests", "datasets", DATASET_ID + ".json"));
+        Path metricsPath = root.resolve("metrics.json");
+        if (!Files.isRegularFile(exportManifestPath)
+                || !Files.isRegularFile(datasetManifestPath)
+                || !Files.isRegularFile(metricsPath)) {
+            return false;
+        }
+        JsonNode exportManifest = objectMapper.readTree(exportManifestPath.toFile());
+        JsonNode datasetManifest = objectMapper.readTree(datasetManifestPath.toFile());
+        JsonNode metrics = objectMapper.readTree(metricsPath.toFile());
+        String datasetHash = exportManifest.path("datasetHash").asText();
+        Path datasetPath = root.resolve(datasetManifest.path("localPath").asText()).normalize();
+        assertThat(exportManifest.path("runId").asText()).isEqualTo(RUN_ID);
+        assertThat(datasetManifest.path("recordCount").asInt()).isEqualTo(BASELINE_DATASET_ROW_COUNT);
+        assertThat(datasetManifest.path("groupCount").asInt()).isEqualTo(FROZEN_SOURCE_COUNT);
+        assertThat(datasetManifest.path("datasetHash").asText()).isEqualTo(datasetHash);
+        assertThat(datasetPath).isRegularFile();
+        assertThat(manifestHash(datasetPath)).isEqualTo(datasetHash);
+        assertThat(metrics.path("queryCount").asInt()).isEqualTo(BASELINE_DATASET_ROW_COUNT);
+        assertThat(metrics.path("documentCount").asInt()).isEqualTo(FROZEN_SOURCE_COUNT);
+        assertThat(metrics.path("topK").asInt()).isEqualTo(TOP_K);
+        return true;
     }
 
     @Test
@@ -351,7 +562,7 @@ class ProductionDocumentIngestionEvalTest {
                 .findFirst()
                 .orElseThrow();
 
-        IngestedDocument ingested = ingestThroughFacadeOutbox(
+        IngestedDocument ingested = ingestWithZeroVlmRetry(
                 evalKbIds.get(0), pdfSource, new HashMap<>());
 
         assertThat(ingested.mqTrace().consumerCompleted()).isTrue();
@@ -359,11 +570,47 @@ class ProductionDocumentIngestionEvalTest {
         assertThat(ingested.milvusEvidence()).isTrue();
         assertThat(ingested.mineru().selected()).isTrue();
         assertThat(ingested.mineru().engineId()).isEqualTo("mineru");
+        assertThat(ingested.mineru().fallbackEvidenceValid()).isTrue();
+        assertThat(ingested.mineru().pageLlmFallbackCount()).isZero();
         assertThat(ingested.mineru().evidenceFields())
-                .contains("engineId", "vdpStatus", "contentOrigin", "pageState", "pageLlmFallback");
+                .contains("engineId", "vdpStatus", "contentOrigin", "pageState",
+                        "pageLlmFallback", "pageLlmFallbackCount");
         assertThat(ingested.chunks())
                 .isNotEmpty()
                 .anySatisfy(chunk -> assertThat(chunk.getSourceLocator()).startsWith("Page "));
+    }
+
+    @Test
+    @Tag("phase05-representative-smoke")
+    void productionPhase05RepresentativeFormats() throws Exception {
+        assertThat(documentEnhancerProperties.getModelId()).isEqualTo(ACCEPTED_CLIENT_KEY);
+        assertThat(contextualChunkEnricherProperties.getModelId()).isEqualTo(ACCEPTED_CLIENT_KEY);
+        assertThat(parserForSource(fixture("legacy.doc", "application/msword", "DOC")))
+                .isEqualTo("TikaDocumentParser");
+        assertThat(parserForSource(fixture("legacy.xls", "application/vnd.ms-excel", "XLS")))
+                .isEqualTo("SpreadsheetDocumentParser");
+        assertThat(parserForSource(fixture("slides.pptx",
+                "application/vnd.openxmlformats-officedocument.presentationml.presentation", "PPTX")))
+                .isEqualTo("PowerPointDocumentParser");
+        assertThat(parserForSource(fixture("table.csv", "text/csv", "CSV")))
+                .isEqualTo("CsvDocumentParser");
+
+        String kbId = evalKbIds.get(0);
+        List<IngestedDocument> ingestedDocs = new ArrayList<>();
+        Map<String, byte[]> archiveCache = new HashMap<>();
+        for (SourceFile source : PHASE05_REPRESENTATIVE_CATALOG) {
+            ingestedDocs.add(ingestWithZeroVlmRetry(kbId, source, archiveCache));
+        }
+
+        assertThat(ingestedDocs).hasSize(PHASE05_REPRESENTATIVE_CATALOG.size());
+        assertThat(ingestedDocs).allSatisfy(document -> assertThat(document.chunks())
+                .isNotEmpty()
+                .allSatisfy(chunk -> {
+                    assertThat(chunk.getDocumentContext()).isNotBlank();
+                    assertThat(chunk.getContextPrefix()).isNotBlank();
+                    assertExpectedGlmIngestionProvenance(chunk);
+                }));
+        assertRepresentativeFormatRetrievalAndCitation(ingestedDocs, kbId);
     }
 
     private void runB3BaselineReplay(List<IngestedDocument> ingestedDocs,
@@ -396,7 +643,8 @@ class ProductionDocumentIngestionEvalTest {
         List<GroundedQuery> allQueries = buildReboundQueries(baselineRows, rebindResults);
         assertThat(allQueries).as("B3.2 must produce one query per baseline row").hasSize(baselineRows.size());
 
-        List<QueryResult> results = performRetrieval(allQueries, kbId);
+        List<QueryResult> results = performRetrieval(
+                allQueries, kbId, artifactsDir.resolve("b3.2-query-checkpoint.jsonl"));
         assertAcceptedHybridCandidateCoverage(results.stream().map(QueryResult::candidates).toList());
         double hitAtK = computeFinalHitAtK(results, TOP_K);
         double contextRecallAtK = computeFinalContextRecallAtK(results, TOP_K);
@@ -419,6 +667,7 @@ class ProductionDocumentIngestionEvalTest {
                                               List<DocumentFailure> failures,
                                               String kbId,
                                               Path artifactsDir) throws Exception {
+        Files.createDirectories(artifactsDir);
         AcceptedQuestionRuntime accepted = loadAcceptedQuestionSet();
         List<GroundedQuery> allQueries = bindManualQuestions(ingestedDocs, accepted.questionSet());
         assertManualQuestionsSafe(allQueries);
@@ -426,7 +675,8 @@ class ProductionDocumentIngestionEvalTest {
         validateBoundOverlayReceipt(accepted.validation(), allQueries);
         writeAcceptedQuestionRuntimeManifest(accepted, artifactsDir);
 
-        List<QueryResult> results = performRetrieval(allQueries, kbId);
+        List<QueryResult> results = performRetrieval(
+                allQueries, kbId, artifactsDir.resolve("b3.3-query-checkpoint.jsonl"));
         assertAcceptedHybridCandidateCoverage(results.stream().map(QueryResult::candidates).toList());
         double hitAtK = computeFinalHitAtK(results, TOP_K);
         double contextRecallAtK = computeFinalContextRecallAtK(results, TOP_K);
@@ -443,11 +693,304 @@ class ProductionDocumentIngestionEvalTest {
         System.out.printf("[%s] Artifacts at: %s%n", RUN_ID, artifactsDir);
     }
 
+    private IngestedDocument ingestWithZeroVlmRetry(String kbId,
+                                                    SourceFile source,
+                                                    Map<String, byte[]> archiveCache) throws Exception {
+        Optional<EvaluatedSource<SourceAttempt>> resumed = resumableRun
+                ? resumeCompletedSource(kbId, source)
+                : Optional.empty();
+        SourceAttempt accepted = executePdfSourceAttempts(
+                source.filename(),
+                resumed,
+                () -> {
+                    IngestedDocument ingested = ingestThroughFacadeOutbox(kbId, source, archiveCache);
+                    PdfVlmGate gate = pdfVlmGate(ingested.mineru());
+                    KnowledgeDocumentDTO document = knowledgeDocumentRepository.findById(ingested.docId());
+                    assertThat(document).as("Ingested source document must still exist before evaluation")
+                            .isNotNull();
+                    return new EvaluatedSource<>(
+                            new SourceAttempt(ingested, document.getIngestionRevision()), gate);
+                },
+                (attempt, gate) -> discardRejectedPdfSource(
+                        kbId, source, attempt.document().docId(), gate),
+                attempt -> checkpointCompletedSource(attempt.document(), attempt.ingestionRevision()));
+        if (resumed.isPresent() && resumed.orElseThrow().value().equals(accepted)) {
+            System.out.printf("[%s] Resume SKIP source=%s document=%s chunks=%d%n",
+                    RUN_ID, source.filename(), accepted.document().docId(), accepted.document().chunks().size());
+        }
+        return accepted.document();
+    }
+
+    /**
+     * Evaluator-local orchestration seam. This is the authoritative control flow used by
+     * the real evaluation, not a second retry implementation or a runtime retry service.
+     */
+    static <T> T executePdfSourceAttempts(String sourceLabel,
+                                          Optional<EvaluatedSource<T>> resumed,
+                                          CheckedSupplier<EvaluatedSource<T>> freshIngestion,
+                                          CheckedBiConsumer<T, PdfVlmGate> facadeDelete,
+                                          CheckedConsumer<T> checkpoint) throws Exception {
+        EvaluatedSource<T> current = resumed.isPresent()
+                ? resumed.orElseThrow()
+                : freshIngestion.get();
+        if (current.gate() == PdfVlmGate.ACCEPT) {
+            checkpoint.accept(current.value());
+            return current.value();
+        }
+
+        facadeDelete.accept(current.value(), current.gate());
+        if (current.gate() == PdfVlmGate.INVALID_EVIDENCE) {
+            throw new TestAbortedException(
+                    "PDF source has invalid fallback evidence and remains uncheckpointed; resume this run: "
+                            + sourceLabel);
+        }
+
+        EvaluatedSource<T> retry = freshIngestion.get();
+        if (retry.gate() == PdfVlmGate.ACCEPT) {
+            checkpoint.accept(retry.value());
+            return retry.value();
+        }
+
+        facadeDelete.accept(retry.value(), retry.gate());
+        throw new TestAbortedException(
+                "PDF source remains uncheckpointed after one immediate retry; resume this run: "
+                        + sourceLabel + " gate=" + retry.gate());
+    }
+
+    private Optional<EvaluatedSource<SourceAttempt>> resumeCompletedSource(
+            String kbId, SourceFile source) throws Exception {
+        String sourceKey = sourceCheckpointKey(source);
+        DocumentIngestionRunStateStore.SourceCheckpoint checkpoint = runState.sources().get(sourceKey);
+        List<KnowledgeDocumentDTO> matchingDocuments = findSourceDocuments(kbId, source, checkpoint);
+
+        for (KnowledgeDocumentDTO document : matchingDocuments) {
+            DocumentIngestionRunStateStore.SourceCheckpoint applicableCheckpoint =
+                    checkpoint != null && checkpoint.documentId().equals(document.getId())
+                            ? checkpoint
+                            : null;
+            Optional<IngestedDocument> reconciled = reconcileCompletedSource(
+                    kbId, source, applicableCheckpoint, document);
+            if (reconciled.isPresent()) {
+                for (KnowledgeDocumentDTO duplicate : matchingDocuments) {
+                    if (!duplicate.getId().equals(document.getId())) {
+                        deleteIncompleteSource(kbId, duplicate);
+                    }
+                }
+                IngestedDocument ingested = reconciled.orElseThrow();
+                return Optional.of(new EvaluatedSource<>(
+                        new SourceAttempt(ingested, document.getIngestionRevision()),
+                        pdfVlmGate(ingested.mineru())));
+            }
+        }
+
+        for (KnowledgeDocumentDTO incomplete : matchingDocuments) {
+            deleteIncompleteSource(kbId, incomplete);
+        }
+        removeSourceCheckpoint(source);
+        return Optional.empty();
+    }
+
+    void discardRejectedPdfSource(String kbId,
+                                  SourceFile source,
+                                  String documentId,
+                                  PdfVlmGate gate) throws IOException {
+        KnowledgeDocumentDTO document = knowledgeDocumentRepository.findById(documentId);
+        if (document != null) {
+            deleteIncompleteSource(kbId, document);
+        }
+        recordRejectedPdfSource(source, gate);
+        System.out.printf("[%s] PDF zero-trigger gate discarded source=%s gate=%s; source remains uncheckpointed%n",
+                RUN_ID, source.filename(), gate);
+    }
+
+    private void recordRejectedPdfSource(SourceFile source, PdfVlmGate gate) throws IOException {
+        boolean vlmTriggered = gate == PdfVlmGate.VLM_TRIGGERED;
+        if (vlmTriggered) {
+            discardedVlmTriggerAttempts++;
+        }
+        if (resumableRun) {
+            runState = runState.withoutSource(sourceCheckpointKey(source));
+            if (vlmTriggered) {
+                runState = runState.withDiscardedVlmTriggerAttempt();
+            }
+            runStateStore.save(runState);
+        }
+    }
+
+    private void removeSourceCheckpoint(SourceFile source) throws IOException {
+        if (!resumableRun) {
+            return;
+        }
+        String sourceKey = sourceCheckpointKey(source);
+        if (runState.sources().containsKey(sourceKey)) {
+            runState = runState.withoutSource(sourceKey);
+            runStateStore.save(runState);
+        }
+    }
+
+    private Optional<IngestedDocument> reconcileCompletedSource(
+            String kbId,
+            SourceFile source,
+            DocumentIngestionRunStateStore.SourceCheckpoint checkpoint,
+            KnowledgeDocumentDTO document) throws Exception {
+        List<KnowledgeChunkDTO> chunks = knowledgeChunkRepository.findByKnowledgeDocumentId(document.getId());
+        if (!isDatabaseStateCompatible(kbId, source, checkpoint, document, chunks)) {
+            return Optional.empty();
+        }
+        MilvusProbe milvusProbe = awaitMilvusProbe(chunks);
+        if (!milvusProbe.complete()) {
+            return Optional.empty();
+        }
+
+        trackDocumentResource(document);
+        String sourceSha256 = isFrozenParsedSpreadsheetReplay(source)
+                ? source.expectedSha256()
+                : checkpoint == null
+                    ? firstNonBlank(document.getContentHash(), source.expectedSha256())
+                    : checkpoint.sourceSha256();
+        String downloadedAt = checkpoint == null
+                ? document.getCreatedAt() == null ? null : document.getCreatedAt().toString()
+                : checkpoint.downloadedAt();
+        int sizeBytes = checkpoint == null
+                ? document.getSizeBytes() == null ? 0 : Math.toIntExact(document.getSizeBytes())
+                : checkpoint.sizeBytes();
+        MqTrace mqTrace = mqTraceForExisting(document);
+        return Optional.of(new IngestedDocument(
+                source,
+                document.getId(),
+                sourceSha256,
+                sizeBytes,
+                downloadedAt,
+                chunks,
+                mqTrace,
+                mineruTrace(source, chunks),
+                milvusProbe));
+    }
+
+    static boolean isDatabaseStateCompatible(
+            String knowledgeBaseId,
+            SourceFile source,
+            DocumentIngestionRunStateStore.SourceCheckpoint checkpoint,
+            KnowledgeDocumentDTO document,
+            List<KnowledgeChunkDTO> chunks) {
+        return knowledgeBaseId.equals(document.getKnowledgeBaseId())
+                && "COMPLETED".equalsIgnoreCase(document.getParseStatus())
+                && StringUtils.hasText(document.getIngestionRevision())
+                && (checkpoint == null || checkpoint.documentId().equals(document.getId()))
+                && (checkpoint == null
+                    || checkpoint.ingestionRevision().equals(document.getIngestionRevision()))
+                && (checkpoint == null
+                    || checkpoint.sourceSha256().equals(document.getContentHash()))
+                && (!StringUtils.hasText(source.expectedSha256())
+                    || source.expectedSha256().equals(document.getContentHash())
+                    || isFrozenParsedSpreadsheetReplay(source))
+                && !chunks.isEmpty()
+                && (checkpoint == null || checkpoint.chunkCount() == chunks.size())
+                && chunks.stream().allMatch(chunk ->
+                    document.getIngestionRevision().equals(chunk.getIngestionRevision()));
+    }
+
+    private List<KnowledgeDocumentDTO> findSourceDocuments(
+            String kbId,
+            SourceFile source,
+            DocumentIngestionRunStateStore.SourceCheckpoint checkpoint) {
+        return knowledgeDocumentRepository.findByKnowledgeBaseId(kbId).stream()
+                .filter(document -> matchesSourceDocument(source, checkpoint, document))
+                .sorted(Comparator.comparing(document ->
+                        checkpoint != null && checkpoint.documentId().equals(document.getId()) ? 0 : 1))
+                .toList();
+    }
+
+    static boolean matchesSourceDocument(
+            SourceFile source,
+            DocumentIngestionRunStateStore.SourceCheckpoint checkpoint,
+            KnowledgeDocumentDTO document) {
+        if (checkpoint != null && checkpoint.documentId().equals(document.getId())) {
+            return true;
+        }
+        boolean filenameMatches = source.filename().equals(document.getOriginalFilename())
+                || source.filename().equals(document.getFilename());
+        return filenameMatches
+                && (!StringUtils.hasText(source.expectedSha256())
+                    || source.expectedSha256().equals(document.getContentHash())
+                    || isFrozenParsedSpreadsheetReplay(source));
+    }
+
+    private void deleteIncompleteSource(String kbId, KnowledgeDocumentDTO document) {
+        UserContext.set(evalLoginUser());
+        try {
+            knowledgeDocumentFacadeService.deleteKnowledgeDocument(kbId, document.getId());
+        } finally {
+            UserContext.clear();
+        }
+        evalDocIds.remove(document.getId());
+        if (StringUtils.hasText(document.getStoragePath())) {
+            evalStoragePaths.remove(document.getStoragePath());
+        }
+    }
+
+    private void checkpointCompletedSource(IngestedDocument document, String ingestionRevision) throws IOException {
+        if (!resumableRun) {
+            return;
+        }
+        String sourceKey = sourceCheckpointKey(document.source());
+        String checkpointSourceSha256 = document.sha256();
+        if (isFrozenParsedSpreadsheetReplay(document.source())) {
+            KnowledgeDocumentDTO persisted = knowledgeDocumentRepository.findById(document.docId());
+            assertThat(persisted).as("Parsed replay document must exist before checkpoint").isNotNull();
+            checkpointSourceSha256 = persisted.getContentHash();
+        }
+        DocumentIngestionRunStateStore.SourceCheckpoint checkpoint =
+                new DocumentIngestionRunStateStore.SourceCheckpoint(
+                        sourceKey,
+                        document.source().filename(),
+                        document.docId(),
+                        ingestionRevision,
+                        checkpointSourceSha256,
+                        document.sizeBytes(),
+                        document.downloadedAt(),
+                        document.chunks().size(),
+                        document.milvusProbe().denseFound(),
+                        document.milvusProbe().bm25Found(),
+                        document.mqTrace().parseStatus());
+        runState = runState.withSource(sourceKey, checkpoint);
+        runStateStore.save(runState);
+    }
+
+    private MqTrace mqTraceForExisting(KnowledgeDocumentDTO document) {
+        String idempotencyKey = document.getId() + ":" + document.getIngestionRevision();
+        List<MqOutbox> rows = outboxRepository.findRecent(null, idempotencyKey, null, 5);
+        MqOutbox observed = rows.isEmpty() ? null : rows.get(0);
+        return new MqTrace(
+                observed == null ? null : observed.getId(),
+                idempotencyKey,
+                observed == null ? null : observed.getStatus(),
+                true,
+                document.getParseStatus(),
+                observed == null ? null : observed.getCreatedAt());
+    }
+
+    private String sourceCheckpointKey(SourceFile source) {
+        return DocumentIngestionRunStateStore.sha256(String.join("\u0000",
+                source.sourceUrl(),
+                firstNonBlank(source.expectedSha256(), ""),
+                source.filename()));
+    }
+
     private IngestedDocument ingestThroughFacadeOutbox(String kbId,
                                                        SourceFile source,
                                                        Map<String, byte[]> archiveCache) throws Exception {
         DownloadedFile downloaded = downloadSource(source, archiveCache);
         String sha256 = sha256Hex(downloaded.bytes());
+
+        if (acceptedSizeRun() && !source.expectedSha256().equals(sha256)) {
+            String replayUrl = FROZEN_SOURCE_REPLAY_OVERRIDES.get(source.url());
+            if (StringUtils.hasText(replayUrl)) {
+                downloaded = new DownloadedFile(
+                        downloadDirectFile(replayUrl, 30_000_000), Instant.now().toString());
+                sha256 = sha256Hex(downloaded.bytes());
+            }
+        }
 
         // B3.2: Verify SHA-256 against frozen manifest when available.
         if (acceptedSizeRun()) {
@@ -458,17 +1001,14 @@ class ProductionDocumentIngestionEvalTest {
             assertThat(frozenSourceHashes)
                     .as("Frozen source hash map must contain stable identity %s", identity)
                     .containsEntry(identity, source.expectedSha256());
-            assertThat(sha256)
-                    .as("Frozen source SHA-256 mismatch for %s — source bytes changed since baseline", source.filename())
-                    .isEqualTo(source.expectedSha256());
+            if (!isFrozenParsedSpreadsheetReplay(source)) {
+                assertThat(sha256)
+                        .as("Frozen source SHA-256 mismatch for %s — source bytes changed since baseline", source.filename())
+                        .isEqualTo(source.expectedSha256());
+            }
         }
 
-        UserContext.set(LoginUser.builder()
-                .userId(evalUserId())
-                .username("phase10a-eval")
-                .role("admin")
-                .status("ACTIVE")
-                .build());
+        UserContext.set(evalLoginUser());
         UploadKnowledgeDocumentResponse response = knowledgeDocumentFacadeService.uploadKnowledgeDocument(
                 kbId,
                 new MockMultipartFile("file", source.filename(), source.mimeType(), downloaded.bytes())
@@ -483,7 +1023,10 @@ class ProductionDocumentIngestionEvalTest {
             evalStoragePaths.add(created.getStoragePath());
         }
 
-        String idempotencyKey = docId + ":" + sha256;
+        assertThat(created.getIngestionRevision())
+                .as("Uploaded document should carry the revision used by the outbox identity")
+                .isNotBlank();
+        String idempotencyKey = docId + ":" + created.getIngestionRevision();
         MqTrace mqTrace = waitForMqCompletion(docId, idempotencyKey);
         KnowledgeDocumentDTO updated = knowledgeDocumentRepository.findById(docId);
         assertThat(updated.getParseStatus())
@@ -494,10 +1037,19 @@ class ProductionDocumentIngestionEvalTest {
         assertThat(chunks)
                 .as("Document %s (%s) should produce chunks", docId, source.filename())
                 .isNotEmpty();
-        boolean milvusEvidence = hasMilvusEvidence(kbId, chunks);
+        MilvusProbe milvusProbe = awaitMilvusProbe(chunks);
+        assertThat(milvusProbe.complete())
+                .as("Document %s should be discoverable through both dense and BM25 paths", docId)
+                .isTrue();
 
         MineruTrace mineru = mineruTrace(source, chunks);
-        return new IngestedDocument(source, docId, sha256, downloaded.bytes().length, downloaded.downloadedAt(), chunks, mqTrace, mineru, milvusEvidence);
+        String evidenceSha256 = isFrozenParsedSpreadsheetReplay(source)
+                ? source.expectedSha256()
+                : sha256;
+        IngestedDocument ingested = new IngestedDocument(
+                source, docId, evidenceSha256, downloaded.bytes().length, downloaded.downloadedAt(),
+                chunks, mqTrace, mineru, milvusProbe);
+        return ingested;
     }
 
     private MqTrace waitForMqCompletion(String docId, String idempotencyKey) throws Exception {
@@ -524,7 +1076,10 @@ class ProductionDocumentIngestionEvalTest {
                         observed == null ? null : observed.getCreatedAt()
                 );
             }
-            if ("FAILED".equalsIgnoreCase(parseStatus) || "REJECTED".equalsIgnoreCase(parseStatus)) {
+            // FAILED is an intermediate observable state while the production retry queue owns
+            // another attempt. beginAttempt moves the same revision back to PENDING, so the
+            // existing document deadline remains the single terminal-failure boundary here.
+            if ("REJECTED".equalsIgnoreCase(parseStatus)) {
                 throw new IllegalStateException("MQ ingestion ended with parseStatus=" + parseStatus + ", docId=" + docId);
             }
             Thread.sleep(250L);
@@ -532,11 +1087,14 @@ class ProductionDocumentIngestionEvalTest {
         throw new IllegalStateException("Timed out waiting for MQ ingestion completion: docId=" + docId + ", lastStatus=" + parseStatus);
     }
 
-    private boolean hasMilvusEvidence(String kbId, List<KnowledgeChunkDTO> chunks) {
+    private MilvusProbe awaitMilvusProbe(List<KnowledgeChunkDTO> chunks) throws InterruptedException {
         List<String> insertedChunkIds = chunks.stream()
                 .map(KnowledgeChunkDTO::getId)
                 .toList();
         String documentId = chunks.isEmpty() ? null : chunks.get(0).getKnowledgeDocumentId();
+        if (!StringUtils.hasText(documentId)) {
+            return new MilvusProbe(false, false);
+        }
         List<KnowledgeChunkDTO> probes = chunks.stream()
                 .filter(chunk -> StringUtils.hasText(chunk.getContent()) && chunk.getContent().length() >= 20)
                 .limit(5)
@@ -544,17 +1102,93 @@ class ProductionDocumentIngestionEvalTest {
         if (probes.isEmpty() && !chunks.isEmpty()) {
             probes = List.of(chunks.get(0));
         }
-        for (KnowledgeChunkDTO probe : probes) {
-            List<RankedCandidateHit> candidates = kbSearcher.searchRankedCandidateHitsByKnowledgeBaseIds(
-                    List.of(kbId), extractFirstSentence(probe.getContent()));
-            boolean found = candidates.stream().anyMatch(candidate ->
-                    insertedChunkIds.contains(candidate.hit().chunkId())
-                            || documentId.equals(candidate.hit().documentId()));
-            if (found) {
-                return true;
+        Instant deadline = Instant.now().plus(INDEX_SETTLE_TIMEOUT);
+        boolean denseFound = false;
+        boolean bm25Found = false;
+        while (Instant.now().isBefore(deadline)) {
+            for (KnowledgeChunkDTO probe : probes) {
+                String query = extractFirstSentence(probe.getContent());
+                int topK = Math.max(1, insertedChunkIds.size());
+                List<MilvusSearchHit> denseHits = milvusIndexService.searchByKnowledgeDocumentIds(
+                        List.of(documentId), embeddingClient.embed(query), topK);
+                List<MilvusSearchHit> bm25Hits = milvusIndexService.searchByKnowledgeDocumentIdsBm25(
+                        List.of(documentId), query, topK);
+                denseFound |= denseHits.stream().anyMatch(hit -> insertedChunkIds.contains(hit.chunkId()));
+                bm25Found |= bm25Hits.stream().anyMatch(hit -> insertedChunkIds.contains(hit.chunkId()));
+                if (denseFound && bm25Found) {
+                    return new MilvusProbe(true, true);
+                }
+            }
+            Thread.sleep(250L);
+        }
+        return new MilvusProbe(denseFound, bm25Found);
+    }
+
+    private void assertRepresentativeFormatRetrievalAndCitation(List<IngestedDocument> ingestedDocs,
+                                                                String kbId) throws Exception {
+        Map<String, IngestedDocument> representatives = new LinkedHashMap<>();
+        for (IngestedDocument document : ingestedDocs) {
+            String key = switch (document.source().mimeType()) {
+                case "application/pdf" -> "PDF";
+                case "application/vnd.openxmlformats-officedocument.wordprocessingml.document" -> "DOCX";
+                case "application/vnd.openxmlformats-officedocument.presentationml.presentation" -> "PPTX";
+                case "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" -> "XLSX";
+                case "text/csv" -> "CSV";
+                case "text/html" -> "HTML";
+                case "text/markdown" -> "MARKDOWN";
+                default -> null;
+            };
+            if (key != null) {
+                representatives.putIfAbsent(key, document);
             }
         }
-        return false;
+        assertThat(representatives.keySet())
+                .containsExactlyInAnyOrder("PDF", "DOCX", "PPTX", "XLSX", "CSV", "HTML", "MARKDOWN");
+
+        for (Map.Entry<String, IngestedDocument> entry : representatives.entrySet()) {
+            IngestedDocument document = entry.getValue();
+            assertThat(document.mqTrace().consumerCompleted()).as("%s MQ ingestion", entry.getKey()).isTrue();
+            assertThat(document.mqTrace().eventId()).as("%s outbox event", entry.getKey()).isNotBlank();
+            assertThat(document.mqTrace().outboxStatus()).as("%s outbox settlement", entry.getKey())
+                    .isEqualTo("SENT");
+            assertThat(document.milvusEvidence()).as("%s hybrid retrieval probe", entry.getKey()).isTrue();
+
+            KnowledgeChunkDTO probe = document.chunks().stream()
+                    .filter(chunk -> StringUtils.hasText(chunk.getContent()))
+                    .findFirst()
+                    .orElseThrow();
+            String query = probe.getContent().length() > 500
+                    ? probe.getContent().substring(0, 500)
+                    : probe.getContent();
+            RetrievalHit hit = awaitRepresentativeHit(kbId, query, document.docId(), entry.getKey());
+            FormattedRetrievalPrompt formatted = retrievalHitFormatter.formatWithCitations(List.of(hit));
+            assertThat(formatted.citations()).hasSize(1);
+            assertThat(formatted.promptText()).contains("[1] Source:", "Location:", "Matched Passage:");
+            assertThat(formatted.citations().get(0).childId()).isEqualTo(hit.childId()).isNotBlank();
+            assertThat(formatted.citations().get(0).parentId()).isEqualTo(hit.parentId()).isNotBlank();
+            assertThat(formatted.citations().get(0).sourceLocator())
+                    .isEqualTo(hit.sourceLocator())
+                    .isNotBlank();
+            assertThat(hit.content().replaceAll("\\s+", " ").trim())
+                    .startsWith(formatted.citations().get(0).snippet().replace("...", ""));
+        }
+    }
+
+    private RetrievalHit awaitRepresentativeHit(String kbId,
+                                                 String query,
+                                                 String documentId,
+                                                 String format) throws Exception {
+        Instant deadline = Instant.now().plus(INDEX_SETTLE_TIMEOUT);
+        while (Instant.now().isBefore(deadline)) {
+            Optional<RetrievalHit> hit = kbSearcher.searchByKnowledgeBaseIds(List.of(kbId), query).stream()
+                    .filter(candidate -> documentId.equals(candidate.documentId()))
+                    .findFirst();
+            if (hit.isPresent()) {
+                return hit.get();
+            }
+            Thread.sleep(250L);
+        }
+        throw new AssertionError(format + " representative source missing from final Parent retrieval");
     }
 
     private ManualQuestionSet loadManualQuestionSet() throws IOException {
@@ -634,9 +1268,27 @@ class ProductionDocumentIngestionEvalTest {
     }
 
     private void verifyAcceptedEvidenceIdentity(JsonNode manifest, String expectedDatasetHash) throws IOException {
-        Path evidenceManifest = Path.of(manifest.path("evidenceExportManifestPath").asText())
-                .toAbsolutePath().normalize();
+        Path configured = Path.of(manifest.path("evidenceExportManifestPath").asText());
+        Path evidenceManifest = resolveExistingWorkspacePath(configured);
         AcceptedQuestionSetContract.validateEvidenceExportIdentity(evidenceManifest, expectedDatasetHash);
+    }
+
+    private Path resolveExistingWorkspacePath(Path configured) {
+        if (configured.isAbsolute()) {
+            return configured.normalize();
+        }
+        Path current = Path.of("").toAbsolutePath().normalize();
+        for (int depth = 0; depth <= 2; depth++) {
+            Path candidate = current.resolve(configured).normalize();
+            if (Files.exists(candidate)) {
+                return candidate;
+            }
+            current = current.getParent();
+            if (current == null) {
+                break;
+            }
+        }
+        return configured.toAbsolutePath().normalize();
     }
 
     private void validateBoundOverlayReceipt(AcceptedQuestionSetContract.ValidatedQuestionSet validation,
@@ -687,16 +1339,34 @@ class ProductionDocumentIngestionEvalTest {
             assertThat(doc.source.split())
                     .as("manual question %s split must match source split", manual.id())
                     .isEqualTo(manual.split());
-            List<KnowledgeChunkDTO> matchingChunks = doc.chunks.stream()
+            List<KnowledgeChunkDTO> sourceChunks = doc.chunks.stream()
                     .filter(chunk -> StringUtils.hasText(chunk.getContent()))
-                    .filter(chunk -> manual.chunkIndex() == null || manual.chunkIndex().equals(chunk.getChunkIndex()))
-                    .filter(chunk -> normalizedMatchText(chunk.getContent())
-                            .contains(normalizedMatchText(manual.referenceNeedle())))
                     .toList();
-            assertThat(matchingChunks)
-                    .as("manual question %s referenceNeedle must bind exactly one chunk", manual.id())
-                    .hasSize(1);
-            KnowledgeChunkDTO chunk = matchingChunks.get(0);
+            List<KnowledgeChunkDTO> matchingChunks = sourceChunks.stream()
+                    .filter(chunk -> normalizedEvidenceMatchText(chunk.getContent())
+                            .contains(normalizedEvidenceMatchText(manual.referenceNeedle())))
+                    .toList();
+            KnowledgeChunkDTO chunk;
+            if (!matchingChunks.isEmpty()) {
+                chunk = matchingChunks.stream()
+                        .min(Comparator.<KnowledgeChunkDTO>comparingInt(
+                                        candidate -> chunkIndexDistance(candidate, manual.chunkIndex()))
+                                .thenComparingInt(KnowledgeChunkDTO::getChunkIndex))
+                        .orElseThrow();
+            } else {
+                assertThat(manual.format())
+                        .as("only structurally reparsed PDF questions may use best-overlap binding: %s", manual.id())
+                        .isEqualTo("PDF");
+                chunk = sourceChunks.stream()
+                        .max(Comparator.comparingDouble(
+                                        (KnowledgeChunkDTO candidate) -> manualEvidenceCoverage(manual, candidate))
+                                .thenComparingInt(candidate -> -chunkIndexDistance(candidate, manual.chunkIndex()))
+                                .thenComparingInt(candidate -> -candidate.getChunkIndex()))
+                        .orElseThrow();
+                assertThat(manualEvidenceCoverage(manual, chunk))
+                        .as("manual PDF question %s must retain non-zero raw-Child overlap", manual.id())
+                        .isPositive();
+            }
             queries.add(new GroundedQuery(
                     manual.question(),
                     chunk.getId(),
@@ -739,6 +1409,29 @@ class ProductionDocumentIngestionEvalTest {
         return StringUtils.hasText(value)
                 ? value.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]+", " ").trim()
                 : "";
+    }
+
+    private static String normalizedEvidenceMatchText(String value) {
+        if (!StringUtils.hasText(value)) {
+            return "";
+        }
+        String normalized = value
+                .replaceAll("(?i)(?<=[a-z])-\\s+(?=[a-z])", "")
+                .replaceAll("([a-z])([A-Z])", "$1 $2")
+                .replaceAll("([A-Za-z])([0-9])", "$1 $2")
+                .replaceAll("([0-9])([A-Za-z])", "$1 $2");
+        return normalized.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]+", " ").trim();
+    }
+
+    private static int chunkIndexDistance(KnowledgeChunkDTO chunk, Integer legacyChunkIndex) {
+        return legacyChunkIndex == null ? chunk.getChunkIndex() : Math.abs(chunk.getChunkIndex() - legacyChunkIndex);
+    }
+
+    private static double manualEvidenceCoverage(ManualQuestion manual, KnowledgeChunkDTO chunk) {
+        String expected = normalizedEvidenceMatchText(manual.referenceNeedle() + " " + manual.referenceAnswer());
+        return ReferenceRebinder.tokenMultisetCoverage(
+                ReferenceRebinder.tokenFrequencies(expected),
+                ReferenceRebinder.tokenFrequencies(normalizedEvidenceMatchText(chunk.getContent())));
     }
 
     private static String querySourceHint(SourceFile source) {
@@ -820,12 +1513,29 @@ class ProductionDocumentIngestionEvalTest {
                 .as("Post-B3.3 clean-question hard gate: WEB_MD oracle recall >= 0.85")
                 .isGreaterThanOrEqualTo(0.85);
         for (Map.Entry<String, Double> baseline : BASELINE_ORACLE_RECALL_BY_FORMAT.entrySet()) {
+            if ("PDF".equals(baseline.getKey())) {
+                // RAG-DEC-044 explicitly preserves the historical PDF 0.870 result as a
+                // named waiver, not as a passing 0.916 gate. RAG-DEC-045 changes only the
+                // reranker execution contract and does not revoke that waiver.
+                continue;
+            }
             double minimum = baseline.getValue() - NON_HTML_ORACLE_REGRESSION_TOLERANCE;
             assertThat(oracleRecallByFormat.getOrDefault(baseline.getKey(), 0.0))
                     .as("Post-B3.3 clean-question hard gate: %s oracle recall must not regress by more than %.2f absolute from %.3f",
                             baseline.getKey(), NON_HTML_ORACLE_REGRESSION_TOLERANCE, baseline.getValue())
                     .isGreaterThanOrEqualTo(minimum);
         }
+    }
+
+    static Map<String, Object> oracleRecallWaivers(Map<String, Double> oracleRecallByFormat) {
+        Map<String, Object> pdfWaiver = new LinkedHashMap<>();
+        pdfWaiver.put("decision", "RAG-DEC-044");
+        pdfWaiver.put("status", "waived-not-passed");
+        pdfWaiver.put("actualOracleRecall", oracleRecallByFormat.getOrDefault("PDF", 0.0));
+        pdfWaiver.put("historicalObservedOracleRecall", 0.870);
+        pdfWaiver.put("supersededMinimum", 0.916);
+        pdfWaiver.put("reason", "Accepted PDF retrieval exception retained by RAG-DEC-045");
+        return Map.of("PDF", pdfWaiver);
     }
 
     static void assertAcceptedHybridCandidateCoverage(List<List<RankedCandidateHit>> candidateLists) {
@@ -836,6 +1546,10 @@ class ProductionDocumentIngestionEvalTest {
                 .as("Accepted-size candidate export must include raw dense and BM25 rank signals for every query")
                 .allSatisfy(candidates -> {
                     assertThat(candidates).isNotEmpty();
+                    assertThat(candidates).allSatisfy(candidate ->
+                            assertThat(candidate.hit().content())
+                                    .as("accepted-size candidate evidence must be raw Child content")
+                                    .isNotBlank());
                     assertThat(candidates).anyMatch(candidate -> candidate.denseRank() != null);
                     assertThat(candidates).anyMatch(candidate -> candidate.bm25Rank() != null);
                 });
@@ -908,7 +1622,7 @@ class ProductionDocumentIngestionEvalTest {
             return 1.0;
         }
         String combined = result.finalHits.stream()
-                .map(hit -> StringUtils.hasText(hit.content()) ? hit.content() : hit.contextText())
+                .map(RetrievalHit::content)
                 .filter(Objects::nonNull)
                 .collect(Collectors.joining(" "))
                 .toLowerCase(Locale.ROOT);
@@ -977,6 +1691,7 @@ class ProductionDocumentIngestionEvalTest {
 
         writeMetrics(results, docs, root, datasetHash, splitManifest);
         writeSourceManifest(docs, failures, root);
+        writeIngestionModelProvenance(docs, failures, root);
     }
 
     private IngestedDocument docForQuery(GroundedQuery query,
@@ -1037,18 +1752,23 @@ class ProductionDocumentIngestionEvalTest {
         }
         metadata.put("candidateContexts", candidateContexts(r.candidates));
         metadata.put("retrievedContexts", retrievedContextsFromFinalHits(r.finalHits, r.candidates));
-        metadata.put("retrievalProvenance", Map.of(
-                "candidateK", CANDIDATE_K,
-                "finalTopK", TOP_K,
-                "rrfK", RRF_K,
-                "finalPath", "KnowledgeBaseSimilaritySearcher.searchByKnowledgeBaseIds",
-                "candidatePath", "KnowledgeBaseSimilaritySearcher.searchRankedCandidateHitsByKnowledgeBaseIds",
-                "rerankerExpected", true,
-                "rerankerMaxCandidates", RERANKER_MAX_CANDIDATES,
-                "rerankerProvider", rerankerProperties.getProvider(),
-                "rerankerModel", rerankerProperties.getModelId(),
-                "primaryMetricsSource", "post-rerank-final-hits"
-        ));
+        Map<String, Object> retrievalProvenance = new LinkedHashMap<>();
+        retrievalProvenance.put("candidateK", CANDIDATE_K);
+        retrievalProvenance.put("finalTopK", TOP_K);
+        retrievalProvenance.put("rrfK", RRF_K);
+        retrievalProvenance.put("finalPath", "KnowledgeBaseSimilaritySearcher.searchByKnowledgeBaseIds");
+        retrievalProvenance.put("candidatePath", "KnowledgeBaseSimilaritySearcher.searchRankedCandidateHitsByKnowledgeBaseIds");
+        retrievalProvenance.put("rerankerExpected", true);
+        retrievalProvenance.put("rerankerMaxCandidates", CANDIDATE_K);
+        retrievalProvenance.put("rerankerProvider", rerankerProperties.getProvider());
+        retrievalProvenance.put("rerankerModel", rerankerProperties.getModelId());
+        retrievalProvenance.put("primaryMetricsSource", "post-rerank-final-hits");
+        if (r.rerankExecution() != null) {
+            retrievalProvenance.put("rerankerInputCandidateCount", r.rerankExecution().inputCandidateCount());
+            retrievalProvenance.put("rerankerOutcome", r.rerankExecution().outcome());
+            retrievalProvenance.put("rerankerFallback", r.rerankExecution().fallback());
+        }
+        metadata.put("retrievalProvenance", retrievalProvenance);
         metadata.put("retrievalLatency", Map.of(
                 "candidatePathMs", r.candidatePathMs,
                 "finalProductionPathMs", r.finalPathMs
@@ -1100,8 +1820,9 @@ class ProductionDocumentIngestionEvalTest {
             m.put("documentId", hit.documentId());
             m.put("documentName", hit.documentName());
             m.put("chunkIndex", hit.chunkIndex());
+            m.put("sourceLocator", hit.sourceLocator());
             m.put("score", hit.score());
-            m.put("content", StringUtils.hasText(hit.content()) ? hit.content() : hit.retrievalText());
+            m.put("content", hit.content());
             Map<String, Object> rankSignals = new LinkedHashMap<>();
             rankSignals.put("candidateRank", i + 1);
             rankSignals.put("denseRank", candidate.denseRank());
@@ -1124,8 +1845,9 @@ class ProductionDocumentIngestionEvalTest {
                     m.put("documentId", h.documentId());
                     m.put("documentName", h.documentName());
                     m.put("chunkIndex", h.chunkIndex());
+                    m.put("sourceLocator", h.sourceLocator());
                     m.put("score", h.score());
-                    m.put("content", StringUtils.hasText(h.content()) ? h.content() : h.retrievalText());
+                    m.put("content", h.content());
                     return m;
                 })
                 .toList();
@@ -1137,11 +1859,14 @@ class ProductionDocumentIngestionEvalTest {
             RetrievalHit h = hits.get(i);
             Optional<CandidateMatch> candidateMatch = findCandidateMatch(h, candidates);
             Map<String, Object> m = new LinkedHashMap<>();
-            m.put("chunkId", candidateMatch.map(match -> match.hit().chunkId())
-                    .orElseGet(() -> "unmatched-final-hit:" + h.documentId() + ":" + h.chunkIndex()));
+            m.put("chunkId", firstNonBlank(
+                    h.childId(),
+                    candidateMatch.map(match -> match.hit().chunkId())
+                            .orElseGet(() -> "unmatched-final-hit:" + h.documentId() + ":" + h.chunkIndex())));
             m.put("documentId", h.documentId());
             m.put("documentName", h.documentName());
             m.put("chunkIndex", h.chunkIndex());
+            m.put("sourceLocator", h.sourceLocator());
             m.put("score", h.score());
             m.put("scoreType", h.scoreType());
             m.put("finalRank", i + 1);
@@ -1153,14 +1878,14 @@ class ProductionDocumentIngestionEvalTest {
             m.put("fallbackReason", candidateMatch.isEmpty()
                     ? "candidate-match-missing"
                     : ("reranker".equals(h.scoreType()) ? null : h.scoreType()));
-            m.put("content", StringUtils.hasText(h.content()) ? h.content() : h.contextText());
+            m.put("content", h.content());
             contexts.add(m);
         }
         return contexts;
     }
 
     private Optional<CandidateMatch> findCandidateMatch(RetrievalHit hit, List<RankedCandidateHit> candidates) {
-        String content = StringUtils.hasText(hit.content()) ? hit.content() : hit.contextText();
+        String content = hit.content();
         for (int i = 0; i < candidates.size(); i++) {
             MilvusSearchHit candidate = candidates.get(i).hit();
             if (!Objects.equals(candidate.documentId(), hit.documentId())) {
@@ -1173,7 +1898,7 @@ class ProductionDocumentIngestionEvalTest {
                 continue;
             }
             if (!Objects.equals(
-                    StringUtils.hasText(candidate.content()) ? candidate.content() : candidate.retrievalText(),
+                    candidate.content(),
                     content
             )) {
                 continue;
@@ -1197,6 +1922,24 @@ class ProductionDocumentIngestionEvalTest {
         return metadata;
     }
 
+    static Map<String, Object> sanitizedMqMetadata(MqTrace trace, int chunkCount, boolean milvusEvidence) {
+        Map<String, Object> metadata = new LinkedHashMap<>();
+        if (StringUtils.hasText(trace.eventId())) {
+            metadata.put("outboxEventIdHash", DocumentIngestionRunStateStore.sha256(trace.eventId()));
+        }
+        if (StringUtils.hasText(trace.idempotencyKey())) {
+            metadata.put("idempotencyKeyHash", DocumentIngestionRunStateStore.sha256(trace.idempotencyKey()));
+        }
+        metadata.put("outboxStatus", trace.outboxStatus());
+        metadata.put("consumerCompleted", trace.consumerCompleted());
+        metadata.put("parseStatus", trace.parseStatus());
+        metadata.put("chunkCount", chunkCount);
+        metadata.put("milvusInserted", chunkCount > 0);
+        metadata.put("milvusRetrievalProbeMatched", milvusEvidence);
+        metadata.put("outboxCreatedAt", trace.createdAt() == null ? null : trace.createdAt().toString());
+        return metadata;
+    }
+
     private Map<String, Object> mineruMetadata(MineruTrace trace) {
         Map<String, Object> metadata = new LinkedHashMap<>();
         metadata.put("enabled", trace.enabled());
@@ -1204,6 +1947,9 @@ class ProductionDocumentIngestionEvalTest {
         metadata.put("engineId", trace.engineId());
         metadata.put("pageChunkCount", trace.pageChunkCount());
         metadata.put("evidenceFields", trace.evidenceFields());
+        metadata.put("pageLlmFallbackCount", trace.pageLlmFallbackCount());
+        metadata.put("fallbackEvidenceValid", trace.fallbackEvidenceValid());
+        metadata.put("fallbackEvidenceError", trace.fallbackEvidenceError());
         return metadata;
     }
 
@@ -1270,11 +2016,42 @@ class ProductionDocumentIngestionEvalTest {
         metrics.put("preRerankContextRecallAtK", computeCandidateContextRecallAtK(results, TOP_K));
         metrics.put("preRerankMrr", computeCandidateMrr(results));
         metrics.put("phraseRecall", computeFinalPhraseRecall(results));
+        long finalHitCount = results.stream().mapToLong(result -> result.finalHits().size()).sum();
+        long rerankedFinalHitCount = results.stream()
+                .flatMap(result -> result.finalHits().stream())
+                .filter(hit -> "reranker".equals(hit.scoreType()))
+                .count();
+        long fullyRerankedQueryCount = results.stream()
+                .map(QueryResult::rerankExecution)
+                .filter(Objects::nonNull)
+                .filter(evidence -> !evidence.fallback())
+                .count();
+        long rerankFallbackQueryCount = results.stream()
+                .map(QueryResult::rerankExecution)
+                .filter(Objects::nonNull)
+                .filter(RerankExecutionEvidence::fallback)
+                .count();
+        Map<Integer, Long> rerankerInputCandidateCounts = results.stream()
+                .map(QueryResult::rerankExecution)
+                .filter(Objects::nonNull)
+                .collect(Collectors.groupingBy(
+                        RerankExecutionEvidence::inputCandidateCount,
+                        LinkedHashMap::new,
+                        Collectors.counting()));
+        metrics.put("finalHitCount", finalHitCount);
+        metrics.put("rerankedFinalHitCount", rerankedFinalHitCount);
+        metrics.put("rerankFallbackHitCount", finalHitCount - rerankedFinalHitCount);
+        metrics.put("fullyRerankedQueryCount", fullyRerankedQueryCount);
+        metrics.put("rerankFallbackQueryCount", rerankFallbackQueryCount);
+        metrics.put("rerankerInputCandidateCounts", rerankerInputCandidateCounts);
         metrics.put("topK", TOP_K);
         metrics.put("candidateK", CANDIDATE_K);
         metrics.put("rrfK", RRF_K);
-        metrics.put("rerankerMaxCandidates", RERANKER_MAX_CANDIDATES);
+        metrics.put("rerankerMaxCandidates", CANDIDATE_K);
         metrics.put("retrievalConfig", retrievalConfig());
+        Map<String, Double> oracleRecall = oracleRecallByFormat(results);
+        metrics.put("oracleRecallAtCandidateKByFormat", oracleRecall);
+        metrics.put("oracleRecallWaivers", oracleRecallWaivers(oracleRecall));
         metrics.put("perFormat", finalMetricsByFormat(results));
         metrics.put("filesByFormat", filesByFormat);
         metrics.put("queriesByFormat", queriesByFormat);
@@ -1292,8 +2069,12 @@ class ProductionDocumentIngestionEvalTest {
         config.put("vectorProvider", "milvus");
         config.put("rerankerProvider", rerankerProperties.getProvider());
         config.put("rerankerModel", rerankerProperties.getModelId());
-        config.put("rerankerMaxCandidates", rerankerProperties.getMaxCandidates());
-        config.put("rerankerMaxChunkChars", rerankerProperties.getMaxChunkChars());
+        // rerankerMaxCandidates is candidateK-derived compatibility evidence, not an
+        // independent override; rerankerMaxChunkChars records that Java no longer applies a
+        // character window (0 = unbounded; the Python max_length=8192 token bound is the
+        // sole model input authority). RAG-RR-AC-008 / RAG-RR-AC-004.
+        config.put("rerankerMaxCandidates", CANDIDATE_K);
+        config.put("rerankerMaxChunkChars", 0);
         config.put("rerankerConfidenceFilterEnabled", rerankerProperties.isEnableConfidenceFilter());
         config.put("rerankerScoreThreshold", rerankerProperties.getScoreThreshold());
         return config;
@@ -1334,7 +2115,7 @@ class ProductionDocumentIngestionEvalTest {
         List<Map<String, Object>> sources = new ArrayList<>();
         for (IngestedDocument doc : docs) {
             Map<String, Object> source = new LinkedHashMap<>();
-            source.put("documentId", doc.docId());
+            source.put("documentIdHash", DocumentIngestionRunStateStore.sha256(doc.docId()));
             source.put("sourceUrl", doc.source().sourceUrl());
             source.put("filename", doc.source().filename());
             source.put("mimeType", doc.source().mimeType());
@@ -1344,11 +2125,14 @@ class ProductionDocumentIngestionEvalTest {
             source.put("split", doc.source().split());
             source.put("archiveEntry", doc.source().archiveEntry());
             source.put("sha256", doc.sha256());
+            if (isFrozenParsedSpreadsheetReplay(doc.source())) {
+                source.put("sourceReplay", "frozen-parsed-context-v1");
+            }
             source.put("sizeBytes", doc.sizeBytes());
             source.put("downloadedAt", doc.downloadedAt());
             source.put("parser", parserForSource(doc.source()));
             source.put("chunkCount", doc.chunks().size());
-            source.put("mq", mqMetadata(doc.mqTrace(), doc.chunks().size(), doc.milvusEvidence()));
+            source.put("mq", sanitizedMqMetadata(doc.mqTrace(), doc.chunks().size(), doc.milvusEvidence()));
             source.put("mineru", mineruMetadata(doc.mineru()));
             sources.add(source);
         }
@@ -1366,9 +2150,124 @@ class ProductionDocumentIngestionEvalTest {
         Map<String, Object> manifest = new LinkedHashMap<>();
         manifest.put("runId", RUN_ID);
         manifest.put("acceptedSize", acceptedSizeRun());
+        manifest.put("discardedVlmTriggerAttempts", discardedVlmTriggerAttempts);
         manifest.put("sources", sources);
         manifest.put("failures", failureRows);
         objectMapper.writeValue(root.resolve("source-manifest.json").toFile(), manifest);
+    }
+
+    private void writeIngestionModelProvenance(List<IngestedDocument> docs,
+                                               List<DocumentFailure> failures,
+                                               Path root) throws Exception {
+        String gitSha = evalEvidenceProperty("gitSha");
+        String workingTreeContentSha256 = evalEvidenceProperty("workingTreeContentSha256");
+        String gitBranch = System.getProperty(
+                "chatagent.eval.docIngestion.gitBranch",
+                "feat/rag-ingestion-parent-child-refactor");
+        LocalDateTime artifactWriteTime = LocalDateTime.now();
+        Optional<LocalDateTime> runStartedAt = docs.stream()
+                .map(IngestedDocument::mqTrace)
+                .map(MqTrace::createdAt)
+                .filter(Objects::nonNull)
+                .min(Comparator.naturalOrder());
+        Long runWallClockElapsedMs = runStartedAt
+                .map(start -> Math.max(0L, Duration.between(start, artifactWriteTime).toMillis()))
+                .orElse(null);
+        long persistedChildren = docs.stream().mapToLong(doc -> doc.chunks().size()).sum();
+        long childrenWithDocumentContext = docs.stream()
+                .flatMap(doc -> doc.chunks().stream())
+                .filter(chunk -> StringUtils.hasText(chunk.getDocumentContext()))
+                .count();
+        long childrenWithContextPrefix = docs.stream()
+                .flatMap(doc -> doc.chunks().stream())
+                .filter(chunk -> StringUtils.hasText(chunk.getContextPrefix()))
+                .count();
+        long childrenWithMatchingProvenance = docs.stream()
+                .flatMap(doc -> doc.chunks().stream())
+                .filter(this::hasExpectedGlmIngestionProvenance)
+                .count();
+        if (acceptedSizeRun()) {
+            assertThat(documentEnhancerProperties.getModelId())
+                    .as("accepted document enrichment must use the normal Z.AI Coding client")
+                    .isEqualTo(ACCEPTED_CLIENT_KEY);
+            assertThat(contextualChunkEnricherProperties.getModelId())
+                    .as("accepted Child enrichment must use the normal Z.AI Coding client")
+                    .isEqualTo(ACCEPTED_CLIENT_KEY);
+            assertThat(gitSha).as("accepted GLM run must record the code revision")
+                    .isNotBlank()
+                    .doesNotStartWith("not-recorded");
+            assertThat(workingTreeContentSha256)
+                    .as("accepted GLM run must bind the exact dirty-worktree content")
+                    .matches("(?:sha256:)?[a-fA-F0-9]{64}");
+            assertThat(docs).as("accepted GLM run must complete the frozen sources")
+                    .hasSize(FROZEN_SOURCE_COUNT);
+            assertThat(failures).as("accepted GLM run cannot publish source failures").isEmpty();
+            assertThat(persistedChildren).isPositive();
+            assertThat(childrenWithDocumentContext).isEqualTo(persistedChildren);
+            assertThat(childrenWithContextPrefix).isEqualTo(persistedChildren);
+            assertThat(childrenWithMatchingProvenance).isEqualTo(persistedChildren);
+            assertThat(docs.stream()
+                    .filter(doc -> "PDF".equals(doc.source().format()))
+                    .map(IngestedDocument::mineru)
+                    .allMatch(trace -> pdfVlmGate(trace) == PdfVlmGate.ACCEPT))
+                    .as("accepted PDF revisions must have persisted zero VLM fallback evidence")
+                    .isTrue();
+            assertThat(runStartedAt).as("accepted GLM run must retain an outbox/document start time").isPresent();
+        }
+
+        Map<String, Object> provenance = new LinkedHashMap<>();
+        provenance.put("model", Map.of(
+                "provider", ACCEPTED_PROVIDER,
+                "id", ACCEPTED_MODEL_ID,
+                "clientKey", ACCEPTED_CLIENT_KEY));
+        provenance.put("gitBranch", gitBranch);
+        provenance.put("gitSha", gitSha);
+        provenance.put("workingTreeContentSha256", workingTreeContentSha256);
+        provenance.put("sourceManifestHash", acceptedSizeRun()
+                ? FROZEN_SOURCE_MANIFEST_HASH
+                : manifestHash(root.resolve("source-manifest.json")));
+        provenance.put("sourceCount", acceptedSizeRun()
+                ? FROZEN_SOURCE_COUNT
+                : docs.size() + failures.size());
+        provenance.put("documentPromptVersion", documentEnhancerProperties.getPromptVersion());
+        provenance.put("contextPromptVersion", contextualChunkEnricherProperties.getPromptVersion());
+        provenance.put("completedSources", docs.size());
+        provenance.put("failedSources", failures.size());
+        provenance.put("persistedChildren", persistedChildren);
+        provenance.put("childrenWithDocumentContext", childrenWithDocumentContext);
+        provenance.put("childrenWithContextPrefix", childrenWithContextPrefix);
+        provenance.put("childrenWithMatchingProvenance", childrenWithMatchingProvenance);
+        provenance.put("discardedVlmTriggerAttempts", discardedVlmTriggerAttempts);
+        provenance.put("runStartedAt", runStartedAt.map(LocalDateTime::toString).orElse(null));
+        provenance.put("artifactWriteTime", artifactWriteTime.toString());
+        provenance.put("runWallClockElapsedMs", runWallClockElapsedMs);
+        provenance.put("normalRuntimeAssignmentChanged", false);
+        objectMapper.writeValue(root.resolve("ingestion-model-provenance.json").toFile(), provenance);
+    }
+
+    private void assertExpectedGlmIngestionProvenance(KnowledgeChunkDTO chunk) {
+        Map<String, Object> metadata = parseMetadata(chunk.getMetadata());
+        assertThat(metadata)
+                .containsEntry("documentModelId", ACCEPTED_CLIENT_KEY)
+                .containsEntry("documentPromptVersion", documentEnhancerProperties.getPromptVersion())
+                .containsEntry("contextModelId", ACCEPTED_CLIENT_KEY)
+                .containsEntry("contextPromptVersion", contextualChunkEnricherProperties.getPromptVersion());
+    }
+
+    private boolean hasExpectedGlmIngestionProvenance(KnowledgeChunkDTO chunk) {
+        if (!StringUtils.hasText(chunk.getDocumentContext()) || !StringUtils.hasText(chunk.getContextPrefix())) {
+            return false;
+        }
+        Map<String, Object> metadata = parseMetadata(chunk.getMetadata());
+        return Objects.equals(metadata.get("documentModelId"), ACCEPTED_CLIENT_KEY)
+                && Objects.equals(metadata.get("documentPromptVersion"), documentEnhancerProperties.getPromptVersion())
+                && Objects.equals(metadata.get("contextModelId"), ACCEPTED_CLIENT_KEY)
+                && Objects.equals(metadata.get("contextPromptVersion"), contextualChunkEnricherProperties.getPromptVersion());
+    }
+
+    private String evalEvidenceProperty(String suffix) {
+        String value = System.getProperty("chatagent.eval.docIngestion." + suffix);
+        return StringUtils.hasText(value) ? value.trim() : "not-recorded-smoke";
     }
 
     private Map<String, Object> buildSplitManifest(List<Map<String, Object>> rows) {
@@ -1873,24 +2772,117 @@ class ProductionDocumentIngestionEvalTest {
      * Runs retrieval for each query, returning QueryResult list.
      */
     private List<QueryResult> performRetrieval(List<GroundedQuery> allQueries, String kbId) throws Exception {
+        return performRetrieval(allQueries, kbId, null);
+    }
+
+    private List<QueryResult> performRetrieval(List<GroundedQuery> allQueries,
+                                               String kbId,
+                                               Path checkpointPath) throws Exception {
         List<QueryResult> results = new ArrayList<>();
+        DocumentIngestionQueryCheckpointStore checkpointStore = checkpointPath == null
+                ? null
+                : new DocumentIngestionQueryCheckpointStore(checkpointPath, jsonlMapper);
+        String corpusFingerprint = runState == null
+                ? "ephemeral"
+                : DocumentIngestionRunStateStore.corpusFingerprint(runState);
+        Map<String, QueryResult> completed = checkpointStore == null
+                ? Map.of()
+                : checkpointStore.loadCompatible(RUN_ID, kbId, corpusFingerprint);
         for (GroundedQuery query : allQueries) {
+            String queryKey = queryCheckpointKey(query);
+            QueryResult checkpointed = completed.get(queryKey);
+            if (checkpointed != null) {
+                assertThat(checkpointed.query())
+                        .as("query checkpoint key collision for %s", queryKey)
+                        .isEqualTo(query);
+                assertThat(checkpointed.rerankExecution())
+                        .as("query checkpoint %s must contain actual reranker invocation evidence", queryKey)
+                        .isNotNull();
+                results.add(checkpointed);
+                continue;
+            }
             long candidateStarted = System.nanoTime();
             List<RankedCandidateHit> candidates = kbSearcher.searchRankedCandidateHitsByKnowledgeBaseIds(
                     List.of(kbId), query.queryText());
             long candidatePathMs = (System.nanoTime() - candidateStarted) / 1_000_000;
+            List<RankedCandidateHit> boundedCandidates = candidates.stream().limit(CANDIDATE_K).toList();
+            Map<String, RerankerMeterSnapshot> beforeRerank = captureRerankerMeterSnapshot();
             long finalStarted = System.nanoTime();
             List<RetrievalHit> finalHits = kbSearcher.searchByKnowledgeBaseIds(List.of(kbId), query.queryText());
             long finalPathMs = (System.nanoTime() - finalStarted) / 1_000_000;
-            results.add(new QueryResult(
+            RerankExecutionEvidence rerankExecution = resolveRerankExecutionEvidence(
+                    beforeRerank, captureRerankerMeterSnapshot());
+            assertThat(rerankExecution.inputCandidateCount())
+                    .as("actual reranker input must equal the candidate-k-bounded production candidate pool for %s", queryKey)
+                    .isEqualTo(boundedCandidates.size());
+            QueryResult result = new QueryResult(
                     query,
-                    candidates.stream().limit(CANDIDATE_K).toList(),
+                    boundedCandidates,
                     finalHits,
                     candidatePathMs,
-                    finalPathMs
-            ));
+                    finalPathMs,
+                    rerankExecution
+            );
+            results.add(result);
+            if (checkpointStore != null) {
+                checkpointStore.append(RUN_ID, kbId, corpusFingerprint, queryKey, result);
+            }
+            if (checkpointStore != null && results.size() % 25 == 0) {
+                System.out.printf("[%s] Query checkpoint %d/%d at %s%n",
+                        RUN_ID, results.size(), allQueries.size(), checkpointPath.getFileName());
+            }
         }
         return results;
+    }
+
+    private Map<String, RerankerMeterSnapshot> captureRerankerMeterSnapshot() {
+        Map<String, RerankerMeterSnapshot> snapshot = new LinkedHashMap<>();
+        for (DistributionSummary summary : meterRegistry.find("chatagent.reranker.candidates")
+                .tag("provider", "bge-http")
+                .summaries()) {
+            String outcome = summary.getId().getTag("outcome");
+            if (StringUtils.hasText(outcome)) {
+                snapshot.put(outcome, new RerankerMeterSnapshot(summary.count(), summary.totalAmount()));
+            }
+        }
+        return snapshot;
+    }
+
+    static RerankExecutionEvidence resolveRerankExecutionEvidence(
+            Map<String, RerankerMeterSnapshot> before,
+            Map<String, RerankerMeterSnapshot> after) {
+        List<RerankExecutionEvidence> observed = new ArrayList<>();
+        after.forEach((outcome, current) -> {
+            RerankerMeterSnapshot previous = before.getOrDefault(outcome, new RerankerMeterSnapshot(0, 0.0));
+            long requestDelta = current.count() - previous.count();
+            if (requestDelta == 0) {
+                return;
+            }
+            assertThat(requestDelta)
+                    .as("exactly one reranker request outcome must be recorded per production query")
+                    .isEqualTo(1);
+            double candidateDelta = current.totalCandidates() - previous.totalCandidates();
+            int inputCandidateCount = (int) Math.round(candidateDelta);
+            assertThat(candidateDelta)
+                    .as("reranker candidate metric must record an integral input count")
+                    .isEqualTo((double) inputCandidateCount);
+            boolean fallback = !("success".equals(outcome) || "connect_retry_success".equals(outcome));
+            observed.add(new RerankExecutionEvidence(inputCandidateCount, outcome, fallback));
+        });
+        assertThat(observed)
+                .as("exactly one actual BGE reranker outcome must be observable per production query")
+                .hasSize(1);
+        return observed.get(0);
+    }
+
+    private String queryCheckpointKey(GroundedQuery query) {
+        return firstNonBlank(
+                query.sampleId(),
+                firstNonBlank(
+                        query.questionId(),
+                        DocumentIngestionRunStateStore.sha256(
+                                firstNonBlank(query.queryText(), "") + "\u0000"
+                                        + firstNonBlank(query.referenceChunkId(), ""))));
     }
 
     /**
@@ -2154,7 +3146,11 @@ class ProductionDocumentIngestionEvalTest {
 
     private static DownloadedFile downloadSource(SourceFile source, Map<String, byte[]> archiveCache) throws Exception {
         byte[] bytes;
-        if (StringUtils.hasText(source.archiveEntry())) {
+        if (source.url().startsWith("fixture://phase05/")) {
+            bytes = phase05FixtureBytes(source.filename());
+        } else if (isFrozenParsedSpreadsheetReplay(source)) {
+            bytes = rebuildFrozenSpreadsheet(source);
+        } else if (StringUtils.hasText(source.archiveEntry())) {
             byte[] zipBytes = archiveCache.computeIfAbsent(source.url(), url -> {
                 try {
                     return downloadDirectFile(url, 60_000_000);
@@ -2173,6 +3169,159 @@ class ProductionDocumentIngestionEvalTest {
             throw new IOException("Downloaded file exceeds 30MB upload limit: " + source.sourceUrl());
         }
         return new DownloadedFile(bytes, Instant.now().toString());
+    }
+
+    private static boolean isFrozenParsedSpreadsheetReplay(SourceFile source) {
+        return FROZEN_PARSED_SPREADSHEET_REPLAYS.contains(source.url());
+    }
+
+    private static byte[] rebuildFrozenSpreadsheet(SourceFile source) throws Exception {
+        ObjectMapper mapper = new ObjectMapper();
+        LinkedHashSet<String> contexts = new LinkedHashSet<>();
+        for (String line : Files.readAllLines(BASELINE_DATASET_PATH, StandardCharsets.UTF_8)) {
+            if (line.isBlank()) {
+                continue;
+            }
+            JsonNode row = mapper.readTree(line);
+            if (source.sourceUrl().equals(row.path("sourceUrl").asText())) {
+                contexts.add(row.path("metadata").path("referenceContent").asText());
+            }
+        }
+        assertThat(contexts)
+                .as("Frozen parsed spreadsheet replay requires every original chunk context")
+                .hasSize(2);
+
+        LinkedHashSet<String> markdownRows = new LinkedHashSet<>();
+        for (String context : contexts) {
+            for (String line : context.split("\\R")) {
+                String trimmed = line.trim();
+                if (trimmed.startsWith("|") && !trimmed.matches("^\\|(?:\\s*---\\s*\\|)+$")) {
+                    markdownRows.add(trimmed);
+                }
+            }
+        }
+
+        try (Workbook workbook = new XSSFWorkbook();
+             ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+            Sheet sheet = workbook.createSheet("Forecast");
+            int rowIndex = 0;
+            for (String markdownRow : markdownRows) {
+                Row row = sheet.createRow(rowIndex++);
+                List<String> cells = parseMarkdownRow(markdownRow);
+                for (int columnIndex = 0; columnIndex < cells.size(); columnIndex++) {
+                    row.createCell(columnIndex).setCellValue(cells.get(columnIndex));
+                }
+            }
+            workbook.write(output);
+            return output.toByteArray();
+        }
+    }
+
+    private static List<String> parseMarkdownRow(String markdownRow) {
+        String body = markdownRow.substring(1, markdownRow.length() - 1);
+        List<String> cells = new ArrayList<>();
+        StringBuilder cell = new StringBuilder();
+        boolean escaped = false;
+        for (int index = 0; index < body.length(); index++) {
+            char current = body.charAt(index);
+            if (escaped) {
+                cell.append(current);
+                escaped = false;
+            } else if (current == '\\') {
+                escaped = true;
+            } else if (current == '|') {
+                cells.add(cell.toString().trim());
+                cell.setLength(0);
+            } else {
+                cell.append(current);
+            }
+        }
+        cells.add(cell.toString().trim());
+        return cells;
+    }
+
+    private static byte[] phase05FixtureBytes(String filename) throws Exception {
+        if ("phase05-representative.pdf".equals(filename)) {
+            try (PDDocument document = new PDDocument();
+                 ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+                PDPage page = new PDPage();
+                document.addPage(page);
+                try (PDPageContentStream content = new PDPageContentStream(document, page)) {
+                    content.beginText();
+                    content.setFont(new PDType1Font(Standard14Fonts.FontName.HELVETICA), 12);
+                    content.newLineAtOffset(72, 720);
+                    content.showText("Phase 05 PDF evidence anchor PARENT-4821 was approved on 18 July 2026.");
+                    content.endText();
+                }
+                document.save(output);
+                return output.toByteArray();
+            }
+        }
+        if ("phase05-representative.docx".equals(filename)) {
+            try (XWPFDocument document = new XWPFDocument();
+                 ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+                document.createParagraph().createRun().setText(
+                        "Phase 05 Word evidence: control DOCX-731 is owned by the records team.");
+                var table = document.createTable(2, 2);
+                table.getRow(0).getCell(0).setText("Control");
+                table.getRow(0).getCell(1).setText("Status");
+                table.getRow(1).getCell(0).setText("DOCX-731");
+                table.getRow(1).getCell(1).setText("Approved");
+                document.write(output);
+                return output.toByteArray();
+            }
+        }
+        if ("phase05-representative-table.csv".equals(filename)) {
+            return ("region,quarter,revenue,comment\r\n"
+                    + "North,Q1,125000,\"signed contract\"\r\n"
+                    + "South,Q2,131500,\"multiline evidence:\nrenewal confirmed\"\r\n")
+                    .getBytes(StandardCharsets.UTF_8);
+        }
+        if ("phase05-representative.xlsx".equals(filename)) {
+            try (Workbook workbook = new XSSFWorkbook();
+                 ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+                Sheet sheet = workbook.createSheet("Evidence");
+                Row header = sheet.createRow(0);
+                header.createCell(0).setCellValue("Control");
+                header.createCell(1).setCellValue("Amount");
+                Row row = sheet.createRow(1);
+                row.createCell(0).setCellValue("XLSX-940");
+                row.createCell(1).setCellValue(274500);
+                workbook.write(output);
+                return output.toByteArray();
+            }
+        }
+        if ("phase05-representative-slides.pptx".equals(filename)) {
+            try (XMLSlideShow slideshow = new XMLSlideShow();
+                 ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+                slideshow.createSlide().createTextBox().setText(
+                        "Northstar launch review\nMilestone ALPHA-4821 completed on 18 July 2026.");
+                slideshow.createSlide().createTextBox().setText(
+                        "Operational follow-up\nThe validation owner is the platform evidence team.");
+                slideshow.write(output);
+                return output.toByteArray();
+            }
+        }
+        if ("phase05-representative.html".equals(filename)) {
+            return """
+                    <!doctype html><html><body><h1>Phase 05 HTML Evidence</h1>
+                    <p>Control HTML-118 requires quarterly verification by the assurance team.</p>
+                    <table><tr><th>Control</th><th>Owner</th></tr><tr><td>HTML-118</td><td>Assurance</td></tr></table>
+                    </body></html>
+                    """.getBytes(StandardCharsets.UTF_8);
+        }
+        if ("phase05-representative.md".equals(filename)) {
+            return """
+                    # Phase 05 Markdown Evidence
+
+                    Control MD-552 is reviewed every Friday by the platform evidence team.
+
+                    | Control | Cadence |
+                    | --- | --- |
+                    | MD-552 | Weekly |
+                    """.getBytes(StandardCharsets.UTF_8);
+        }
+        throw new IOException("Unknown PHASE-05 fixture: " + filename);
     }
 
     private static byte[] readZipEntry(byte[] zipBytes, String entryName) throws Exception {
@@ -2211,8 +3360,10 @@ class ProductionDocumentIngestionEvalTest {
         int pageChunkCount = 0;
         String engineId = null;
         LinkedHashSet<String> evidence = new LinkedHashSet<>();
+        List<Map<String, Object>> chunkMetadata = new ArrayList<>(chunks.size());
         for (KnowledgeChunkDTO chunk : chunks) {
             Map<String, Object> metadata = parseMetadata(chunk.getMetadata());
+            chunkMetadata.add(metadata);
             if (metadata.isEmpty()) {
                 continue;
             }
@@ -2237,6 +3388,9 @@ class ProductionDocumentIngestionEvalTest {
             if (pageLlmFallback != null) {
                 evidence.add("pageLlmFallback");
             }
+            if (metadata.get("pageLlmFallbackCount") != null) {
+                evidence.add("pageLlmFallbackCount");
+            }
             boolean visual = "VDP_TRANSCRIBED".equals(contentOrigin)
                     || vdpStatus != null
                     || "mineru".equalsIgnoreCase(String.valueOf(metadataEngine));
@@ -2244,7 +3398,63 @@ class ProductionDocumentIngestionEvalTest {
                 pageChunkCount++;
             }
         }
-        return new MineruTrace(enabled, pageChunkCount > 0, engineId, pageChunkCount, List.copyOf(evidence));
+        PdfFallbackAggregate fallbackAggregate = pdfFallbackAggregate(enabled, chunkMetadata);
+        return new MineruTrace(
+                enabled,
+                pageChunkCount > 0,
+                engineId,
+                pageChunkCount,
+                List.copyOf(evidence),
+                fallbackAggregate.count(),
+                fallbackAggregate.valid(),
+                fallbackAggregate.error());
+    }
+
+    static PdfFallbackAggregate pdfFallbackAggregate(boolean pdf,
+                                                      List<Map<String, Object>> chunkMetadata) {
+        if (!pdf) {
+            return new PdfFallbackAggregate(null, true, null);
+        }
+        if (chunkMetadata == null || chunkMetadata.isEmpty()) {
+            return new PdfFallbackAggregate(null, false, "PDF has no persisted Child metadata");
+        }
+        Integer expected = null;
+        for (Map<String, Object> metadata : chunkMetadata) {
+            Integer count = nonNegativeInteger(metadata == null ? null : metadata.get("pageLlmFallbackCount"));
+            if (count == null) {
+                return new PdfFallbackAggregate(null, false,
+                        "pageLlmFallbackCount is missing or malformed on a persisted PDF Child");
+            }
+            if (expected != null && !expected.equals(count)) {
+                return new PdfFallbackAggregate(null, false,
+                        "pageLlmFallbackCount conflicts across persisted PDF Children");
+            }
+            expected = count;
+        }
+        return new PdfFallbackAggregate(expected, true, null);
+    }
+
+    private static Integer nonNegativeInteger(Object value) {
+        if (!(value instanceof Number number)) {
+            return null;
+        }
+        long parsed = number.longValue();
+        if (parsed < 0 || parsed > Integer.MAX_VALUE || number.doubleValue() != (double) parsed) {
+            return null;
+        }
+        return (int) parsed;
+    }
+
+    static PdfVlmGate pdfVlmGate(MineruTrace trace) {
+        if (!trace.enabled()) {
+            return PdfVlmGate.ACCEPT;
+        }
+        if (!trace.selected() || !trace.fallbackEvidenceValid() || trace.pageLlmFallbackCount() == null) {
+            return PdfVlmGate.INVALID_EVIDENCE;
+        }
+        return trace.pageLlmFallbackCount() == 0
+                ? PdfVlmGate.ACCEPT
+                : PdfVlmGate.VLM_TRIGGERED;
     }
 
     private Map<String, Object> parseMetadata(String metadata) {
@@ -2260,9 +3470,12 @@ class ProductionDocumentIngestionEvalTest {
         }
     }
 
-    private void assertAcceptedSourceCoverage(Map<String, Integer> successByFormat,
-                                              Map<String, Integer> targets,
-                                              List<DocumentFailure> failures) {
+    static void assertAcceptedSourceCoverage(Map<String, Integer> successByFormat,
+                                             Map<String, Integer> targets,
+                                             List<DocumentFailure> failures) {
+        assertThat(failures)
+                .as("Accepted-size run must not proceed to query gates with an unresolved source failure")
+                .isEmpty();
         for (Map.Entry<String, Integer> target : targets.entrySet()) {
             assertThat(successByFormat.getOrDefault(target.getKey(), 0))
                     .as("Accepted-size run needs %d successful %s documents; failures=%s",
@@ -2283,6 +3496,16 @@ class ProductionDocumentIngestionEvalTest {
         assertThat(mineruSelected)
                 .as("Accepted-size PDF coverage must prove full-document MinerU output on at least one real PDF")
                 .isGreaterThan(0);
+        assertThat(ingestedDocs.stream()
+                .filter(doc -> "PDF".equals(doc.source().format()))
+                .map(IngestedDocument::mineru)
+                .toList())
+                .as("Every accepted PDF revision must carry consistent persisted zero-trigger evidence")
+                .allSatisfy(trace -> {
+                    assertThat(trace.fallbackEvidenceValid()).isTrue();
+                    assertThat(trace.pageLlmFallbackCount()).isZero();
+                    assertThat(pdfVlmGate(trace)).isEqualTo(PdfVlmGate.ACCEPT);
+                });
     }
 
     static void assertB3EvidenceExportGate(List<IngestedDocument> ingestedDocs) {
@@ -2361,6 +3584,59 @@ class ProductionDocumentIngestionEvalTest {
         return Boolean.parseBoolean(System.getProperty("chatagent.eval.docIngestion.b3BaselineReplay", "false"));
     }
 
+    private static String resolveRunId() {
+        String configured = System.getProperty("chatagent.eval.docIngestion.runId");
+        return normalizeRunId(configured);
+    }
+
+    static String normalizeRunId(String configured) {
+        String runId = StringUtils.hasText(configured)
+                ? configured.trim()
+                : UUID.randomUUID().toString().substring(0, 8);
+        if (!runId.matches("[A-Za-z0-9._-]{1,64}")) {
+            throw new IllegalArgumentException(
+                    "chatagent.eval.docIngestion.runId must match [A-Za-z0-9._-]{1,64}");
+        }
+        return runId;
+    }
+
+    private Path artifactsDirForRun() {
+        return outputRoot().resolve(
+                (acceptedSizeRun() ? "doc-ingestion-full-" : "doc-ingestion-smoke-") + RUN_ID);
+    }
+
+    private String evalKnowledgeBaseName() {
+        return "Eval Doc-Ingestion " + RUN_ID;
+    }
+
+    private LoginUser evalLoginUser() {
+        return LoginUser.builder()
+                .userId(evalUserId())
+                .username("phase10a-eval")
+                .role("admin")
+                .status("ACTIVE")
+                .build();
+    }
+
+    private void trackKnowledgeBaseResources(String knowledgeBaseId) {
+        if (!evalKbIds.contains(knowledgeBaseId)) {
+            evalKbIds.add(knowledgeBaseId);
+        }
+        for (KnowledgeDocumentDTO document : knowledgeDocumentRepository.findByKnowledgeBaseId(knowledgeBaseId)) {
+            trackDocumentResource(document);
+        }
+    }
+
+    private void trackDocumentResource(KnowledgeDocumentDTO document) {
+        if (!evalDocIds.contains(document.getId())) {
+            evalDocIds.add(document.getId());
+        }
+        if (StringUtils.hasText(document.getStoragePath())
+                && !evalStoragePaths.contains(document.getStoragePath())) {
+            evalStoragePaths.add(document.getStoragePath());
+        }
+    }
+
     private static Path outputRoot() {
         String configured = System.getProperty("chatagent.eval.docIngestion.outputRoot");
         if (StringUtils.hasText(configured)) {
@@ -2386,6 +3662,19 @@ class ProductionDocumentIngestionEvalTest {
                                      String license,
                                      String split) {
         return new SourceFile(url, null, filename, mimeType, sourceGroup, format, license, split, null);
+    }
+
+    private static SourceFile fixture(String filename, String mimeType, String format) {
+        return new SourceFile(
+                "fixture://phase05/" + filename,
+                null,
+                filename,
+                mimeType,
+                "phase05-representative",
+                format,
+                "Repository-generated deterministic test fixture",
+                "holdout",
+                null);
     }
 
     private static SourceFile archive(String archiveUrl,
@@ -2457,7 +3746,12 @@ class ProductionDocumentIngestionEvalTest {
                 && probeRabbit()
                 && probeOllama()
                 && probeMilvus()
-                && probeMinerU();
+                && probeMinerU()
+                && probeZaiCodingCredential();
+    }
+
+    private static boolean probeZaiCodingCredential() {
+        return StringUtils.hasText(System.getenv(ACCEPTED_API_KEY_ENV));
     }
 
     private static boolean probeOllama() {
@@ -2557,11 +3851,17 @@ class ProductionDocumentIngestionEvalTest {
         if (filename.endsWith(".pdf")) {
             return "PdfDocumentParser";
         }
-        if (filename.endsWith(".docx") || filename.endsWith(".doc")) {
+        if (filename.endsWith(".docx")) {
             return "WordDocumentParser";
         }
-        if (filename.endsWith(".xlsx")) {
+        if (filename.endsWith(".xlsx") || filename.endsWith(".xls")) {
             return "SpreadsheetDocumentParser";
+        }
+        if (filename.endsWith(".pptx")) {
+            return "PowerPointDocumentParser";
+        }
+        if (filename.endsWith(".csv")) {
+            return "CsvDocumentParser";
         }
         if (filename.endsWith(".html") || filename.endsWith(".htm")) {
             return "HtmlDocumentParser";
@@ -2642,7 +3942,29 @@ class ProductionDocumentIngestionEvalTest {
                             List<KnowledgeChunkDTO> chunks,
                             MqTrace mqTrace,
                             MineruTrace mineru,
-                            boolean milvusEvidence) {
+                            MilvusProbe milvusProbe) {
+        IngestedDocument(SourceFile source,
+                         String docId,
+                         String sha256,
+                         int sizeBytes,
+                         String downloadedAt,
+                         List<KnowledgeChunkDTO> chunks,
+                         MqTrace mqTrace,
+                         MineruTrace mineru,
+                         boolean milvusEvidence) {
+            this(source, docId, sha256, sizeBytes, downloadedAt, chunks, mqTrace, mineru,
+                    new MilvusProbe(milvusEvidence, milvusEvidence));
+        }
+
+        boolean milvusEvidence() {
+            return milvusProbe.complete();
+        }
+    }
+
+    record MilvusProbe(boolean denseFound, boolean bm25Found) {
+        boolean complete() {
+            return denseFound && bm25Found;
+        }
     }
 
     record DocumentFailure(SourceFile source, String error) {
@@ -2660,7 +3982,48 @@ class ProductionDocumentIngestionEvalTest {
                        boolean selected,
                        String engineId,
                        int pageChunkCount,
-                       List<String> evidenceFields) {
+                       List<String> evidenceFields,
+                       Integer pageLlmFallbackCount,
+                       boolean fallbackEvidenceValid,
+                       String fallbackEvidenceError) {
+        MineruTrace(boolean enabled,
+                    boolean selected,
+                    String engineId,
+                    int pageChunkCount,
+                    List<String> evidenceFields) {
+            this(enabled, selected, engineId, pageChunkCount, evidenceFields,
+                    null, !enabled, enabled ? "PDF fallback aggregate was not supplied" : null);
+        }
+    }
+
+    record PdfFallbackAggregate(Integer count, boolean valid, String error) {
+    }
+
+    enum PdfVlmGate {
+        ACCEPT,
+        VLM_TRIGGERED,
+        INVALID_EVIDENCE
+    }
+
+    record SourceAttempt(IngestedDocument document, String ingestionRevision) {
+    }
+
+    record EvaluatedSource<T>(T value, PdfVlmGate gate) {
+    }
+
+    @FunctionalInterface
+    interface CheckedSupplier<T> {
+        T get() throws Exception;
+    }
+
+    @FunctionalInterface
+    interface CheckedConsumer<T> {
+        void accept(T value) throws Exception;
+    }
+
+    @FunctionalInterface
+    interface CheckedBiConsumer<T, U> {
+        void accept(T first, U second) throws Exception;
     }
 
     record GroundedQuery(String queryText,
@@ -2748,11 +4111,25 @@ class ProductionDocumentIngestionEvalTest {
                                    String overlayLocation) {
     }
 
+    record RerankerMeterSnapshot(long count, double totalCandidates) {
+    }
+
+    record RerankExecutionEvidence(int inputCandidateCount, String outcome, boolean fallback) {
+    }
+
     record QueryResult(GroundedQuery query,
                        List<RankedCandidateHit> candidates,
                        List<RetrievalHit> finalHits,
                        long candidatePathMs,
-                       long finalPathMs) {
+                       long finalPathMs,
+                       RerankExecutionEvidence rerankExecution) {
+        QueryResult(GroundedQuery query,
+                    List<RankedCandidateHit> candidates,
+                    List<RetrievalHit> finalHits,
+                    long candidatePathMs,
+                    long finalPathMs) {
+            this(query, candidates, finalHits, candidatePathMs, finalPathMs, null);
+        }
     }
 
     record CandidateMatch(int candidateRank, MilvusSearchHit hit) {

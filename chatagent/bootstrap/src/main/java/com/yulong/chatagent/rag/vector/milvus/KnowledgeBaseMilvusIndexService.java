@@ -21,4 +21,10 @@ public interface KnowledgeBaseMilvusIndexService {
     List<MilvusSearchHit> searchByKnowledgeBaseIds(List<String> knowledgeBaseIds, float[] queryEmbedding, int topK);
 
     List<MilvusSearchHit> searchByKnowledgeBaseIdsBm25(List<String> knowledgeBaseIds, String queryText, int topK);
+
+    List<MilvusSearchHit> searchByKnowledgeDocumentIds(
+            List<String> knowledgeDocumentIds, float[] queryEmbedding, int topK);
+
+    List<MilvusSearchHit> searchByKnowledgeDocumentIdsBm25(
+            List<String> knowledgeDocumentIds, String queryText, int topK);
 }

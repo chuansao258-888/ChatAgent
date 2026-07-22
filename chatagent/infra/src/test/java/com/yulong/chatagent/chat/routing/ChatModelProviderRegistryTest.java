@@ -5,8 +5,6 @@ import org.junit.jupiter.api.Test;
 import org.springframework.ai.deepseek.DeepSeekChatModel;
 import org.springframework.ai.deepseek.DeepSeekChatOptions;
 import org.springframework.ai.deepseek.api.DeepSeekApi;
-import org.springframework.ai.zhipuai.ZhiPuAiChatModel;
-import org.springframework.ai.zhipuai.api.ZhiPuAiApi;
 import org.springframework.beans.factory.ObjectProvider;
 
 import java.util.Iterator;
@@ -32,8 +30,6 @@ class ChatModelProviderRegistryTest {
         ChatModelProviderRegistry registry = new ChatModelProviderRegistry(
                 provider(deepSeekChatModel),
                 provider(null),
-                provider((ZhiPuAiChatModel) null),
-                provider((ZhiPuAiApi) null),
                 provider(ObservationRegistry.NOOP));
 
         assertThat(registry.find("deepseek-v4-flash"))

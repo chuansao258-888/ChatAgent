@@ -57,6 +57,7 @@ public class SearchScopeResolver {
     private final KnowledgeBaseSimilaritySearcher knowledgeBaseSimilaritySearcher;
     private final RetrievalReranker retrievalReranker;
     private final int topK;
+    private final int candidateK;
     private final int rrfK;
     private final MeterRegistry meterRegistry;
     private final ParentAwareRetrievalFinalizer parentAwareRetrievalFinalizer;
@@ -70,6 +71,7 @@ public class SearchScopeResolver {
                                RetrievalReranker retrievalReranker,
                                ParentAwareRetrievalFinalizer parentAwareRetrievalFinalizer,
                                @Value("${rag.retrieval.top-k:3}") int topK,
+                               @Value("${rag.retrieval.candidate-k:12}") int candidateK,
                                @Value("${rag.retrieval.rrf-k:60}") int rrfK,
                                ObjectProvider<MeterRegistry> meterRegistryProvider) {
         this.chatSessionRepository = chatSessionRepository;
@@ -81,6 +83,7 @@ public class SearchScopeResolver {
         this.retrievalReranker = retrievalReranker;
         this.parentAwareRetrievalFinalizer = parentAwareRetrievalFinalizer;
         this.topK = topK;
+        this.candidateK = candidateK;
         this.rrfK = rrfK;
         this.meterRegistry = meterRegistryProvider.getIfAvailable();
     }
@@ -385,8 +388,12 @@ public class SearchScopeResolver {
         Map<String, RankedHit> fused = new LinkedHashMap<>();
         addHitsByRrf(fused, RagSourceType.KNOWLEDGE_BASE, knowledgeBaseHits, knowledgeBaseFallback);
         addHitsByRrf(fused, RagSourceType.SESSION_FILE, sessionHits, sessionFallback);
+        // The sole candidate-count authority is rag.retrieval.candidate-k. Each source
+        // already applies it to its own Dense/BM25 RRF; the cross-source RRF pool is bounded
+        // by the same candidateK exactly once before rerank (RAG-RR-AC-005).
         return fused.values().stream()
                 .sorted(Comparator.comparingDouble(RankedHit::score).reversed())
+                .limit(candidateK)
                 .map(ranked -> ranked.scopedHit().withFusedScore(ranked.score()))
                 .toList();
     }
@@ -401,8 +408,8 @@ public class SearchScopeResolver {
         List<MilvusSearchHit> rerankCandidates = fusedHits.stream()
                 .map(this::toRerankHit)
                 .toList();
-        // PHASE-01: 不再在查询时附加 KnowledgeDocumentSignal；documentContext 已随每条 Child 持久化，
-        // 通过 retrievalText 进入 rerank 输入，无需运行时 Redis/PG 信号查找。
+        // documentContext is persisted with each Child and enters reranking through retrievalText;
+        // query-time Redis/PG document-signal lookup is not part of the retrieval contract.
         List<MilvusSearchHit> reranked = retrievalReranker.rerank(
                 queryText,
                 rerankCandidates

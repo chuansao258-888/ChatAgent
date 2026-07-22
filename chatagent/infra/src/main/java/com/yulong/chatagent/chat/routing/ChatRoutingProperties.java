@@ -15,11 +15,11 @@ import java.util.concurrent.TimeUnit;
 public class ChatRoutingProperties {
 
     /** 兼容属性：旧普通路由请求优先提升的模型 id。Agent 路由使用 agentPrimaryModel。 */
-    private String defaultModel = "glm-5.2";
+    private String defaultModel = "glm-5.1";
     /** 兼容属性：旧 deepThinking 首选模型。Agent DeepThink 使用 agentPrimaryModel/agentFallbackModel。 */
     private String deepThinkingModel;
     /** Agent ReAct/DeepThink 首个尝试的模型 id。 */
-    private String agentPrimaryModel = "glm-5.2";
+    private String agentPrimaryModel = "glm-5.1";
     /** Agent ReAct/DeepThink 首包失败后尝试的备用模型 id。 */
     private String agentFallbackModel = "deepseek-v4-flash";
     /** 首包探测等待时间，超过后取消当前候选并尝试下一个模型。 */
@@ -76,7 +76,7 @@ public class ChatRoutingProperties {
          */
         private Boolean supportsThinking;
         /**
-         * NONE | ANTHROPIC_THINKING | ZHIPU_THINKING_FLAG | MODEL_OVERRIDE
+         * NONE | ANTHROPIC_THINKING | MODEL_OVERRIDE
          */
         private String thinkingStrategy = "NONE";
         /**

@@ -21,13 +21,13 @@ class RoutingPromptFactoryTest {
     void shouldDisableAnthropicThinkingForNormalZaiRequest() {
         RoutingPromptFactory factory = new RoutingPromptFactory(capabilityResolver());
         ChatRoutingProperties.CandidateConfig candidate = candidate(
-                "glm-5.2", "glm-5.2", "ANTHROPIC_THINKING", null);
+                "glm-5.1", "glm-5.1", "ANTHROPIC_THINKING", null);
 
         Prompt prompt = factory.create(
                 new Prompt(List.of(new UserMessage("hello"))),
                 null,
                 List.of(),
-                new ModelTarget("glm-5.2", candidate, mock(ChatClient.class)),
+                new ModelTarget("glm-5.1", candidate, mock(ChatClient.class)),
                 false);
 
         assertThat(prompt.getOptions()).isInstanceOf(AnthropicChatOptions.class);
@@ -41,13 +41,13 @@ class RoutingPromptFactoryTest {
     void shouldEnableAnthropicThinkingForDeepThinkZaiRequest() {
         RoutingPromptFactory factory = new RoutingPromptFactory(capabilityResolver());
         ChatRoutingProperties.CandidateConfig candidate = candidate(
-                "glm-5.2", "glm-5.2", "ANTHROPIC_THINKING", null);
+                "glm-5.1", "glm-5.1", "ANTHROPIC_THINKING", null);
 
         Prompt prompt = factory.create(
                 new Prompt(List.of(new UserMessage("hello"))),
                 null,
                 List.of(),
-                new ModelTarget("glm-5.2", candidate, mock(ChatClient.class)),
+                new ModelTarget("glm-5.1", candidate, mock(ChatClient.class)),
                 true);
 
         AnthropicChatOptions options = (AnthropicChatOptions) prompt.getOptions();

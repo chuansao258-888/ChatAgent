@@ -113,14 +113,45 @@ class SessionFileIndexedChunkAssemblerTest {
         assertThat(document.contextPrefix()).contains("escalation SLA");
         assertThat(document.sourceLocator()).isEqualTo("Runbook / Escalation > block 1");
         assertThat(document.ingestionRevision()).isEqualTo("rev-1");
+        // Raw Child (Content) leads so the model's hard boundary preserves evidence before
+        // generated context (RAG-RR-AC-002): Content → Document → Section → Location →
+        // Context prefix → Document context.
         assertThat(document.retrievalText()).isEqualTo(String.join(
                 System.lineSeparator() + System.lineSeparator(),
+                "Content: Escalate to on-call within 15 minutes.",
                 "Document: Operations Playbook.docx",
                 "Section: Runbook / Escalation",
                 "Location: Runbook / Escalation > block 1",
-                "Document context: Document type: manual",
                 "Context prefix: This passage defines the escalation SLA.",
-                "Content: Escalate to on-call within 15 minutes."));
+                "Document context: Document type: manual"));
         assertThat(document.retrievalText()).doesNotContain(chunk.getParentContent());
+    }
+
+    @Test
+    void shouldOmitBlankOptionalParentChildFieldsWithoutChangingFieldOrder() {
+        ChatSessionFileDTO sessionFile = ChatSessionFileDTO.builder()
+                .id("file-v2")
+                .originalFilename("notes.md")
+                .build();
+        FileChunkDTO chunk = FileChunkDTO.builder()
+                .id("chunk-v2")
+                .content("Raw child evidence.")
+                .parentId("parent-v2")
+                .parentContent("Stored parent evidence.")
+                .sourceLocator(null)
+                .contextPrefix("  ")
+                .documentContext("Document summary")
+                .metadata("{\"sectionPath\":\"Approval\"}")
+                .build();
+
+        IndexedChunkDocument indexed = assembler.assemble("session-1", sessionFile, List.of(chunk)).get(0);
+
+        assertThat(indexed.retrievalText()).isEqualTo(String.join(
+                System.lineSeparator() + System.lineSeparator(),
+                "Content: Raw child evidence.",
+                "Document: notes.md",
+                "Section: Approval",
+                "Document context: Document summary"));
+        assertThat(indexed.retrievalText()).doesNotContain("Location:", "Context prefix:");
     }
 }

@@ -221,7 +221,7 @@ function handleAnthropic(body, res, path) {
   const text = requestText(body);
   const code = codeFromText(text);
   const scenario = isInternalPrompt(text) ? "internal" : scenarioFromCode(code);
-  const model = body?.model ?? "glm-5.2";
+  const model = body?.model ?? "glm-5.1";
   recordCall("anthropic", path, body, scenario, code);
 
   if (scenario === "internal") {

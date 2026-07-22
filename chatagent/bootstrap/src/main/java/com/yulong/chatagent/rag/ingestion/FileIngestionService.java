@@ -161,12 +161,6 @@ public class FileIngestionService {
                 .build();
     }
 
-    // 旧 Markdown 专用分支判断已停用：当前摄取流程统一由 DocumentParserSelector
-    // 根据文件前缀、扩展名、MIME 和 pipeline source 选择 parser。
-    // private boolean supportsMarkdownIngestion(SessionIngestionContext context) {
-    //     return "md".equals(context.getFileExtension()) || "markdown".equals(context.getFileExtension());
-    // }
-
     private LoadedDocumentSource fetchSource(SessionIngestionContext context) throws Exception {
         String storagePath = context.getSessionFile().getStoragePath();
         long fileSize = documentStorageService.getFileSize(storagePath);

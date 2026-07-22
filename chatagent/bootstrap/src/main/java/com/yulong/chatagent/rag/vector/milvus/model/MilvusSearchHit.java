@@ -11,8 +11,8 @@ import lombok.With;
  * by the v2 knowledge collection; legacy rows leave them {@code null}. {@code chunkId} now
  * carries the deterministic child identity on Parent/Child rows.</p>
  *
- * <p>PHASE-01 removed the legacy {@code documentKeywords}/{@code documentQuestions} signal
- * fields: documentContext is now persisted on each Child row and reaches the reranker through
+ * <p>The legacy {@code documentKeywords}/{@code documentQuestions} signal fields are absent:
+ * documentContext is persisted on each Child row and reaches the reranker through
  * {@code retrievalText}, so no runtime Redis/PG signal attach is needed.</p>
  *
  * @param score dense similarity score or BM25 sparse score, depending on the retrieval path
