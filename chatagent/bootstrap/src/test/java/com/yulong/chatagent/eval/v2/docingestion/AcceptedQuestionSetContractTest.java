@@ -15,6 +15,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -208,6 +209,33 @@ class AcceptedQuestionSetContractTest {
             assertThat(((Map<?, ?>) metadata.get("questionProvenance")).get("method"))
                     .isEqualTo("llm-assisted-no-source-v1");
         });
+    }
+
+    @Test
+    void filtersQuestionsBySelectedFormatsBeforeBindingDocuments() {
+        var provenance = new ProductionDocumentIngestionEvalTest.LlmProvenance(
+                "gemini-test", "gemini-cli", "gemini-test", "gemini-cli", "review-v1");
+        var selected = new ProductionDocumentIngestionEvalTest.ManualQuestion(
+                "q-xlsx", "e-xlsx", "sheet.xlsx", "sha-xlsx", "XLSX", "calibration", 0,
+                "chunk-xlsx", "Which value is present?", "selected evidence",
+                "Selected answer", "llm-generated-llm-reviewed-v1", "llm-reviewed", provenance);
+        var excluded = new ProductionDocumentIngestionEvalTest.ManualQuestion(
+                "q-web", "e-web", "page.md", "sha-web", "WEB_MD", "calibration", 0,
+                "chunk-web", "Which page is present?", "excluded evidence",
+                "Excluded answer", "llm-generated-llm-reviewed-v1", "llm-reviewed", provenance);
+        var questionSet = new ProductionDocumentIngestionEvalTest.ManualQuestionSet(
+                "manual-accepted-questions-v1", List.of(selected, excluded));
+
+        var selectedQuestionSet = ProductionDocumentIngestionEvalTest.selectManualQuestionsForFormats(
+                questionSet, Set.of("PDF", "SEC_HTML", "XLSX"));
+        var queries = ProductionDocumentIngestionEvalTest.bindManualQuestions(
+                List.of(ingested("doc-xlsx", "sha-xlsx", "XLSX", "selected evidence")),
+                selectedQuestionSet);
+
+        assertThat(selectedQuestionSet.questions()).extracting(
+                ProductionDocumentIngestionEvalTest.ManualQuestion::id).containsExactly("q-xlsx");
+        assertThat(queries).singleElement().extracting(
+                ProductionDocumentIngestionEvalTest.GroundedQuery::questionId).isEqualTo("q-xlsx");
     }
 
     @Test

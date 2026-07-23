@@ -680,9 +680,9 @@ class ProductionDocumentIngestionEvalTest {
                                               Path artifactsDir) throws Exception {
         Files.createDirectories(artifactsDir);
         AcceptedQuestionRuntime accepted = loadAcceptedQuestionSet();
-        List<GroundedQuery> allQueries = bindManualQuestions(ingestedDocs, accepted.questionSet()).stream()
-                .filter(query -> EVALUATION_FORMATS.contains(query.format()))
-                .toList();
+        ManualQuestionSet selectedQuestionSet =
+                selectManualQuestionsForFormats(accepted.questionSet(), EVALUATION_FORMATS);
+        List<GroundedQuery> allQueries = bindManualQuestions(ingestedDocs, selectedQuestionSet);
         assertManualQuestionsSafe(allQueries);
         assertAcceptedQueryCoverage(allQueries, EVALUATION_FORMATS);
         validateBoundOverlayReceipt(accepted.validation(), allQueries);
@@ -1404,6 +1404,14 @@ class ProductionDocumentIngestionEvalTest {
                     doc.source.license()));
         }
         return queries;
+    }
+
+    static ManualQuestionSet selectManualQuestionsForFormats(ManualQuestionSet questionSet, Set<String> formats) {
+        return new ManualQuestionSet(
+                questionSet.version(),
+                questionSet.questions().stream()
+                        .filter(question -> formats.contains(question.format()))
+                        .toList());
     }
 
     private static void assertManualQuestionsSafe(List<GroundedQuery> queries) {
