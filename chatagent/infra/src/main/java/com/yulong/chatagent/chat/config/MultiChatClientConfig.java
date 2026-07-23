@@ -14,6 +14,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.retry.support.RetryTemplate;
 import org.springframework.web.client.ResponseErrorHandler;
 import org.springframework.web.client.RestClient;
@@ -160,7 +161,13 @@ public class MultiChatClientConfig {
     }
 
     private static RestClient.Builder zaiGlmRestClient(RestClient.Builder builder, ObjectMapper objectMapper) {
-        return builder.clone().requestInterceptor((request, body, execution) -> {
+        SimpleClientHttpRequestFactory requestFactory = new SimpleClientHttpRequestFactory();
+        requestFactory.setOutputStreaming(false);
+        requestFactory.setConnectTimeout(30_000);
+        requestFactory.setReadTimeout(180_000);
+        return builder.clone()
+                .requestFactory(requestFactory)
+                .requestInterceptor((request, body, execution) -> {
             byte[] effectiveBody;
             try {
                 ObjectNode payload = (ObjectNode) objectMapper.readTree(body);
