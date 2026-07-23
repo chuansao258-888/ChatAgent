@@ -25,9 +25,12 @@ import org.springframework.amqp.core.MessageBuilder;
 import org.springframework.amqp.core.MessageProperties;
 
 import java.time.Instant;
+import java.io.IOException;
 
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -77,6 +80,33 @@ class KnowledgeIngestTaskListenerTest {
         verify(distributedLockManager).markCompleted(any());
         verify(channel).basicAck(7L, false);
         verify(rabbitMqMessagePublisher, never()).publish(anyString(), anyString(), any(), anyString());
+    }
+
+    @Test
+    void shouldPreserveCompletedStateWhenBrokerAckFails() throws Exception {
+        KnowledgeIngestTaskListener listener = newListener(new ChatAgentMqProperties());
+        KnowledgeDocumentDTO document = KnowledgeDocumentDTO.builder()
+                .id("doc-1")
+                .knowledgeBaseId("kb-1")
+                .deleted(false)
+                .ingestionRevision("rev-1")
+                .build();
+        when(distributedLockManager.tryAcquire(any(), anyString())).thenReturn(acquiredLock());
+        when(lockWatchdog.watch(any(), any())).thenReturn(() -> {
+        });
+        when(knowledgeDocumentRepository.findById("doc-1")).thenReturn(document);
+        doThrow(new IOException("broker channel closed")).when(channel).basicAck(7L, false);
+
+        assertThatThrownBy(() -> listener.handle(buildMessage(0, "rev-1"), channel))
+                .isInstanceOf(IOException.class)
+                .hasMessage("broker channel closed");
+
+        verify(knowledgeDocumentIngestionService).ingestSync("kb-1", document);
+        verify(distributedLockManager).markCompleted(any());
+        verify(distributedLockManager, never()).markFailed(any(), anyString());
+        verify(distributedLockManager, never()).releaseRunning(any());
+        verify(rabbitMqMessagePublisher, never()).publish(anyString(), anyString(), any(), anyString());
+        verify(channel, never()).basicReject(7L, false);
     }
 
     @Test

@@ -2,6 +2,7 @@ package com.yulong.chatagent.rag.ingestion;
 
 import com.yulong.chatagent.knowledge.port.KnowledgeChunkRepository;
 import com.yulong.chatagent.knowledge.port.KnowledgeDocumentRepository;
+import com.yulong.chatagent.knowledge.port.KnowledgeEnrichmentDraftRepository;
 import com.yulong.chatagent.rag.vector.milvus.KnowledgeBaseMilvusIndexer;
 import com.yulong.chatagent.rag.vector.milvus.model.KnowledgeBaseMilvusChunkDocument;
 import com.yulong.chatagent.support.dto.KnowledgeChunkDTO;
@@ -27,6 +28,7 @@ public class KnowledgeDocumentPublishLease {
     private final KnowledgeDocumentRepository knowledgeDocumentRepository;
     private final KnowledgeChunkRepository knowledgeChunkRepository;
     private final KnowledgeBaseMilvusIndexer knowledgeBaseMilvusIndexer;
+    private final KnowledgeEnrichmentDraftRepository enrichmentDraftRepository;
 
     /**
      * Starts one revision-scoped attempt without holding the document lock across slow work.
@@ -45,6 +47,7 @@ public class KnowledgeDocumentPublishLease {
         current.setFailedReason(null);
         current.setUpdatedAt(LocalDateTime.now());
         requireUpdate(current);
+        enrichmentDraftRepository.deleteOtherRevisions(documentId, expectedRevision);
         return current;
     }
 
@@ -66,6 +69,7 @@ public class KnowledgeDocumentPublishLease {
         current.setIndexedAt(LocalDateTime.now());
         current.setUpdatedAt(LocalDateTime.now());
         requireUpdate(current);
+        enrichmentDraftRepository.deleteRevision(documentId, expectedRevision);
         return current;
     }
 

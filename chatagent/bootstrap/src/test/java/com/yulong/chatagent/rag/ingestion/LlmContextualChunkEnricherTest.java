@@ -4,9 +4,11 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.yulong.chatagent.agent.prompt.PromptConstants;
 import com.yulong.chatagent.agent.prompt.PromptLoader;
 import com.yulong.chatagent.chat.ChatModelRouter;
+import com.yulong.chatagent.knowledge.port.KnowledgeEnrichmentDraftRepository;
 import com.yulong.chatagent.rag.ingestion.enrich.ContextualChunkEnricherProperties;
 import com.yulong.chatagent.rag.ingestion.model.KnowledgeIngestionContext;
 import com.yulong.chatagent.rag.ingestion.model.ParentChildChunkDraft;
+import com.yulong.chatagent.support.dto.KnowledgeEnrichmentDraftDTO;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -24,6 +26,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -39,6 +42,8 @@ class LlmContextualChunkEnricherTest {
     private ChatClient.ChatClientRequestSpec requestSpec;
     @Mock
     private ChatClient.CallResponseSpec callResponseSpec;
+    @Mock
+    private KnowledgeEnrichmentDraftRepository enrichmentDraftRepository;
 
     private ContextualChunkEnricherProperties properties;
     private LlmContextualChunkEnricher enricher;
@@ -50,7 +55,7 @@ class LlmContextualChunkEnricherTest {
         properties.setPromptVersion("context-v2");
         properties.setMaxContextChars(200);
         enricher = new LlmContextualChunkEnricher(
-                promptLoader, chatModelRouter, properties, new ObjectMapper());
+                promptLoader, chatModelRouter, properties, new ObjectMapper(), enrichmentDraftRepository);
 
         when(chatModelRouter.route("context-model")).thenReturn(chatClient);
         when(chatClient.prompt()).thenReturn(requestSpec);
@@ -66,6 +71,7 @@ class LlmContextualChunkEnricherTest {
         when(callResponseSpec.content()).thenReturn("short retrieval context");
         KnowledgeIngestionContext context = KnowledgeIngestionContext.builder()
                 .documentId("doc-1")
+                .ingestionRevision("rev-1")
                 .documentContext("Policy </chunk_context> overview")
                 .enhancerCacheKey("document-cache")
                 .enhancerMetadata(Map.of(
@@ -104,6 +110,7 @@ class LlmContextualChunkEnricherTest {
                 .thenThrow(new IllegalStateException("provider unavailable"));
         KnowledgeIngestionContext context = KnowledgeIngestionContext.builder()
                 .documentId("doc-1")
+                .ingestionRevision("rev-1")
                 .documentContext("document context")
                 .build();
         List<ParentChildChunkDraft> drafts = List.of(
@@ -114,6 +121,38 @@ class LlmContextualChunkEnricherTest {
                 .isInstanceOf(RetryableKnowledgeDocumentIngestionException.class)
                 .hasMessageContaining("childOrdinal=1")
                 .hasCauseInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
+    void resumesOnlyMissingChildrenAfterAWholeDocumentRedelivery() {
+        when(callResponseSpec.content())
+                .thenReturn("first context")
+                .thenThrow(new IllegalStateException("provider unavailable"))
+                .thenReturn("second context");
+        KnowledgeIngestionContext context = KnowledgeIngestionContext.builder()
+                .documentId("doc-1")
+                .ingestionRevision("rev-1")
+                .documentContext("document context")
+                .build();
+        List<ParentChildChunkDraft> drafts = List.of(
+                draft("child-1", 0, "first child"),
+                draft("child-2", 1, "second child"));
+
+        assertThatThrownBy(() -> enricher.enrichParentChild(context, drafts))
+                .isInstanceOf(RetryableKnowledgeDocumentIngestionException.class)
+                .hasMessageContaining("childOrdinal=1");
+
+        ArgumentCaptor<KnowledgeEnrichmentDraftDTO> saved =
+                ArgumentCaptor.forClass(KnowledgeEnrichmentDraftDTO.class);
+        verify(enrichmentDraftRepository).save(saved.capture());
+        when(enrichmentDraftRepository.findByDocumentRevisionAndStage("doc-1", "rev-1", "CHILD"))
+                .thenReturn(List.of(saved.getValue()));
+
+        List<ParentChildChunkDraft> resumed = enricher.enrichParentChild(context, drafts);
+
+        assertThat(resumed).extracting(ParentChildChunkDraft::contextPrefix)
+                .containsExactly("first context", "second context");
+        verify(callResponseSpec, times(3)).content();
     }
 
     private ParentChildChunkDraft draft(String id, int ordinal, String content) {

@@ -2,6 +2,7 @@ package com.yulong.chatagent.rag.ingestion;
 
 import com.yulong.chatagent.knowledge.port.KnowledgeChunkRepository;
 import com.yulong.chatagent.knowledge.port.KnowledgeDocumentRepository;
+import com.yulong.chatagent.knowledge.port.KnowledgeEnrichmentDraftRepository;
 import com.yulong.chatagent.rag.vector.milvus.KnowledgeBaseMilvusIndexer;
 import com.yulong.chatagent.support.dto.KnowledgeChunkDTO;
 import com.yulong.chatagent.support.dto.KnowledgeDocumentDTO;
@@ -28,12 +29,15 @@ class KnowledgeDocumentPublishLeaseTest {
     private KnowledgeChunkRepository chunkRepository;
     @Mock
     private KnowledgeBaseMilvusIndexer milvusIndexer;
+    @Mock
+    private KnowledgeEnrichmentDraftRepository enrichmentDraftRepository;
 
     private KnowledgeDocumentPublishLease lease;
 
     @BeforeEach
     void setUp() {
-        lease = new KnowledgeDocumentPublishLease(documentRepository, chunkRepository, milvusIndexer);
+        lease = new KnowledgeDocumentPublishLease(
+                documentRepository, chunkRepository, milvusIndexer, enrichmentDraftRepository);
     }
 
     @Test
@@ -52,6 +56,7 @@ class KnowledgeDocumentPublishLeaseTest {
         verify(chunkRepository).saveAll(List.of(child));
         verify(milvusIndexer).replacePrepared("doc-1", List.of());
         verify(documentRepository).update(current);
+        verify(enrichmentDraftRepository).deleteRevision("doc-1", "rev-2");
     }
 
     @Test
@@ -68,6 +73,7 @@ class KnowledgeDocumentPublishLeaseTest {
         assertThat(current.getParseStatus()).isEqualTo("PENDING");
         assertThat(current.getFailedReason()).isNull();
         verify(documentRepository).update(current);
+        verify(enrichmentDraftRepository).deleteOtherRevisions("doc-1", "rev-2");
         verifyNoInteractions(chunkRepository, milvusIndexer);
     }
 

@@ -73,7 +73,7 @@ class DocIngestionHeadlineTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             paths = _complete_artifacts(Path(tmp))
             retrieval = _json(paths["retrieval_metrics_path"])
-            retrieval["fullyRerankedQueryCount"] = 499
+            retrieval["fullyRerankedQueryCount"] = 299
             retrieval["rerankFallbackHitCount"] = 1
             _write_json(paths["retrieval_metrics_path"], retrieval)
             run_dir = write_doc_ingestion_headline_report(**paths, run_id="headline-rerank-fallback")
@@ -127,7 +127,7 @@ class DocIngestionHeadlineTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             paths = _complete_artifacts(Path(tmp))
             provenance = _json(paths["ingestion_provenance_path"])
-            provenance["completedSources"] = 199
+            provenance["completedSources"] = 114
             provenance["failedSources"] = 1
             _write_json(paths["ingestion_provenance_path"], provenance)
             run_dir = write_doc_ingestion_headline_report(**paths, run_id="headline-source-failure")
@@ -173,30 +173,32 @@ def _complete_artifacts(root: Path) -> dict:
         "acceptedSize": True,
         "datasetHash": "sha256:retrieval",
         "splitHashes": {"holdout": "sha256:holdout-export"},
-        "queryCount": 500,
-        "fullyRerankedQueryCount": 500,
+        "queryCount": 300,
+        "fullyRerankedQueryCount": 300,
         "rerankFallbackHitCount": 0,
         "contextRecallAt3": 0.82,
         "topK": 3,
-        "candidateK": 24,
+        "candidateK": 12,
         "rrfK": 60,
         "retrievalConfig": {
             "topK": 3,
-            "candidateK": 24,
+            "candidateK": 12,
             "rrfK": 60,
             "embeddingProvider": "ollama",
             "embeddingModel": "bge-m3",
             "rerankerProvider": "bge",
             "rerankerModel": "bge-reranker-v2-m3",
         },
+        "perFormat": {"PDF": {}, "SEC_HTML": {}, "XLSX": {}},
     }
     question = {
         "baseHash": "sha256:questions",
         "calibrationHash": "sha256:calibration",
         "developmentHash": "sha256:development",
         "holdoutHash": "sha256:holdout",
-        "totalQuestions": 500,
-        "perSplitCounts": {"calibration": 270, "development": 83, "holdout": 147},
+        "totalQuestions": 300,
+        "perSplitCounts": {"calibration": 162, "development": 40, "holdout": 98},
+        "perFormatCounts": {"PDF": 100, "SEC_HTML": 100, "XLSX": 100},
     }
     answer_config = {
         "controlModes": ["full-rag"],
@@ -231,7 +233,7 @@ def _complete_artifacts(root: Path) -> dict:
                 }],
             },
         }
-        for index in range(147)
+        for index in range(98)
     ]
     ragas_manifest = {
         "runId": "ragas-run",
@@ -249,11 +251,11 @@ def _complete_artifacts(root: Path) -> dict:
     }
     ragas_metrics = {
         "ragas": {"factual_correctness": 0.76},
-        "completion": {"factual_correctness": {"expected": 147, "numeric": 147}},
+        "completion": {"factual_correctness": {"expected": 98, "numeric": 98}},
     }
     ragas_rows = [
         {"sampleId": f"sample-{index}-full-rag", "metadata": {"ragasScores": {"factual_correctness": 0.76}}}
-        for index in range(147)
+        for index in range(98)
     ]
     ingestion = {
         "model": {
@@ -265,10 +267,10 @@ def _complete_artifacts(root: Path) -> dict:
         "gitSha": "abc123",
         "workingTreeContentSha256": "sha256:" + "e" * 64,
         "sourceManifestHash": "sha256:" + "d" * 64,
-        "sourceCount": 200,
+        "sourceCount": 115,
         "documentPromptVersion": "v2",
         "contextPromptVersion": "v2",
-        "completedSources": 200,
+        "completedSources": 115,
         "failedSources": 0,
         "persistedChildren": 1000,
         "childrenWithDocumentContext": 1000,

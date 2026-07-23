@@ -16,6 +16,7 @@ public class KnowledgeIngestionContext extends BaseIngestionContext {
 
     private String documentId;
     private String knowledgeBaseId;
+    private String ingestionRevision;
     private List<String> keywords;
     private List<String> questions;
 }

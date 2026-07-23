@@ -2,12 +2,14 @@ package com.yulong.chatagent.support.persistence.adapter.knowledge;
 
 import com.yulong.chatagent.support.dto.KnowledgeChunkDTO;
 import com.yulong.chatagent.support.dto.KnowledgeDocumentDTO;
+import com.yulong.chatagent.support.dto.KnowledgeEnrichmentDraftDTO;
 import com.yulong.chatagent.support.dto.ChatSessionFileDTO;
 import com.yulong.chatagent.support.dto.FileChunkDTO;
 import com.yulong.chatagent.support.persistence.mapper.ChatSessionFileMapper;
 import com.yulong.chatagent.support.persistence.mapper.FileChunkMapper;
 import com.yulong.chatagent.support.persistence.mapper.KnowledgeChunkMapper;
 import com.yulong.chatagent.support.persistence.mapper.KnowledgeDocumentMapper;
+import com.yulong.chatagent.support.persistence.mapper.KnowledgeEnrichmentDraftMapper;
 import org.apache.ibatis.builder.xml.XMLMapperBuilder;
 import org.apache.ibatis.io.Resources;
 import org.apache.ibatis.mapping.Environment;
@@ -137,6 +139,32 @@ class V36RagParentChildPostgresIntegrationTest {
             assertThat(loadedChunk.getSourceLocator()).isEqualTo("Benefits > block 1");
             assertThat(loadedChunk.getIngestionRevision()).isEqualTo(document.getIngestionRevision());
             assertThat(loadedChunk.getMetadata()).contains("documentModelId", "contextPromptVersion");
+        }
+    }
+
+    @Test
+    void shouldPersistAndCleanRevisionScopedEnrichmentDrafts() {
+        insertDocument("rev-1");
+        LocalDateTime now = LocalDateTime.now();
+        KnowledgeEnrichmentDraftDTO oldDraft = draft("rev-1", "CHILD", "child-1", "old", now);
+        KnowledgeEnrichmentDraftDTO currentDraft = draft("rev-2", "DOCUMENT", "document", "current", now);
+
+        try (SqlSession session = sqlSessionFactory.openSession(true)) {
+            KnowledgeEnrichmentDraftMapper mapper = session.getMapper(KnowledgeEnrichmentDraftMapper.class);
+            assertThat(mapper.upsert(oldDraft)).isEqualTo(1);
+            jdbcTemplate.update("UPDATE knowledge_document SET ingestion_revision = 'rev-2' WHERE id = CAST(? AS uuid)",
+                    DOCUMENT_ID);
+            assertThat(mapper.upsert(currentDraft)).isEqualTo(1);
+            assertThat(mapper.upsert(draft("rev-1", "CHILD", "child-2", "stale", now))).isZero();
+            assertThat(mapper.selectByDocumentRevisionAndStage(DOCUMENT_ID, "rev-2", "DOCUMENT"))
+                    .singleElement()
+                    .extracting(KnowledgeEnrichmentDraftDTO::getResult)
+                    .isEqualTo("current");
+
+            assertThat(mapper.deleteOtherRevisions(DOCUMENT_ID, "rev-2")).isEqualTo(1);
+            assertThat(mapper.selectByDocumentRevisionAndStage(DOCUMENT_ID, "rev-1", "CHILD")).isEmpty();
+            assertThat(mapper.deleteRevision(DOCUMENT_ID, "rev-2")).isEqualTo(1);
+            assertThat(mapper.selectByDocumentRevisionAndStage(DOCUMENT_ID, "rev-2", "DOCUMENT")).isEmpty();
         }
     }
 
@@ -318,6 +346,9 @@ class V36RagParentChildPostgresIntegrationTest {
             ClassPathResource phaseTwo = new ClassPathResource(
                     "db/migration/V37__session_file_parent_child_idempotency.sql");
             statement.execute(new String(phaseTwo.getInputStream().readAllBytes(), StandardCharsets.UTF_8));
+            ClassPathResource enrichmentDraft = new ClassPathResource(
+                    "db/migration/V39__knowledge_enrichment_draft.sql");
+            statement.execute(new String(enrichmentDraft.getInputStream().readAllBytes(), StandardCharsets.UTF_8));
         }
     }
 
@@ -328,9 +359,11 @@ class V36RagParentChildPostgresIntegrationTest {
         configuration.addMapper(KnowledgeChunkMapper.class);
         configuration.addMapper(ChatSessionFileMapper.class);
         configuration.addMapper(FileChunkMapper.class);
+        configuration.addMapper(KnowledgeEnrichmentDraftMapper.class);
         for (String resource : List.of(
                 "mapper/KnowledgeDocumentMapper.xml", "mapper/KnowledgeChunkMapper.xml",
-                "mapper/ChatSessionFileMapper.xml", "mapper/FileChunkMapper.xml")) {
+                "mapper/ChatSessionFileMapper.xml", "mapper/FileChunkMapper.xml",
+                "mapper/KnowledgeEnrichmentDraftMapper.xml")) {
             try (InputStream stream = Resources.getResourceAsStream(resource)) {
                 new XMLMapperBuilder(stream, configuration, resource, configuration.getSqlFragments()).parse();
             }
@@ -346,6 +379,25 @@ class V36RagParentChildPostgresIntegrationTest {
                 VALUES (CAST(? AS uuid), CAST(? AS uuid), 'policy.md', 'PENDING', 0, '{}'::jsonb,
                         FALSE, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, ?, 'rag-parent-child-v1')
                 """, DOCUMENT_ID, KNOWLEDGE_BASE_ID, revision);
+    }
+
+    private static KnowledgeEnrichmentDraftDTO draft(String revision,
+                                                       String stage,
+                                                       String itemKey,
+                                                       String result,
+                                                       LocalDateTime now) {
+        return KnowledgeEnrichmentDraftDTO.builder()
+                .knowledgeDocumentId(DOCUMENT_ID)
+                .ingestionRevision(revision)
+                .stage(stage)
+                .itemKey(itemKey)
+                .inputHash("a".repeat(64))
+                .result(result)
+                .modelId("model")
+                .promptVersion("v1")
+                .createdAt(now)
+                .updatedAt(now)
+                .build();
     }
 
     private static void insertSessionFile(String revision) {

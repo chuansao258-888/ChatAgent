@@ -5,9 +5,12 @@ import com.yulong.chatagent.agent.prompt.PromptLoader;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.yulong.chatagent.chat.ChatModelRouter;
+import com.yulong.chatagent.knowledge.port.KnowledgeEnrichmentDraftRepository;
 import com.yulong.chatagent.rag.ingestion.enhance.DocumentEnhancerProperties;
 import com.yulong.chatagent.rag.ingestion.model.BaseIngestionContext;
+import com.yulong.chatagent.rag.ingestion.model.KnowledgeIngestionContext;
 import com.yulong.chatagent.rag.parser.ParseSegment;
+import com.yulong.chatagent.support.dto.KnowledgeEnrichmentDraftDTO;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.beans.factory.annotation.Value;
@@ -18,6 +21,7 @@ import org.springframework.util.StringUtils;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -34,6 +38,9 @@ import java.util.Objects;
 @Slf4j
 public class LlmDocumentEnhancer implements DocumentEnhancer {
 
+    private static final String DOCUMENT_STAGE = "DOCUMENT";
+    private static final String DOCUMENT_ITEM_KEY = "document";
+
     private static final TypeReference<LinkedHashMap<String, Object>> MAP_TYPE = new TypeReference<>() {
     };
 
@@ -41,6 +48,7 @@ public class LlmDocumentEnhancer implements DocumentEnhancer {
     private final ChatModelRouter chatModelRouter;
     private final DocumentEnhancerProperties properties;
     private final ObjectMapper objectMapper;
+    private final KnowledgeEnrichmentDraftRepository enrichmentDraftRepository;
 
     @Value("${chatagent.rag.ingestion.document-window-max-chars:6000}")
     private int documentWindowMaxChars;
@@ -48,11 +56,13 @@ public class LlmDocumentEnhancer implements DocumentEnhancer {
     public LlmDocumentEnhancer(PromptLoader promptLoader,
                                ChatModelRouter chatModelRouter,
                                DocumentEnhancerProperties properties,
-                               ObjectMapper objectMapper) {
+                               ObjectMapper objectMapper,
+                               KnowledgeEnrichmentDraftRepository enrichmentDraftRepository) {
         this.promptLoader = promptLoader;
         this.chatModelRouter = chatModelRouter;
         this.properties = properties;
         this.objectMapper = objectMapper;
+        this.enrichmentDraftRepository = enrichmentDraftRepository;
     }
 
     @Override
@@ -63,7 +73,19 @@ public class LlmDocumentEnhancer implements DocumentEnhancer {
         }
 
         String cacheKey = buildCacheKey(segments, "meta_only");
+        KnowledgeIngestionContext knowledgeContext = context instanceof KnowledgeIngestionContext value
+                && StringUtils.hasText(value.getDocumentId())
+                && StringUtils.hasText(value.getIngestionRevision())
+                ? value
+                : null;
+        DocumentEnhancementResult resumed = findSavedResult(knowledgeContext, cacheKey);
+        if (resumed != null) {
+            log.info("Document enhancement resumed: sourceId={}, mode=meta_only, modelId={}, promptVersion={}",
+                    resolveContextOwnerId(context), properties.getModelId(), properties.getPromptVersion());
+            return resumed;
+        }
         DocumentEnhancementResult result = extractMetaOnly(segments, cacheKey);
+        saveResult(knowledgeContext, cacheKey, result);
         log.info("Document enhancement completed: sourceId={}, mode=meta_only, keywords={}, questions={}, modelId={}, promptVersion={}",
                 resolveContextOwnerId(context),
                 result.keywords().size(),
@@ -71,6 +93,71 @@ public class LlmDocumentEnhancer implements DocumentEnhancer {
                 properties.getModelId(),
                 properties.getPromptVersion());
         return result;
+    }
+
+    private DocumentEnhancementResult findSavedResult(KnowledgeIngestionContext context, String cacheKey) {
+        if (context == null) {
+            return null;
+        }
+        try {
+            return enrichmentDraftRepository.findByDocumentRevisionAndStage(
+                            context.getDocumentId(), context.getIngestionRevision(), DOCUMENT_STAGE)
+                    .stream()
+                    .filter(draft -> DOCUMENT_ITEM_KEY.equals(draft.getItemKey()))
+                    .filter(draft -> cacheKey.equals(draft.getInputHash()))
+                    .filter(draft -> properties.getModelId().equals(draft.getModelId()))
+                    .filter(draft -> properties.getPromptVersion().equals(draft.getPromptVersion()))
+                    .map(draft -> deserializeSavedResult(draft, cacheKey))
+                    .filter(Objects::nonNull)
+                    .findFirst()
+                    .orElse(null);
+        } catch (RetryableKnowledgeDocumentIngestionException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new RetryableKnowledgeDocumentIngestionException(
+                    "Failed to load document enhancement draft", e);
+        }
+    }
+
+    private DocumentEnhancementResult deserializeSavedResult(KnowledgeEnrichmentDraftDTO draft, String cacheKey) {
+        if (!StringUtils.hasText(draft.getResult())) {
+            return null;
+        }
+        try {
+            DocumentEnhancementResult result = objectMapper.readValue(
+                    draft.getResult(), DocumentEnhancementResult.class);
+            return cacheKey.equals(result.cacheKey()) ? result : null;
+        } catch (Exception e) {
+            log.warn("Ignoring invalid persisted document enhancement draft: documentId={}, revision={}",
+                    draft.getKnowledgeDocumentId(), draft.getIngestionRevision());
+            return null;
+        }
+    }
+
+    private void saveResult(KnowledgeIngestionContext context,
+                            String cacheKey,
+                            DocumentEnhancementResult result) {
+        if (context == null) {
+            return;
+        }
+        try {
+            LocalDateTime now = LocalDateTime.now();
+            enrichmentDraftRepository.save(KnowledgeEnrichmentDraftDTO.builder()
+                    .knowledgeDocumentId(context.getDocumentId())
+                    .ingestionRevision(context.getIngestionRevision())
+                    .stage(DOCUMENT_STAGE)
+                    .itemKey(DOCUMENT_ITEM_KEY)
+                    .inputHash(cacheKey)
+                    .result(objectMapper.writeValueAsString(result))
+                    .modelId(properties.getModelId())
+                    .promptVersion(properties.getPromptVersion())
+                    .createdAt(now)
+                    .updatedAt(now)
+                    .build());
+        } catch (Exception e) {
+            throw new RetryableKnowledgeDocumentIngestionException(
+                    "Failed to persist document enhancement draft", e);
+        }
     }
 
     private DocumentEnhancementResult extractMetaOnly(List<ParseSegment> segments, String cacheKey) {

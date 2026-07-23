@@ -3,6 +3,7 @@ package com.yulong.chatagent.rag.ingestion;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.yulong.chatagent.agent.prompt.PromptLoader;
 import com.yulong.chatagent.chat.ChatModelRouter;
+import com.yulong.chatagent.knowledge.port.KnowledgeEnrichmentDraftRepository;
 import com.yulong.chatagent.rag.ingestion.enrich.ContextualChunkEnricherProperties;
 import com.yulong.chatagent.rag.ingestion.model.KnowledgeIngestionContext;
 import com.yulong.chatagent.rag.ingestion.model.ParentChildChunkDraft;
@@ -24,7 +25,8 @@ class LlmContextualChunkEnricherRoutingTest {
         when(router.route("missing-model"))
                 .thenThrow(new IllegalStateException("available: internal-model-name"));
         LlmContextualChunkEnricher enricher = new LlmContextualChunkEnricher(
-                mock(PromptLoader.class), router, properties, new ObjectMapper());
+                mock(PromptLoader.class), router, properties, new ObjectMapper(),
+                mock(KnowledgeEnrichmentDraftRepository.class));
         ParentChildChunkDraft draft = new ParentChildChunkDraft(
                 "child-1", "parent-1", 0, 0, "Text block 1",
                 "raw child", "raw parent", null, "{}");
@@ -47,7 +49,8 @@ class LlmContextualChunkEnricherRoutingTest {
         when(promptLoader.load(org.mockito.ArgumentMatchers.anyString()))
                 .thenThrow(new IllegalStateException("missing prompt file path"));
         LlmContextualChunkEnricher enricher = new LlmContextualChunkEnricher(
-                promptLoader, router, properties, new ObjectMapper());
+                promptLoader, router, properties, new ObjectMapper(),
+                mock(KnowledgeEnrichmentDraftRepository.class));
 
         assertThatThrownBy(() -> enricher.enrichParentChild(
                 KnowledgeIngestionContext.builder().documentId("doc-1").build(), List.of(draft())))

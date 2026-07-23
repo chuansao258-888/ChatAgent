@@ -155,6 +155,7 @@ public abstract class AbstractRetryingMqConsumer<T> {
                                     MqSessionExecLockLease sessionLease,
                                     SessionRunCoordinator.RunLease localSessionLease) throws IOException {
         T payload = null;
+        boolean completionRecorded = false;
         // try-with-resources 确保无论成功/异常/return，最后都会 close watchdog registration，
         // close 内部会 future.cancel(false)，停止后续续租任务。
         try (LockWatchdog.Registration ignored =
@@ -173,6 +174,7 @@ public abstract class AbstractRetryingMqConsumer<T> {
                 // readiness SKIP 表示已经没必要处理，例如对应业务状态已完成。
                 if (lease != null) {
                     distributedLockManager.markCompleted(lease);
+                    completionRecorded = true;
                 }
                 channel.basicAck(deliveryTag, false);
                 log.info("MQ task skipped after readiness check: taskType={}, eventId={}, reason={}",
@@ -216,12 +218,21 @@ public abstract class AbstractRetryingMqConsumer<T> {
                 processTask(payload, identity);
                 if (lease != null) {
                     distributedLockManager.markCompleted(lease);
+                    completionRecorded = true;
                 }
                 channel.basicAck(deliveryTag, false);
                 log.info("MQ task processed successfully: taskType={}, eventId={}, idempotencyKey={}",
                         identity.taskType(), identity.eventId(), identity.idempotencyKey());
             }
         } catch (Exception e) {
+            if (completionRecorded && e instanceof IOException ackException) {
+                // Business work and the idempotency state are already committed. Let RabbitMQ
+                // redeliver the unacked delivery; the COMPLETED lock will make it an ACK-only
+                // duplicate instead of rerunning an already-published ingestion.
+                log.warn("MQ ACK failed after task completion; awaiting duplicate redelivery: taskType={}, eventId={}",
+                        identity.taskType(), identity.eventId(), ackException);
+                throw ackException;
+            }
             // CapacityUnavailableException 是终态：Redis 故障 + FAIL_FAST 时重试也不会立即恢复。
             if (e instanceof CapacityUnavailableException) {
                 handleTerminalFailure(payload, channel, deliveryTag, identity, lease, e);

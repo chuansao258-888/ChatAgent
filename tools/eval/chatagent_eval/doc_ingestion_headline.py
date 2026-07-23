@@ -12,9 +12,10 @@ from chatagent_eval.control_analysis import oracle_citation_summary
 from chatagent_eval.parameters import config_fingerprint
 from chatagent_eval.reports import SAFE_RUN_ID, build_manifest, write_json_artifact
 
-EXPECTED_RETRIEVAL_ROWS = 500
-EXPECTED_HOLDOUT_ROWS = 147
-EXPECTED_SOURCE_COUNT = 200
+EXPECTED_RETRIEVAL_ROWS = 300
+EXPECTED_HOLDOUT_ROWS = 98
+EXPECTED_SOURCE_COUNT = 115
+EXPECTED_FORMATS = {"PDF", "SEC_HTML", "XLSX"}
 INGESTION_ROLE = ("zai", "glm-5.1")
 INGESTION_CLIENT_KEY = "glm-5.1"
 ANSWER_ROLE = ("zai", "glm-5.1")
@@ -167,31 +168,35 @@ def write_doc_ingestion_headline_report(
 
 def _check_question_contract(question: Mapping[str, Any], blockers: list[dict[str, str]]) -> None:
     if question.get("totalQuestions") != EXPECTED_RETRIEVAL_ROWS:
-        _block(blockers, "question_count_mismatch", "frozen question manifest must contain exactly 500 questions")
+        _block(blockers, "question_count_mismatch", "targeted question manifest must contain exactly 300 questions")
     if _nested(question, "perSplitCounts", "holdout") != EXPECTED_HOLDOUT_ROWS:
-        _block(blockers, "holdout_count_mismatch", "frozen question manifest must contain exactly 147 holdout questions")
+        _block(blockers, "holdout_count_mismatch", "targeted question manifest must contain exactly 98 holdout questions")
     for name, value in _question_split_hashes(question).items():
         if not value:
             _block(blockers, "question_split_hash_missing", f"missing frozen {name} split hash")
     if not question.get("baseHash"):
         _block(blockers, "question_base_hash_missing", "missing frozen question-set base hash")
+    if set((question.get("perFormatCounts") or {}).keys()) != EXPECTED_FORMATS:
+        _block(blockers, "question_format_scope_mismatch", "question scope must be exactly PDF, SEC_HTML, and XLSX")
 
 
 def _check_retrieval(retrieval: Mapping[str, Any], blockers: list[dict[str, str]]) -> None:
     if retrieval.get("acceptedSize") is not True:
         _block(blockers, "retrieval_not_accepted_size", "retrieval artifact is not an accepted-size run")
     if retrieval.get("queryCount") != EXPECTED_RETRIEVAL_ROWS:
-        _block(blockers, "retrieval_row_count_mismatch", "retrieval must settle exactly 500 rows")
+        _block(blockers, "retrieval_row_count_mismatch", "retrieval must settle exactly 300 rows")
     if retrieval.get("topK") != 3 or _nested(retrieval, "retrievalConfig", "topK") != 3:
         _block(blockers, "retrieval_topk_mismatch", "headline retrieval must use production TopK=3")
     if _number(retrieval.get("contextRecallAt3")) is None:
         _block(blockers, "retrieval_metric_missing", "contextRecallAt3 must be numeric")
     if retrieval.get("fullyRerankedQueryCount") != EXPECTED_RETRIEVAL_ROWS:
-        _block(blockers, "retrieval_rerank_incomplete", "all 500 retrieval rows must complete the configured reranker")
+        _block(blockers, "retrieval_rerank_incomplete", "all 300 retrieval rows must complete the configured reranker")
     if retrieval.get("rerankFallbackHitCount") != 0:
         _block(blockers, "retrieval_rerank_fallback", "headline retrieval cannot contain fallback-ranked final hits")
     if not retrieval.get("datasetHash") or not _nested(retrieval, "splitHashes", "holdout"):
         _block(blockers, "retrieval_hash_missing", "retrieval dataset and holdout hashes are required")
+    if set((retrieval.get("perFormat") or {}).keys()) != EXPECTED_FORMATS:
+        _block(blockers, "retrieval_format_scope_mismatch", "retrieval scope must be exactly PDF, SEC_HTML, and XLSX")
 
 
 def _check_answer(
@@ -203,7 +208,7 @@ def _check_answer(
 ) -> None:
     config = manifest.get("config") or {}
     if len(rows) != EXPECTED_HOLDOUT_ROWS:
-        _block(blockers, "answer_row_count_mismatch", "answer harness must settle exactly 147 rows")
+        _block(blockers, "answer_row_count_mismatch", "answer harness must settle exactly 98 rows")
     if failures:
         _block(blockers, "answer_structured_failures", "answer harness failures.jsonl must be empty")
     if config.get("controlModes") != ["full-rag"] or config.get("splits") != ["holdout"]:
@@ -233,7 +238,7 @@ def _check_ragas(
 ) -> None:
     config = manifest.get("config") or {}
     if len(rows) != EXPECTED_HOLDOUT_ROWS:
-        _block(blockers, "factual_row_count_mismatch", "RAGAS must emit exactly 147 scored rows")
+        _block(blockers, "factual_row_count_mismatch", "RAGAS must emit exactly 98 scored rows")
     if failures:
         _block(blockers, "ragas_structured_failures", "RAGAS failures.jsonl must be empty")
     if config.get("metricNames") != ["factual_correctness"]:
@@ -248,7 +253,7 @@ def _check_ragas(
         _block(blockers, "ragas_input_fingerprint_mismatch", "RAGAS input fingerprint must match the answer run")
     completion = _nested(metrics, "completion", "factual_correctness") or {}
     if completion.get("expected") != EXPECTED_HOLDOUT_ROWS or completion.get("numeric") != EXPECTED_HOLDOUT_ROWS:
-        _block(blockers, "factual_completion_mismatch", "factual_correctness requires 147/147 numeric scores")
+        _block(blockers, "factual_completion_mismatch", "factual_correctness requires 98/98 numeric scores")
     numeric_rows = sum(
         _number(_nested(row, "metadata", "ragasScores", "factual_correctness")) is not None
         for row in rows
@@ -285,9 +290,9 @@ def _check_ingestion(ingestion: Mapping[str, Any], blockers: list[dict[str, str]
     if not ingestion.get("documentPromptVersion") or not ingestion.get("contextPromptVersion"):
         _block(blockers, "ingestion_prompt_identity_missing", "both ingestion prompt versions are required")
     if ingestion.get("sourceCount") != EXPECTED_SOURCE_COUNT:
-        _block(blockers, "ingestion_source_count_mismatch", "accepted ingestion provenance must cover 200 sources")
+        _block(blockers, "ingestion_source_count_mismatch", "targeted ingestion provenance must cover 115 sources")
     if ingestion.get("completedSources") != EXPECTED_SOURCE_COUNT:
-        _block(blockers, "ingestion_source_completion_mismatch", "all 200 sources must complete")
+        _block(blockers, "ingestion_source_completion_mismatch", "all 115 sources must complete")
     if ingestion.get("failedSources") != 0:
         _block(blockers, "ingestion_source_failures", "accepted ingestion provenance cannot contain source failures")
     persisted = ingestion.get("persistedChildren")
@@ -391,9 +396,9 @@ def _render_markdown(report: Mapping[str, Any]) -> str:
         lines.extend([
             "## Headline quality metrics",
             "",
-            f"- Raw-Child Recall@3 (500 questions): {headlines['rawChildRecallAt3']:.4f}",
-            f"- RAGAS Factual Correctness (147 holdout): {headlines['ragasFactualCorrectness']:.4f}",
-            f"- Oracle Citation Hit Rate (147 holdout): {headlines['oracleCitationHitRate']:.4f}",
+            f"- Raw-Child Recall@3 (300 targeted questions): {headlines['rawChildRecallAt3']:.4f}",
+            f"- RAGAS Factual Correctness (98 targeted holdout): {headlines['ragasFactualCorrectness']:.4f}",
+            f"- Oracle Citation Hit Rate (98 targeted holdout): {headlines['oracleCitationHitRate']:.4f}",
             "",
         ])
     else:

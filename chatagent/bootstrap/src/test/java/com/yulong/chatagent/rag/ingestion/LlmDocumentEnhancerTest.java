@@ -4,11 +4,13 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.yulong.chatagent.TestPromptLoader;
 import com.yulong.chatagent.agent.prompt.PromptLoader;
 import com.yulong.chatagent.chat.ChatModelRouter;
+import com.yulong.chatagent.knowledge.port.KnowledgeEnrichmentDraftRepository;
 import com.yulong.chatagent.rag.ingestion.enhance.DocumentEnhancerProperties;
 import com.yulong.chatagent.rag.ingestion.model.KnowledgeIngestionContext;
 import com.yulong.chatagent.rag.ingestion.model.SessionIngestionContext;
 import com.yulong.chatagent.rag.parser.ParseSegment;
 import com.yulong.chatagent.rag.parser.SegmentType;
+import com.yulong.chatagent.support.dto.KnowledgeEnrichmentDraftDTO;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.ai.chat.client.ChatClient;
@@ -21,10 +23,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class LlmDocumentEnhancerTest {
+
+    private final KnowledgeEnrichmentDraftRepository draftRepository = mock(KnowledgeEnrichmentDraftRepository.class);
 
     @Test
     void shouldRunRequiredMetadataEnhancementForSessionPipeline() {
@@ -32,7 +37,8 @@ class LlmDocumentEnhancerTest {
                 TestPromptLoader.create(),
                 null,
                 new DocumentEnhancerProperties(),
-                new ObjectMapper()
+                new ObjectMapper(),
+                draftRepository
         ) {
             @Override
             DocMetaExtractResult runDocMetaExtract(String text) {
@@ -58,7 +64,8 @@ class LlmDocumentEnhancerTest {
         DocumentEnhancerProperties properties = new DocumentEnhancerProperties();
         properties.setMaxKeywords(10);
         properties.setMaxQuestions(5);
-        LlmDocumentEnhancer enhancer = new LlmDocumentEnhancer(TestPromptLoader.create(), null, properties, new ObjectMapper()) {
+        LlmDocumentEnhancer enhancer = new LlmDocumentEnhancer(
+                TestPromptLoader.create(), null, properties, new ObjectMapper(), draftRepository) {
             @Override
             DocMetaExtractResult runDocMetaExtract(String text) {
                 if (text.contains("window-two")) {
@@ -103,7 +110,7 @@ class LlmDocumentEnhancerTest {
         properties.setModelId("document-model");
         properties.setPromptVersion("document-v2");
         LlmDocumentEnhancer enhancer = new LlmDocumentEnhancer(
-                TestPromptLoader.create(), router, properties, new ObjectMapper());
+                TestPromptLoader.create(), router, properties, new ObjectMapper(), draftRepository);
         ReflectionTestUtils.setField(enhancer, "documentWindowMaxChars", 6000);
         KnowledgeIngestionContext context = KnowledgeIngestionContext.builder()
                 .documentId("doc-1")
@@ -138,7 +145,7 @@ class LlmDocumentEnhancerTest {
         when(requestSpec.call()).thenReturn(callSpec);
         when(callSpec.content()).thenThrow(new IllegalStateException("raw provider payload: secret detail"));
         LlmDocumentEnhancer enhancer = new LlmDocumentEnhancer(
-                TestPromptLoader.create(), router, properties, new ObjectMapper());
+                TestPromptLoader.create(), router, properties, new ObjectMapper(), draftRepository);
 
         assertThatThrownBy(() -> enhancer.runDocMetaExtract("document"))
                 .isInstanceOf(RetryableKnowledgeDocumentIngestionException.class)
@@ -155,7 +162,7 @@ class LlmDocumentEnhancerTest {
         when(router.route("missing-model"))
                 .thenThrow(new IllegalStateException("available: internal-model-name"));
         LlmDocumentEnhancer enhancer = new LlmDocumentEnhancer(
-                TestPromptLoader.create(), router, properties, new ObjectMapper());
+                TestPromptLoader.create(), router, properties, new ObjectMapper(), draftRepository);
 
         assertThatThrownBy(() -> enhancer.runDocMetaExtract("document"))
                 .isInstanceOf(IllegalArgumentException.class)
@@ -174,12 +181,44 @@ class LlmDocumentEnhancerTest {
         when(router.route("document-model")).thenReturn(chatClient);
         when(promptLoader.load(anyString())).thenThrow(new IllegalStateException("missing prompt file path"));
         LlmDocumentEnhancer enhancer = new LlmDocumentEnhancer(
-                promptLoader, router, properties, new ObjectMapper());
+                promptLoader, router, properties, new ObjectMapper(), draftRepository);
 
         assertThatThrownBy(() -> enhancer.runDocMetaExtract("document"))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessage("Configured document enrichment prompt is unavailable")
                 .hasMessageNotContaining("file path")
                 .hasCauseInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
+    void shouldResumeExactDocumentDraftWithoutCallingProviderAgain() {
+        DocumentEnhancerProperties properties = new DocumentEnhancerProperties();
+        ObjectMapper objectMapper = new ObjectMapper();
+        LlmDocumentEnhancer enhancer = new LlmDocumentEnhancer(
+                TestPromptLoader.create(), null, properties, objectMapper, draftRepository) {
+            @Override
+            DocMetaExtractResult runDocMetaExtract(String text) {
+                return new DocMetaExtractResult(
+                        List.of("saved"), List.of("saved question"),
+                        Map.of("doc_type", "manual", "contains_pii", false));
+            }
+        };
+        ReflectionTestUtils.setField(enhancer, "documentWindowMaxChars", 6000);
+        KnowledgeIngestionContext context = KnowledgeIngestionContext.builder()
+                .documentId("doc-1")
+                .ingestionRevision("rev-1")
+                .segments(List.of(new ParseSegment("document", 0, SegmentType.FULL, Map.of())))
+                .build();
+        ArgumentCaptor<KnowledgeEnrichmentDraftDTO> saved =
+                ArgumentCaptor.forClass(KnowledgeEnrichmentDraftDTO.class);
+
+        DocumentEnhancementResult first = enhancer.enhance(context);
+        verify(draftRepository).save(saved.capture());
+        when(draftRepository.findByDocumentRevisionAndStage("doc-1", "rev-1", "DOCUMENT"))
+                .thenReturn(List.of(saved.getValue()));
+        DocumentEnhancementResult second = enhancer.enhance(context);
+
+        assertThat(second).isEqualTo(first);
+        verify(draftRepository, times(1)).save(org.mockito.ArgumentMatchers.any());
     }
 }

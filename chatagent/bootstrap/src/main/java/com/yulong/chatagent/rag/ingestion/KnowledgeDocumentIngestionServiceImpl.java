@@ -273,6 +273,7 @@ public class KnowledgeDocumentIngestionServiceImpl implements KnowledgeDocumentI
         return KnowledgeIngestionContext.builder()
                 .knowledgeBaseId(knowledgeBaseId)
                 .documentId(knowledgeDocument.getId())
+                .ingestionRevision(knowledgeDocument.getIngestionRevision())
                 .fileExtension(fileExtension)
                 .segments(parseResult.getSegments())
                 .parseResult(parseResult)

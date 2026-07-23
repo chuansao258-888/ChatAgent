@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper
+        PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.yulong.chatagent.support.persistence.mapper.KnowledgeEnrichmentDraftMapper">
+
+    <resultMap id="BaseResultMap" type="com.yulong.chatagent.support.dto.KnowledgeEnrichmentDraftDTO">
+        <id property="knowledgeDocumentId" column="knowledge_document_id" jdbcType="VARCHAR"/>
+        <id property="ingestionRevision" column="ingestion_revision" jdbcType="VARCHAR"/>
+        <id property="stage" column="stage" jdbcType="VARCHAR"/>
+        <id property="itemKey" column="item_key" jdbcType="VARCHAR"/>
+        <result property="inputHash" column="input_hash" jdbcType="VARCHAR"/>
+        <result property="result" column="result" jdbcType="VARCHAR"/>
+        <result property="modelId" column="model_id" jdbcType="VARCHAR"/>
+        <result property="promptVersion" column="prompt_version" jdbcType="VARCHAR"/>
+        <result property="createdAt" column="created_at" jdbcType="TIMESTAMP"/>
+        <result property="updatedAt" column="updated_at" jdbcType="TIMESTAMP"/>
+    </resultMap>
+
+    <select id="selectByDocumentRevisionAndStage" resultMap="BaseResultMap">
+        SELECT knowledge_document_id,
+               ingestion_revision,
+               stage,
+               item_key,
+               input_hash,
+               result,
+               model_id,
+               prompt_version,
+               created_at,
+               updated_at
+        FROM knowledge_enrichment_draft
+        WHERE knowledge_document_id = CAST(#{knowledgeDocumentId} AS uuid)
+          AND ingestion_revision = #{ingestionRevision}
+          AND stage = #{stage}
+        ORDER BY item_key ASC
+    </select>
+
+    <insert id="upsert" parameterType="com.yulong.chatagent.support.dto.KnowledgeEnrichmentDraftDTO">
+        INSERT INTO knowledge_enrichment_draft
+        (knowledge_document_id, ingestion_revision, stage, item_key, input_hash, result,
+         model_id, prompt_version, created_at, updated_at)
+        SELECT document.id, #{ingestionRevision}, #{stage}, #{itemKey},
+               #{inputHash}, #{result}, #{modelId}, #{promptVersion}, #{createdAt}, #{updatedAt}
+        FROM knowledge_document document
+        WHERE document.id = CAST(#{knowledgeDocumentId} AS uuid)
+          AND document.ingestion_revision = #{ingestionRevision}
+          AND document.deleted = FALSE
+        ON CONFLICT (knowledge_document_id, ingestion_revision, stage, item_key)
+        DO UPDATE SET input_hash = EXCLUDED.input_hash,
+                      result = EXCLUDED.result,
+                      model_id = EXCLUDED.model_id,
+                      prompt_version = EXCLUDED.prompt_version,
+                      updated_at = EXCLUDED.updated_at
+    </insert>
+
+    <delete id="deleteOtherRevisions">
+        DELETE FROM knowledge_enrichment_draft
+        WHERE knowledge_document_id = CAST(#{knowledgeDocumentId} AS uuid)
+          AND ingestion_revision &lt;&gt; #{ingestionRevision}
+    </delete>
+
+    <delete id="deleteRevision">
+        DELETE FROM knowledge_enrichment_draft
+        WHERE knowledge_document_id = CAST(#{knowledgeDocumentId} AS uuid)
+          AND ingestion_revision = #{ingestionRevision}
+    </delete>
+</mapper>
