@@ -14,6 +14,7 @@ import com.yulong.chatagent.support.dto.KnowledgeEnrichmentDraftDTO;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.ai.chat.prompt.ChatOptions;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.List;
@@ -22,6 +23,7 @@ import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -102,6 +104,7 @@ class LlmDocumentEnhancerTest {
         when(chatClient.prompt()).thenReturn(requestSpec);
         when(requestSpec.system(anyString())).thenReturn(requestSpec);
         when(requestSpec.user(anyString())).thenReturn(requestSpec);
+        when(requestSpec.options(any(ChatOptions.class))).thenReturn(requestSpec);
         when(requestSpec.call()).thenReturn(callSpec);
         when(callSpec.content()).thenReturn("""
                 {"keywords":[],"questions":[],"metadata":{"doc_type":"other","contains_pii":false}}
@@ -128,6 +131,9 @@ class LlmDocumentEnhancerTest {
         assertThat(result.metadata())
                 .containsEntry("documentModelId", "document-model")
                 .containsEntry("documentPromptVersion", "document-v2");
+        ArgumentCaptor<ChatOptions> options = ArgumentCaptor.forClass(ChatOptions.class);
+        verify(requestSpec).options(options.capture());
+        assertThat(options.getValue().getMaxTokens()).isEqualTo(2048);
     }
 
     @Test
@@ -142,6 +148,7 @@ class LlmDocumentEnhancerTest {
         when(chatClient.prompt()).thenReturn(requestSpec);
         when(requestSpec.system(anyString())).thenReturn(requestSpec);
         when(requestSpec.user(anyString())).thenReturn(requestSpec);
+        when(requestSpec.options(any(ChatOptions.class))).thenReturn(requestSpec);
         when(requestSpec.call()).thenReturn(callSpec);
         when(callSpec.content()).thenThrow(new IllegalStateException("raw provider payload: secret detail"));
         LlmDocumentEnhancer enhancer = new LlmDocumentEnhancer(

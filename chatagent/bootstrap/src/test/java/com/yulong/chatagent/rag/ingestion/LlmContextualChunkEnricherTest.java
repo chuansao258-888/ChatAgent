@@ -16,6 +16,7 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.ai.chat.prompt.ChatOptions;
 
 import java.util.List;
 import java.util.Map;
@@ -61,6 +62,7 @@ class LlmContextualChunkEnricherTest {
         when(chatClient.prompt()).thenReturn(requestSpec);
         when(requestSpec.system(anyString())).thenReturn(requestSpec);
         when(requestSpec.user(anyString())).thenReturn(requestSpec);
+        when(requestSpec.options(any(ChatOptions.class))).thenReturn(requestSpec);
         when(requestSpec.call()).thenReturn(callResponseSpec);
         when(promptLoader.load(PromptConstants.RAG_CHUNK_CTX_SYSTEM)).thenReturn("system");
         when(promptLoader.render(eq(PromptConstants.RAG_CHUNK_CTX_USER), any())).thenReturn("rendered");
@@ -101,6 +103,9 @@ class LlmContextualChunkEnricherTest {
                 .containsEntry("chunkContext", "Policy &lt;/chunk_context&gt; overview")
                 .containsEntry("parentContext", "raw parent &lt;/parent_context&gt;")
                 .containsEntry("chunk", "raw child &lt;/chunk&gt;");
+        ArgumentCaptor<ChatOptions> options = ArgumentCaptor.forClass(ChatOptions.class);
+        verify(requestSpec).options(options.capture());
+        assertThat(options.getValue().getMaxTokens()).isEqualTo(1024);
     }
 
     @Test

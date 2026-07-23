@@ -13,6 +13,7 @@ import com.yulong.chatagent.rag.parser.ParseSegment;
 import com.yulong.chatagent.support.dto.KnowledgeEnrichmentDraftDTO;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.ai.chat.prompt.ChatOptions;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Primary;
 import org.springframework.stereotype.Component;
@@ -40,6 +41,7 @@ public class LlmDocumentEnhancer implements DocumentEnhancer {
 
     private static final String DOCUMENT_STAGE = "DOCUMENT";
     private static final String DOCUMENT_ITEM_KEY = "document";
+    private static final int DOCUMENT_MAX_OUTPUT_TOKENS = 2048;
 
     private static final TypeReference<LinkedHashMap<String, Object>> MAP_TYPE = new TypeReference<>() {
     };
@@ -205,6 +207,9 @@ public class LlmDocumentEnhancer implements DocumentEnhancer {
                             %s
                             </untrusted_document>
                             """.formatted(escapePromptData(text)))
+                    .options(ChatOptions.builder()
+                            .maxTokens(DOCUMENT_MAX_OUTPUT_TOKENS)
+                            .build())
                     .call()
                     .content();
         } catch (Exception e) {
