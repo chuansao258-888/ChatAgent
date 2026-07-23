@@ -1,7 +1,8 @@
 package com.yulong.chatagent.chat.config;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.micrometer.observation.ObservationRegistry;
-import org.springframework.ai.anthropic.AnthropicChatModel;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.deepseek.DeepSeekChatModel;
 import org.springframework.ai.deepseek.DeepSeekChatOptions;
@@ -12,12 +13,14 @@ import org.springframework.ai.openai.api.OpenAiApi;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.http.HttpHeaders;
 import org.springframework.retry.support.RetryTemplate;
 import org.springframework.web.client.ResponseErrorHandler;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.reactive.function.client.WebClient;
 
 import java.lang.reflect.Field;
+import java.util.Map;
 
 @Configuration
 /**
@@ -92,7 +95,7 @@ public class MultiChatClientConfig {
                 .baseUrl(baseUrl)
                 .apiKey(apiKey)
                 .completionsPath(completionsPath)
-                .restClientBuilder(restClientBuilder)
+                .restClientBuilder(fixedLengthRestClient(restClientBuilder))
                 .webClientBuilder(webClientBuilder)
                 .responseErrorHandler(responseErrorHandler)
                 .build();
@@ -108,14 +111,68 @@ public class MultiChatClientConfig {
     }
 
     /**
-     * Creates the Z.AI coding-plan GLM-5.1 chat client through the Anthropic-compatible API.
+     * Creates the Z.AI coding-plan GLM-5.1 chat client through the OpenAI-compatible API.
      *
-     * @param anthropicChatModel Anthropic-compatible Spring AI model (auto-configured for Z.AI)
      * @return named chat client bean
      */
     @Bean("glm-5.1")
-    public ChatClient zaiCodingGlm51ChatClient(AnthropicChatModel anthropicChatModel) {
-        return ChatClient.create(anthropicChatModel);
+    public ChatClient zaiCodingGlm51ChatClient(
+            @Value("${spring.ai.openai.base-url}") String baseUrl,
+            @Value("${spring.ai.openai.api-key}") String apiKey,
+            @Value("${spring.ai.openai.chat.completions-path:/chat/completions}") String completionsPath,
+            @Value("${spring.ai.anthropic.chat.options.temperature:0.35}") double temperature,
+            @Value("${spring.ai.anthropic.chat.options.top-p:0.85}") double topP,
+            @Value("${spring.ai.anthropic.chat.options.max-tokens:8192}") int maxTokens,
+            RestClient.Builder restClientBuilder,
+            WebClient.Builder webClientBuilder,
+            ResponseErrorHandler responseErrorHandler,
+            RetryTemplate retryTemplate,
+            ObservationRegistry observationRegistry,
+            ObjectMapper objectMapper) {
+        OpenAiApi api = OpenAiApi.builder()
+                .baseUrl(baseUrl)
+                .apiKey(apiKey)
+                .completionsPath(completionsPath)
+                .restClientBuilder(zaiGlmRestClient(restClientBuilder, objectMapper))
+                .webClientBuilder(webClientBuilder)
+                .responseErrorHandler(responseErrorHandler)
+                .build();
+        OpenAiChatModel model = OpenAiChatModel.builder()
+                .openAiApi(api)
+                .defaultOptions(OpenAiChatOptions.builder()
+                        .model("glm-5.1")
+                        .temperature(temperature)
+                        .topP(topP)
+                        .maxTokens(maxTokens)
+                        .build())
+                .retryTemplate(retryTemplate)
+                .observationRegistry(observationRegistry)
+                .build();
+        return ChatClient.create(model);
+    }
+
+    private static RestClient.Builder fixedLengthRestClient(RestClient.Builder builder) {
+        return builder.clone().requestInterceptor((request, body, execution) -> {
+            request.getHeaders().remove(HttpHeaders.TRANSFER_ENCODING);
+            request.getHeaders().setContentLength(body.length);
+            return execution.execute(request, body);
+        });
+    }
+
+    private static RestClient.Builder zaiGlmRestClient(RestClient.Builder builder, ObjectMapper objectMapper) {
+        return builder.clone().requestInterceptor((request, body, execution) -> {
+            byte[] effectiveBody;
+            try {
+                ObjectNode payload = (ObjectNode) objectMapper.readTree(body);
+                payload.set("thinking", objectMapper.valueToTree(Map.of("type", "disabled")));
+                effectiveBody = objectMapper.writeValueAsBytes(payload);
+            } catch (Exception e) {
+                throw new IllegalStateException("Failed to prepare Z.AI GLM request", e);
+            }
+            request.getHeaders().remove(HttpHeaders.TRANSFER_ENCODING);
+            request.getHeaders().setContentLength(effectiveBody.length);
+            return execution.execute(request, effectiveBody);
+        });
     }
 
     @SuppressWarnings("SameParameterValue")

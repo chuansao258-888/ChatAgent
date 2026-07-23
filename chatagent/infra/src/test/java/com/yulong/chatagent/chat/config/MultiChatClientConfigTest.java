@@ -1,11 +1,11 @@
 package com.yulong.chatagent.chat.config;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import io.micrometer.observation.ObservationRegistry;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
-import org.springframework.ai.anthropic.AnthropicChatModel;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.deepseek.DeepSeekChatModel;
 import org.springframework.ai.deepseek.DeepSeekChatOptions;
@@ -74,6 +74,47 @@ class MultiChatClientConfigTest {
     }
 
     @Test
+    void shouldCallExactZaiCodingCompletionPathWithGlm51Model() throws Exception {
+        AtomicReference<String> requestPath = new AtomicReference<>();
+        AtomicReference<String> requestBody = new AtomicReference<>();
+        AtomicReference<String> contentLength = new AtomicReference<>();
+        AtomicReference<String> transferEncoding = new AtomicReference<>();
+        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/api/coding/paas/v4/chat/completions", exchange -> {
+            requestPath.set(exchange.getRequestURI().getPath());
+            requestBody.set(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            contentLength.set(exchange.getRequestHeaders().getFirst("content-length"));
+            transferEncoding.set(exchange.getRequestHeaders().getFirst("transfer-encoding"));
+            writeCompletion(exchange);
+        });
+        server.start();
+
+        ChatClient client = new MultiChatClientConfig().zaiCodingGlm51ChatClient(
+                "http://127.0.0.1:" + server.getAddress().getPort() + "/api/coding/paas/v4",
+                "test-key",
+                "/chat/completions",
+                0.35,
+                0.85,
+                8192,
+                RestClient.builder(),
+                WebClient.builder(),
+                new DefaultResponseErrorHandler(),
+                RetryTemplate.builder().maxAttempts(1).fixedBackoff(1).build(),
+                ObservationRegistry.NOOP,
+                new ObjectMapper());
+
+        assertThat(client.prompt("extract metadata").call().content()).isEqualTo("ok");
+        assertThat(requestPath).hasValue("/api/coding/paas/v4/chat/completions");
+        assertThat(requestBody.get())
+                .contains("\"model\":\"glm-5.1\"")
+                .contains("\"max_tokens\":8192")
+                .contains("\"thinking\":{\"type\":\"disabled\"}");
+        assertThat(contentLength.get()).isEqualTo(String.valueOf(
+                requestBody.get().getBytes(StandardCharsets.UTF_8).length));
+        assertThat(transferEncoding).hasValue(null);
+    }
+
+    @Test
     void shouldRegisterOnlyTheNamedOpenAiCompatibleChatClient() {
         new ApplicationContextRunner()
                 .withUserConfiguration(TestDependencies.class, MultiChatClientConfig.class)
@@ -118,11 +159,6 @@ class MultiChatClientConfigTest {
         }
 
         @Bean
-        AnthropicChatModel anthropicChatModel() {
-            return mock(AnthropicChatModel.class);
-        }
-
-        @Bean
         RestClient.Builder restClientBuilder() {
             return RestClient.builder();
         }
@@ -145,6 +181,11 @@ class MultiChatClientConfigTest {
         @Bean
         ObservationRegistry observationRegistry() {
             return ObservationRegistry.NOOP;
+        }
+
+        @Bean
+        ObjectMapper objectMapper() {
+            return new ObjectMapper();
         }
     }
 }
