@@ -33,8 +33,6 @@ public class RerankerProperties {
     private int pendingAcquireTimeoutMs = 200;
     private int readyProbeTimeoutMs = 200;
     private int retryConnectErrors = 1;
-    private boolean enableConfidenceFilter = true;
-    private double scoreThreshold = 0.08d;
 
     // Circuit breaker properties
     private int failureThreshold = 5;

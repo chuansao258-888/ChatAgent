@@ -2149,8 +2149,6 @@ class ProductionDocumentIngestionEvalTest {
         // sole model input authority). RAG-RR-AC-008 / RAG-RR-AC-004.
         config.put("rerankerMaxCandidates", CANDIDATE_K);
         config.put("rerankerMaxChunkChars", 0);
-        config.put("rerankerConfidenceFilterEnabled", rerankerProperties.isEnableConfidenceFilter());
-        config.put("rerankerScoreThreshold", rerankerProperties.getScoreThreshold());
         return config;
     }
 

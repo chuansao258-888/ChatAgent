@@ -101,8 +101,6 @@ rag: # Groups rag configuration.
       pending-acquire-timeout-ms: 200 # Sets the pending acquire timeout in milliseconds for retrieval reranker.
       ready-probe-timeout-ms: 200 # Sets the ready probe timeout in milliseconds for retrieval reranker.
       retry-connect-errors: 1 # Sets retry connect errors for retrieval reranker.
-      enable-confidence-filter: true # Controls enable confidence filter behavior for retrieval reranker.
-      score-threshold: 0.08 # Sets score threshold for retrieval reranker.
       failure-threshold: 5 # Sets failure threshold for retrieval reranker.
       failure-rate-threshold-percent: 50 # Sets failure rate threshold percent for retrieval reranker.
       minimum-request-volume: 10 # Sets minimum request volume for retrieval reranker.

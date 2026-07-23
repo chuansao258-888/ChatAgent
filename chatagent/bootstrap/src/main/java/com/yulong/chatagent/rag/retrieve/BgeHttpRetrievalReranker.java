@@ -42,7 +42,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * HTTP client for a locally deployed BGE reranker service.
- * Applies bounded timeout, circuit breaker, connection retry, metrics and low-confidence observation.
+ * Applies bounded timeout, circuit breaker, connection retry and metrics.
  */
 @Component
 @Primary
@@ -183,14 +183,6 @@ public class BgeHttpRetrievalReranker implements RetrievalReranker {
                 return markAsFallback(candidates);
             }
 
-            if (shouldFilterLowConfidence(rankedResults)) {
-                recordOutcome("low_confidence", sample, payloadChars, candidates.size(), rankedResults.size());
-                circuitBreaker.recordSuccess();
-                log.warn("BGE rerank low-confidence; preserving fused candidate order: traceId={}, modelId={}, topScore={}, threshold={}, breakerState={}",
-                        TraceContext.getTraceId(), properties.getModelId(), rankedResults.get(0).score(), properties.getScoreThreshold(), circuitBreaker.getState());
-                return markAsFallback(candidates);
-            }
-
             List<MilvusSearchHit> reranked = applyRankingWithScores(candidates, rankedResults);
             long durationMs = (System.nanoTime() - startTime) / 1_000_000;
 
@@ -314,13 +306,6 @@ public class BgeHttpRetrievalReranker implements RetrievalReranker {
         return candidates.stream()
                 .map(hit -> hit.withScore(null).withScoreType("fallback"))
                 .toList();
-    }
-
-    private boolean shouldFilterLowConfidence(List<RankedIdAndScore> rankedResults) {
-        if (!properties.isEnableConfidenceFilter() || rankedResults.isEmpty()) {
-            return false;
-        }
-        return rankedResults.get(0).score() < properties.getScoreThreshold();
     }
 
     private String classifyError(Exception exception, int attempts) {

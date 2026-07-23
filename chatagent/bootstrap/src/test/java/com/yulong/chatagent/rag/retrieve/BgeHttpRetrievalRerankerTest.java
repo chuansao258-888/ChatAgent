@@ -238,13 +238,11 @@ class BgeHttpRetrievalRerankerTest {
     }
 
     @Test
-    void testLowConfidenceRerankPreservesFusionOrder() {
-        properties.setScoreThreshold(0.15d);
-        properties.setEnableConfidenceFilter(true);
+    void testLowScoresStillApplyCompleteRanking() {
         BgeHttpRetrievalReranker reranker = createReranker(request -> Mono.just(jsonResponse("""
                 {"results":[
-                  {"index":0,"relevance_score":0.12},
-                  {"index":1,"relevance_score":0.08}
+                  {"index":0,"relevance_score":0.08},
+                  {"index":1,"relevance_score":0.12}
                 ]}
                 """)));
 
@@ -255,30 +253,7 @@ class BgeHttpRetrievalRerankerTest {
 
         List<MilvusSearchHit> result = reranker.rerank("query", candidates);
 
-        assertEquals(2, result.size());
-        assertEquals(List.of("id0", "id1"), result.stream().map(MilvusSearchHit::chunkId).toList());
-        assertThatAllFallback(result);
-        assertEquals(1.0, meterRegistry.counter("chatagent.reranker.requests", "provider", "bge-http", "outcome", "low_confidence").count());
-    }
-
-    @Test
-    void testLowConfidenceFilterCanBeDisabled() {
-        properties.setScoreThreshold(0.15d);
-        properties.setEnableConfidenceFilter(false);
-        BgeHttpRetrievalReranker reranker = createReranker(request -> Mono.just(jsonResponse("""
-                {"results":[
-                  {"index":0,"relevance_score":0.12},
-                  {"index":1,"relevance_score":0.08}
-                ]}
-                """)));
-
-        List<MilvusSearchHit> candidates = List.of(
-                MilvusSearchHit.builder().chunkId("id0").score(0.9).content("doc0").build(),
-                MilvusSearchHit.builder().chunkId("id1").score(0.8).content("doc1").build()
-        );
-
-        List<MilvusSearchHit> result = reranker.rerank("query", candidates);
-
+        assertEquals(List.of("id1", "id0"), result.stream().map(MilvusSearchHit::chunkId).toList());
         assertEquals(0.12d, result.get(0).score());
         assertEquals(0.08d, result.get(1).score());
         assertEquals("reranker", result.get(0).scoreType());
