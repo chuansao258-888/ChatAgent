@@ -133,7 +133,7 @@ class LlmDocumentEnhancerTest {
                 .containsEntry("documentPromptVersion", "document-v2");
         ArgumentCaptor<ChatOptions> options = ArgumentCaptor.forClass(ChatOptions.class);
         verify(requestSpec).options(options.capture());
-        assertThat(options.getValue().getMaxTokens()).isEqualTo(2048);
+        assertThat(options.getValue().getMaxTokens()).isEqualTo(768);
     }
 
     @Test

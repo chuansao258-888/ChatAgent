@@ -41,7 +41,7 @@ public class LlmDocumentEnhancer implements DocumentEnhancer {
 
     private static final String DOCUMENT_STAGE = "DOCUMENT";
     private static final String DOCUMENT_ITEM_KEY = "document";
-    private static final int DOCUMENT_MAX_OUTPUT_TOKENS = 2048;
+    private static final int DOCUMENT_MAX_OUTPUT_TOKENS = 768;
 
     private static final TypeReference<LinkedHashMap<String, Object>> MAP_TYPE = new TypeReference<>() {
     };

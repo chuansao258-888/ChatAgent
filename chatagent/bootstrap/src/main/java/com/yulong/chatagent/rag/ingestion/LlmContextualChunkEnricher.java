@@ -43,7 +43,7 @@ import java.util.stream.Collectors;
 public class LlmContextualChunkEnricher implements ChunkEnricher {
 
     private static final String CHILD_STAGE = "CHILD";
-    private static final int CHILD_MAX_OUTPUT_TOKENS = 1024;
+    private static final int CHILD_MAX_OUTPUT_TOKENS = 256;
 
     private static final TypeReference<LinkedHashMap<String, Object>> MAP_TYPE = new TypeReference<>() {
     };

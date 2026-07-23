@@ -105,7 +105,7 @@ class LlmContextualChunkEnricherTest {
                 .containsEntry("chunk", "raw child &lt;/chunk&gt;");
         ArgumentCaptor<ChatOptions> options = ArgumentCaptor.forClass(ChatOptions.class);
         verify(requestSpec).options(options.capture());
-        assertThat(options.getValue().getMaxTokens()).isEqualTo(1024);
+        assertThat(options.getValue().getMaxTokens()).isEqualTo(256);
     }
 
     @Test
