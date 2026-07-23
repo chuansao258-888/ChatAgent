@@ -239,7 +239,8 @@ def run_ragas(
     )
     run_dir = write_run_artifacts(output_root, manifest, metrics, scored_samples, failures)
     write_json_artifact(run_dir / "report.json", report)
-    _remove_ragas_checkpoint(output_root, config.run_id)
+    if status == "pass":
+        _remove_ragas_checkpoint(output_root, config.run_id)
     return run_dir
 
 
@@ -343,7 +344,16 @@ def _load_or_create_ragas_checkpoint(
         )
     if not checkpoint_rows.exists():
         return []
-    return [_ragas_score_row_from_json(json.loads(line)) for line in checkpoint_rows.read_text(encoding="utf-8").splitlines() if line]
+    rows = [
+        _ragas_score_row_from_json(json.loads(line))
+        for line in checkpoint_rows.read_text(encoding="utf-8").splitlines()
+        if line
+    ]
+    return [
+        row
+        for row in rows
+        if not row.failures and all(_json_metric(value) is not None for value in row.metrics.values())
+    ]
 
 
 def _append_ragas_checkpoint_rows(path: Path, rows: Sequence[RagasScoreRow]) -> None:

@@ -208,7 +208,8 @@ def run_answer_harness(
         "metrics": metrics,
         "thresholdResults": [],
     })
-    _remove_checkpoint(checkpoint_dir, checkpoint_samples)
+    if not failures:
+        _remove_checkpoint(checkpoint_dir, checkpoint_samples)
     return run_dir
 
 

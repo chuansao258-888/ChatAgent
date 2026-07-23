@@ -456,6 +456,15 @@ class TestRunAnswerHarness(unittest.TestCase):
             self.assertEqual(1, metrics["failedRows"])
             self.assertEqual([], samples)
             self.assertEqual("llm_empty_response", failures[0]["errorCategory"])
+            self.assertTrue((output_root / ".empty-response.checkpoint").exists())
+
+            recovered = run_answer_harness(
+                rows=rows,
+                output_root=output_root,
+                config=AnswerHarnessConfig(run_id="empty-response", _generate=_mock_generate),
+            )
+            self.assertEqual(1, len((recovered / "samples.jsonl").read_text(encoding="utf-8").splitlines()))
+            self.assertFalse((output_root / ".empty-response.checkpoint").exists())
 
     def test_filters_to_calibration_development_by_default(self):
         rows = [

@@ -380,6 +380,22 @@ class RagasRunnerTest(unittest.TestCase):
             self.assertEqual("ragas_null", failures[0]["errorCategory"])
             self.assertEqual("sample-2", failures[0]["sampleId"])
             self.assertEqual("semantic_similarity", failures[0]["metric"])
+            checkpoint = Path(temp_dir) / "out" / ".ragas-partial-null.checkpoint"
+            self.assertTrue(checkpoint.exists())
+
+            recovered = run_ragas(
+                input_run_dir=source_run,
+                output_root=Path(temp_dir) / "out",
+                config=RagasRunnerConfig(run_id="ragas-partial-null", metric_names=("semantic_similarity",)),
+                evaluator=FakeEvaluator(
+                    {
+                        "sample-1": {"semantic_similarity": 0.8},
+                        "sample-2": {"semantic_similarity": 0.9},
+                    }
+                ),
+            )
+            self.assertEqual("pass", json.loads((recovered / "report.json").read_text(encoding="utf-8"))["status"])
+            self.assertFalse(checkpoint.exists())
 
     def test_unavailable_ragas_runtime_is_structured_warn_failure(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
