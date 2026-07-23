@@ -2,6 +2,7 @@ package com.yulong.chatagent.agent.tools;
 
 import com.yulong.chatagent.agent.runtime.AgentRunBudget;
 import com.yulong.chatagent.agent.runtime.contract.ApprovedToolProposal;
+import com.yulong.chatagent.agent.runtime.contract.TurnExecutionContract;
 
 import java.util.Optional;
 
@@ -29,7 +30,10 @@ public record ToolDispatchContext(
         ToolExecutionDescriptorResolver descriptorResolver,
         ApprovedToolProposal approvedProposal,
         String policyVersion,
-        String contractVersion) {
+        String contractVersion,
+        String currentTaskId,
+        int currentTaskIndex,
+        TurnExecutionContract continuation) {
 
     public ToolDispatchContext(String sessionId,
                                String turnId,
@@ -38,7 +42,7 @@ public record ToolDispatchContext(
                                AgentRunBudget budget,
                                ToolExecutionDescriptorResolver descriptorResolver) {
         this(sessionId, turnId, approvalPort, ledgerPort, budget, descriptorResolver,
-                null, "agent-runtime-v1", null);
+                null, "agent-runtime-v1", null, null, 0, null);
     }
 
     public Optional<ToolApprovalPort> maybeApprovalPort() {
@@ -60,6 +64,6 @@ public record ToolDispatchContext(
     /** 一个没有运行时 ports 的空上下文（向后兼容基线 coordinator 行为）。 */
     public static ToolDispatchContext empty() {
         return new ToolDispatchContext(null, null, null, null, null, null,
-                null, "agent-runtime-v1", null);
+                null, "agent-runtime-v1", null, null, 0, null);
     }
 }

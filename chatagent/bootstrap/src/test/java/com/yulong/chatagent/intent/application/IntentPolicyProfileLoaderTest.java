@@ -17,10 +17,10 @@ class IntentPolicyProfileLoaderTest {
         IntentPolicyProfile profile = loader(properties, "deepseek-v4-flash").loadConfigured();
 
         assertThat(profile.version()).isEqualTo("v1");
-        assertThat(profile.promptVersion()).isEqualTo(StructuredIntentClassifier.PROMPT_VERSION);
+        assertThat(profile.promptVersion()).isEqualTo(IntentNodeRouteBinder.PROMPT_VERSION);
         assertThat(profile.featureVersion()).isEqualTo(IntentCandidateGenerator.FEATURE_VERSION);
-        assertThat(profile.classifierTemperature()).isEqualTo(StructuredIntentClassifier.TEMPERATURE);
-        assertThat(profile.classifierMaxTokens()).isEqualTo(StructuredIntentClassifier.MAX_TOKENS);
+        assertThat(profile.classifierTemperature()).isEqualTo(IntentNodeRouteBinder.TEMPERATURE);
+        assertThat(profile.classifierMaxTokens()).isEqualTo(IntentNodeRouteBinder.MAX_TOKENS);
     }
 
     @Test

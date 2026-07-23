@@ -11,7 +11,7 @@ import java.util.List;
  * the same query text.</p>
  *
  * @param key             opaque per-turn route key
- * @param queryIndex      index into {@link QueryPlan#queries()}
+ * @param queryIndex      stable index of the planned evidence query
  * @param intentNodeId    resolved intent node ID, or {@code null} for a source-only route
  * @param source          source authorized for this route
  * @param scopedKbIds     KB IDs authorized for this route only

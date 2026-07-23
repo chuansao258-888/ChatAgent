@@ -3,7 +3,8 @@ package com.yulong.chatagent.agent;
 import com.yulong.chatagent.agent.prompt.PromptConstants;
 import com.yulong.chatagent.agent.prompt.PromptLoader;
 import com.yulong.chatagent.agent.tools.ToolCallPreflight;
-import com.yulong.chatagent.agent.runtime.contract.RetrievalMode;
+import com.yulong.chatagent.agent.runtime.contract.EvidenceRequestStatus;
+import com.yulong.chatagent.agent.runtime.contract.EvidenceSource;
 import com.yulong.chatagent.agent.runtime.contract.TurnExecutionContract;
 import com.yulong.chatagent.chat.routing.BufferedStreamingResponse;
 import com.yulong.chatagent.chat.routing.LLMService;
@@ -107,6 +108,8 @@ public class AgentThinkingEngine {
     private final int maxToolCallsPerStep;
     private final TurnExecutionContract executionContract;
     private final ToolCallPreflight toolCallPreflight;
+    private final String currentTaskId;
+    private final boolean allowFinalStream;
 
     public AgentThinkingEngine(PromptLoader promptLoader,
                         LLMService llmService,
@@ -118,7 +121,7 @@ public class AgentThinkingEngine {
                         AgentMessageBridge messageBridge,
                         int maxToolCallsPerStep) {
         this(promptLoader, llmService, chatOptions, availableTools, sessionFileSummary,
-                relevantLongTermMemories, turnId, messageBridge, maxToolCallsPerStep, null);
+                relevantLongTermMemories, turnId, messageBridge, maxToolCallsPerStep, null, null, true);
     }
 
     public AgentThinkingEngine(PromptLoader promptLoader,
@@ -131,6 +134,24 @@ public class AgentThinkingEngine {
                         AgentMessageBridge messageBridge,
                         int maxToolCallsPerStep,
                         TurnExecutionContract executionContract) {
+        this(promptLoader, llmService, chatOptions, availableTools, sessionFileSummary,
+                relevantLongTermMemories, turnId, messageBridge, maxToolCallsPerStep,
+                executionContract, executionContract == null ? null
+                        : executionContract.taskPlan().tasks().get(0).taskId(), true);
+    }
+
+    public AgentThinkingEngine(PromptLoader promptLoader,
+                               LLMService llmService,
+                               ChatOptions chatOptions,
+                               List<ToolCallback> availableTools,
+                               String sessionFileSummary,
+                               String relevantLongTermMemories,
+                               String turnId,
+                               AgentMessageBridge messageBridge,
+                               int maxToolCallsPerStep,
+                               TurnExecutionContract executionContract,
+                               String currentTaskId,
+                               boolean allowFinalStream) {
         this.promptLoader = promptLoader;
         this.llmService = llmService;
         this.chatOptions = chatOptions;
@@ -142,6 +163,8 @@ public class AgentThinkingEngine {
         this.maxToolCallsPerStep = maxToolCallsPerStep;
         this.executionContract = executionContract;
         this.toolCallPreflight = new ToolCallPreflight(maxToolCallsPerStep);
+        this.currentTaskId = currentTaskId;
+        this.allowFinalStream = allowFinalStream;
     }
 
     /**
@@ -186,6 +209,10 @@ public class AgentThinkingEngine {
 
         // 没有可用工具时无需做“工具决策”，直接走最终答案流，减少一次不必要的路由判断。
         if (this.availableTools.isEmpty()) {
+            if (!allowFinalStream) {
+                return new ChatResponse(List.of(new Generation(
+                        new AssistantMessage("No allowed tool was called for the current task."))));
+            }
             log.info("No tools available for this turn. Streaming final response directly.");
             ChatResponse finalResponse = streamFinalAnswer(
                     chatSessionId, buildFinalAnswerPrompt(promptMessages, latestUserRequest));
@@ -248,6 +275,9 @@ public class AgentThinkingEngine {
         }
 
         if (toolCalls == null || toolCalls.isEmpty()) {
+            if (!allowFinalStream) {
+                return chatResponse;
+            }
             log.info("Agent decision selected direct answer. Streaming final response through final-answer module.");
             ChatResponse finalResponse = streamFinalAnswer(
                     chatSessionId, buildFinalAnswerPrompt(promptMessages, latestUserRequest));
@@ -299,6 +329,8 @@ public class AgentThinkingEngine {
 
         List<AssistantMessage.ToolCall> toolCalls = RETRIEVAL_CALL_PLANNER.plan(
                 requiresRetrieval() ? executionContract : null,
+                turnId,
+                currentTaskId,
                 latestUserText,
                 maxToolCallsPerStep);
         return AssistantMessage.builder()
@@ -342,8 +374,11 @@ public class AgentThinkingEngine {
 
     private boolean requiresRetrieval() {
         return executionContract != null
-                && executionContract.retrieval() != null
-                && executionContract.retrieval().mode() == RetrievalMode.REQUIRED_BEFORE_ANSWER;
+                && executionContract.taskPlan().tasks().stream()
+                .flatMap(task -> task.evidenceRequests().stream())
+                .anyMatch(request -> request.initialStatus() == EvidenceRequestStatus.PENDING
+                        && (request.source() == EvidenceSource.KNOWLEDGE_BASE
+                        || request.source() == EvidenceSource.SESSION_FILE));
     }
 
     /**

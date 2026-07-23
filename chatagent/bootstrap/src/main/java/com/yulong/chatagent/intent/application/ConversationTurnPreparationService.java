@@ -1,637 +1,380 @@
 package com.yulong.chatagent.intent.application;
 
-import com.yulong.chatagent.agent.runtime.contract.ActionRisk;
-import com.yulong.chatagent.agent.runtime.contract.ClarificationKind;
-import com.yulong.chatagent.agent.runtime.contract.IntentLabel;
-import com.yulong.chatagent.agent.runtime.contract.SourceNeed;
-import com.yulong.chatagent.agent.runtime.contract.TurnContractProperties;
-import com.yulong.chatagent.agent.runtime.contract.TurnContractEnforcementException;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.yulong.chatagent.agent.runtime.AgentRunPolicy;
+import com.yulong.chatagent.agent.runtime.AgentRunPolicyProperties;
+import com.yulong.chatagent.agent.runtime.contract.ApprovedToolProposal;
+import com.yulong.chatagent.agent.runtime.contract.EvidenceRequest;
+import com.yulong.chatagent.agent.runtime.contract.EvidenceSource;
+import com.yulong.chatagent.agent.runtime.contract.IntentBindingStatus;
+import com.yulong.chatagent.agent.runtime.contract.TaskExecutionKind;
+import com.yulong.chatagent.agent.runtime.contract.ToolPolicy;
 import com.yulong.chatagent.agent.runtime.contract.TurnExecutionContract;
 import com.yulong.chatagent.agent.runtime.contract.TurnExecutionContractBuilder;
-import com.yulong.chatagent.agent.runtime.contract.ApprovedToolProposal;
-import com.yulong.chatagent.agent.runtime.contract.ToolPolicy;
-import com.yulong.chatagent.intent.model.IntentKind;
-import com.yulong.chatagent.support.dto.IntentNodeDTO;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import com.yulong.chatagent.agent.runtime.contract.TurnTask;
+import com.yulong.chatagent.agent.runtime.contract.TurnTaskPlan;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.ArrayList;
-import java.util.LinkedHashSet;
+import java.util.HexFormat;
 import java.util.List;
-import java.time.Instant;
 
-/** Orchestrates enforce/safe intent preparation before Agent dispatch. */
+/** Orchestrates v2 task planning, route binding, clarification and dispatch. */
 @Component
 public class ConversationTurnPreparationService {
 
-    private static final Logger log = LoggerFactory.getLogger(ConversationTurnPreparationService.class);
-
-    private final IntentTreeCacheManager intentTreeCacheManager;
-    private final PendingIntentResolutionStore pendingIntentResolutionStore;
-    private final ClarificationResolver clarificationResolver;
-    private final ClarificationResponseBuilder clarificationResponseBuilder;
-    private final QueryRewriter queryRewriter;
-    private final SystemIntentResponseRenderer systemIntentResponseRenderer;
+    private final StructuredUserTaskPlanner taskPlanner;
+    private final IntentNodeRouteBinder routeBinder;
+    private final TaskQueryFinalizer queryFinalizer;
     private final TurnExecutionContractBuilder contractBuilder;
-    private final TurnContractProperties contractProperties;
-    private final IntentUnderstandingEngine understandingEngine;
+    private final IntentTreeCacheManager intentTreeCacheManager;
+    private final PendingTaskClarificationStore clarificationStore;
+    private final PendingToolApprovalStore approvalStore;
+    private final ClarificationResolver clarificationResolver;
+    private final SystemIntentResponseRenderer systemRenderer;
     private final IntentPolicyProperties intentPolicyProperties;
-    private final IntentSignalAnalyzer signalAnalyzer;
-    private final IntentPolicyMetrics metrics;
+    private final AgentRunPolicy runPolicy;
+    private final ObjectMapper objectMapper;
 
-    public ConversationTurnPreparationService(IntentTreeCacheManager intentTreeCacheManager,
-                                              PendingIntentResolutionStore pendingIntentResolutionStore,
-                                              ClarificationResolver clarificationResolver,
-                                              ClarificationResponseBuilder clarificationResponseBuilder,
-                                              QueryRewriter queryRewriter,
-                                              SystemIntentResponseRenderer systemIntentResponseRenderer,
+    public ConversationTurnPreparationService(StructuredUserTaskPlanner taskPlanner,
+                                              IntentNodeRouteBinder routeBinder,
+                                              TaskQueryFinalizer queryFinalizer,
                                               TurnExecutionContractBuilder contractBuilder,
-                                              TurnContractProperties contractProperties,
-                                              IntentUnderstandingEngine understandingEngine,
+                                              IntentTreeCacheManager intentTreeCacheManager,
+                                              PendingTaskClarificationStore clarificationStore,
+                                              PendingToolApprovalStore approvalStore,
+                                              ClarificationResolver clarificationResolver,
+                                              SystemIntentResponseRenderer systemRenderer,
                                               IntentPolicyProperties intentPolicyProperties,
-                                              IntentSignalAnalyzer signalAnalyzer,
-                                              IntentPolicyMetrics metrics) {
-        this.intentTreeCacheManager = intentTreeCacheManager;
-        this.pendingIntentResolutionStore = pendingIntentResolutionStore;
-        this.clarificationResolver = clarificationResolver;
-        this.clarificationResponseBuilder = clarificationResponseBuilder;
-        this.queryRewriter = queryRewriter;
-        this.systemIntentResponseRenderer = systemIntentResponseRenderer;
+                                              AgentRunPolicyProperties runPolicyProperties,
+                                              ObjectMapper objectMapper) {
+        this.taskPlanner = taskPlanner;
+        this.routeBinder = routeBinder;
+        this.queryFinalizer = queryFinalizer;
         this.contractBuilder = contractBuilder;
-        this.contractProperties = contractProperties;
-        this.understandingEngine = understandingEngine;
+        this.intentTreeCacheManager = intentTreeCacheManager;
+        this.clarificationStore = clarificationStore;
+        this.approvalStore = approvalStore;
+        this.clarificationResolver = clarificationResolver;
+        this.systemRenderer = systemRenderer;
         this.intentPolicyProperties = intentPolicyProperties;
-        this.signalAnalyzer = signalAnalyzer;
-        this.metrics = metrics;
+        this.runPolicy = AgentRunPolicy.react(runPolicyProperties);
+        this.objectMapper = objectMapper;
     }
 
-    /** Compatibility entry for callers without a preassembled visible-history view. */
     public TurnPreparationResult prepare(String agentId, String sessionId, String userInput) {
         return prepare(new TurnPreparationContext(
-                agentId, sessionId, userInput, List.of(), false, false,
-                null));
+                agentId, sessionId, userInput, List.of(), false, false, null));
     }
 
     public TurnPreparationResult prepare(TurnPreparationContext context) {
         if (context == null || !StringUtils.hasText(context.agentId())
-                || !StringUtils.hasText(context.sessionId()) || !StringUtils.hasText(context.userInput())) {
-            String input = context == null ? "" : context.userInput();
-            return dispatchWithContract(null, input, input, context, null);
+                || !StringUtils.hasText(context.sessionId())
+                || !StringUtils.hasText(context.userInput())) {
+            return TurnPreparationResult.failure(
+                    "TASK_PLAN_INVALID_INPUT", "I could not prepare this request. Please send a non-empty message.");
         }
-        PendingIntentResolution pending = pendingIntentResolutionStore.get(context.sessionId());
-        if (pending != null && pending.isToolApproval()) {
-            return resolvePendingToolApproval(context, pending);
+        PendingToolApproval approval = approvalStore.get(context.sessionId());
+        if (approval != null) {
+            return resolveApproval(context, approval);
+        }
+        PendingTaskClarification pending = clarificationStore.get(context.sessionId());
+        if (pending != null) {
+            return resolveClarification(context, pending);
+        }
+        StructuredUserTaskPlanner.Result planned = taskPlanner.plan(context);
+        if (!planned.successful()) {
+            return TurnPreparationResult.failure(
+                    "TASK_PLAN_FAILED",
+                    "I could not build a safe task plan for this request. Please rephrase and try again.");
+        }
+        return bindFinalizeAndRoute(context, planned.plan(), 0, List.of());
+    }
+
+    private TurnPreparationResult bindFinalizeAndRoute(TurnPreparationContext context,
+                                                       TurnTaskPlan planned,
+                                                       int clarificationAttempt,
+                                                       List<String> confirmedAnswers) {
+        if (overBudget(planned)) {
+            return startClarification(
+                    context, planned, planned.tasks().get(0), clarificationAttempt,
+                    confirmedAnswers, "This request exceeds the current execution budget. Please narrow its scope.");
         }
         IntentTreeSnapshot snapshot = intentTreeCacheManager.loadActiveSnapshot(context.agentId());
-        if (snapshot == null || snapshot.isEmpty()) {
-            pendingIntentResolutionStore.delete(context.sessionId());
-            return dispatchWithContract(null, context.userInput(), context.userInput(), context, null);
+        IntentNodeRouteBinder.Result bound = routeBinder.bind(context.agentId(), planned, snapshot);
+        if (bound.plan() == null) {
+            return TurnPreparationResult.failure(
+                    "ROUTE_BINDING_FAILED",
+                    "I could not safely bind the requested tasks. Please try again.");
         }
-        return preparePolicy(context, snapshot, pending);
+        TurnTaskPlan finalized = queryFinalizer.finalizeQueries(bound.plan());
+        TurnExecutionContract contract = contractBuilder.build(finalized);
+
+        TurnTask unresolved = firstUnresolved(contract);
+        if (unresolved != null) {
+            return startClarification(
+                    context, finalized, unresolved, clarificationAttempt,
+                    confirmedAnswers, clarificationQuestion(unresolved));
+        }
+        if (allFailed(contract)) {
+            return TurnPreparationResult.failure(
+                    "ROUTE_BINDING_FAILED",
+                    "None of the requested tasks can be executed safely with the available scope.");
+        }
+        if (contract.taskPlan().tasks().size() == 1
+                && contract.taskPlan().tasks().get(0).executionKind() == TaskExecutionKind.SYSTEM_DIRECT) {
+            TurnTask task = contract.taskPlan().tasks().get(0);
+            return TurnPreparationResult.direct(
+                    systemRenderer.render(task.governanceBinding(), task.objective()));
+        }
+        clarificationStore.delete(context.sessionId());
+        return TurnPreparationResult.dispatch(contract);
     }
 
-    private TurnPreparationResult resolvePendingToolApproval(TurnPreparationContext context,
-                                                             PendingIntentResolution pending) {
+    private TurnPreparationResult resolveClarification(TurnPreparationContext context,
+                                                       PendingTaskClarification pending) {
         ClarificationResolver.ClarificationReply reply =
                 clarificationResolver.resolveActionConfirmation(context.userInput());
-        return switch (reply.outcome()) {
-            case CANCEL, NONE_OF_THESE -> {
-                pendingIntentResolutionStore.delete(context.sessionId());
-                yield TurnPreparationResult.direct(
-                        clarificationResponseBuilder.buildReleased(
-                                ClarificationResolver.ReplyOutcome.CANCEL, context.userInput()));
-            }
-            case NEW_TOPIC -> {
-                pendingIntentResolutionStore.delete(context.sessionId());
-                String topic = StringUtils.hasText(reply.newTopicText())
-                        ? reply.newTopicText() : context.userInput();
-                yield prepare(new TurnPreparationContext(
-                        context.agentId(), context.sessionId(), topic,
-                        context.recentVisibleTurns(), context.contextAvailable(),
-                        context.contextTruncated(), context.sessionAssetSummary()));
-            }
-            case SELECT_ONE -> approvePendingTool(context, pending);
-            case SELECT_MANY, UNRESOLVED -> {
-                pending.setAttemptCount(pending.attemptCountOrZero() + 1);
-                pendingIntentResolutionStore.save(pending);
-                yield TurnPreparationResult.direct(
-                        "Please reply 'confirm' to execute the exact pending tool action, or 'cancel'.");
-            }
-        };
+        if (reply.outcome() == ClarificationResolver.ReplyOutcome.CANCEL
+                || reply.outcome() == ClarificationResolver.ReplyOutcome.NONE_OF_THESE) {
+            clarificationStore.delete(context.sessionId());
+            return TurnPreparationResult.direct("The pending task plan was cancelled.");
+        }
+        if (reply.outcome() == ClarificationResolver.ReplyOutcome.NEW_TOPIC) {
+            clarificationStore.delete(context.sessionId());
+            String topic = StringUtils.hasText(reply.newTopicText())
+                    ? reply.newTopicText() : context.userInput();
+            return prepare(new TurnPreparationContext(
+                    context.agentId(), context.sessionId(), topic,
+                    context.recentVisibleTurns(), context.contextAvailable(),
+                    context.contextTruncated(), context.sessionAssetSummary()));
+        }
+        int nextAttempt = pending.attemptCount() + 1;
+        if (nextAttempt > intentPolicyProperties.boundedMaxClarificationAttempts()) {
+            clarificationStore.delete(context.sessionId());
+            return TurnPreparationResult.failure(
+                    "TASK_CLARIFICATION_EXHAUSTED",
+                    "I could not resolve the task safely after the allowed clarification attempts.");
+        }
+        TurnTask currentTask = pending.plan().tasks().stream()
+                .filter(task -> task.taskId().equals(pending.currentTaskId()))
+                .findFirst().orElse(null);
+        if (currentTask == null) {
+            clarificationStore.delete(context.sessionId());
+            return TurnPreparationResult.failure(
+                    "TASK_CLARIFICATION_STALE",
+                    "The pending task clarification is stale. Please send the request again.");
+        }
+        String clarifiedInput = currentTask.objective()
+                + "\nUser clarification: " + context.userInput().trim();
+        StructuredUserTaskPlanner.Result clarified = taskPlanner.plan(new TurnPreparationContext(
+                context.agentId(), context.sessionId(), clarifiedInput,
+                context.recentVisibleTurns(), context.contextAvailable(),
+                context.contextTruncated(), context.sessionAssetSummary()));
+        if (!clarified.successful() || clarified.plan().tasks().size() != 1) {
+            return TurnPreparationResult.direct(
+                    "Please clarify only task " + currentTask.taskId() + " with one concrete source or missing detail.");
+        }
+        TurnTaskPlan updated = applyClarification(
+                pending.plan(), pending.currentTaskId(), clarified.plan().tasks().get(0));
+        List<String> answers = new ArrayList<>(pending.confirmedAnswers());
+        answers.add(context.userInput().trim());
+        return bindFinalizeAndRoute(context, updated, nextAttempt, List.copyOf(answers));
     }
 
-    private TurnPreparationResult approvePendingTool(TurnPreparationContext context,
-                                                     PendingIntentResolution pending) {
-        if (!TurnExecutionContract.VERSION.equals(pending.getToolContractVersion())
-                || !StringUtils.hasText(pending.getToolApprovalId())
-                || !StringUtils.hasText(pending.getToolName())
-                || !StringUtils.hasText(pending.getCanonicalToolArguments())
-                || !StringUtils.hasText(pending.getToolArgumentHash())
-                || !StringUtils.hasText(pending.getToolDescriptorHash())) {
-            pendingIntentResolutionStore.delete(context.sessionId());
-            return TurnPreparationResult.direct("The pending tool approval is stale. Please request the action again.");
+    private TurnPreparationResult resolveApproval(TurnPreparationContext context,
+                                                  PendingToolApproval pending) {
+        ClarificationResolver.ClarificationReply reply =
+                clarificationResolver.resolveActionConfirmation(context.userInput());
+        if (reply.outcome() == ClarificationResolver.ReplyOutcome.CANCEL
+                || reply.outcome() == ClarificationResolver.ReplyOutcome.NONE_OF_THESE) {
+            approvalStore.delete(context.sessionId());
+            return TurnPreparationResult.direct("The pending tool action was cancelled.");
         }
-        TurnPreparationResult base = dispatchRoutesWithContract(
-                List.of(), context.userInput(), context.userInput(), context, null);
-        TurnExecutionContract contract = base.executionContract();
-        if (contract == null || contract.tools() == null) {
-            return TurnPreparationResult.direct("Tool confirmation is unavailable for this turn.");
+        if (reply.outcome() == ClarificationResolver.ReplyOutcome.NEW_TOPIC) {
+            approvalStore.delete(context.sessionId());
+            String topic = StringUtils.hasText(reply.newTopicText())
+                    ? reply.newTopicText() : context.userInput();
+            return prepare(new TurnPreparationContext(
+                    context.agentId(), context.sessionId(), topic,
+                    context.recentVisibleTurns(), context.contextAvailable(),
+                    context.contextTruncated(), context.sessionAssetSummary()));
         }
+        if (reply.outcome() != ClarificationResolver.ReplyOutcome.SELECT_ONE) {
+            return TurnPreparationResult.direct(
+                    "Please reply 'confirm' to execute the exact pending tool action, or 'cancel'.");
+        }
+        if (!validApproval(pending)) {
+            approvalStore.delete(context.sessionId());
+            return TurnPreparationResult.failure(
+                    "TOOL_APPROVAL_STALE",
+                    "The pending tool approval is stale. Please request the action again.");
+        }
+        TurnExecutionContract approvedContract = approvedContract(pending);
+        approvalStore.delete(context.sessionId());
+        return TurnPreparationResult.dispatch(approvedContract);
+    }
+
+    TurnExecutionContract approvedContract(PendingToolApproval pending) {
         ApprovedToolProposal approved = new ApprovedToolProposal(
-                pending.getToolApprovalId(), pending.getToolName(),
-                pending.getCanonicalToolArguments(), pending.getToolArgumentHash(),
-                pending.getToolDescriptorHash(), pending.getToolPolicyVersion(),
-                pending.getToolContractVersion());
+                pending.approvalId(), pending.toolName(), pending.canonicalArguments(),
+                pending.argumentHash(), pending.descriptorHash(),
+                pending.policyVersion(), pending.contractVersion());
+        TurnExecutionContract continuation = pending.continuation();
         ToolPolicy tools = new ToolPolicy(
-                contract.tools().allowedTools(), contract.tools().retrievalVisible(), approved);
-        TurnExecutionContract approvedContract = new TurnExecutionContract(
-                contract.version(), contract.analysis(), contract.queryPlan(), contract.intent(),
-                contract.clarification(), contract.retrieval(), tools, contract.memory(),
-                contract.answer(), contract.ordering());
-        pendingIntentResolutionStore.delete(context.sessionId());
-        return TurnPreparationResult.dispatch(base.intentResolution(), base.rewrittenInput(), approvedContract);
+                continuation.tools().allowedTools(),
+                continuation.tools().retrievalVisible(),
+                approved,
+                pending.taskId(),
+                pending.taskIndex(),
+                pending.budgetSnapshot());
+        return new TurnExecutionContract(
+                continuation.version(),
+                continuation.taskPlan(),
+                continuation.clarification(),
+                tools,
+                continuation.memory(),
+                continuation.answer(),
+                continuation.ordering());
     }
 
-    private TurnPreparationResult preparePolicy(TurnPreparationContext context,
-                                                IntentTreeSnapshot snapshot,
-                                                PendingIntentResolution pending) {
-        if (pending != null) {
-            TurnPreparationResult pendingResult = resolvePendingPolicy(context, snapshot, pending);
-            if (pendingResult != null) {
-                return pendingResult;
+    boolean validApproval(PendingToolApproval pending) {
+        return PendingToolApproval.VERSION.equals(pending.version())
+                && TurnExecutionContract.VERSION.equals(pending.contractVersion())
+                && pending.continuation() != null
+                && pending.budgetSnapshot() != null
+                && StringUtils.hasText(pending.approvalId())
+                && StringUtils.hasText(pending.toolName())
+                && StringUtils.hasText(pending.argumentHash())
+                && StringUtils.hasText(pending.descriptorHash())
+                && pending.planHash().equals(planHash(pending.continuation()))
+                && pending.taskIndex() >= 0
+                && pending.taskIndex() < pending.continuation().taskPlan().tasks().size()
+                && pending.taskId().equals(
+                        pending.continuation().taskPlan().tasks().get(pending.taskIndex()).taskId());
+    }
+
+    private TurnPreparationResult startClarification(TurnPreparationContext context,
+                                                     TurnTaskPlan plan,
+                                                     TurnTask task,
+                                                     int attempt,
+                                                     List<String> answers,
+                                                     String question) {
+        String requestId = task.evidenceRequests().stream()
+                .filter(request -> request.initialStatus()
+                        == com.yulong.chatagent.agent.runtime.contract.EvidenceRequestStatus.NO_AUTHORIZED_SCOPE)
+                .map(EvidenceRequest::evidenceRequestId).findFirst().orElse(null);
+        clarificationStore.save(new PendingTaskClarification(
+                PendingTaskClarification.VERSION,
+                context.sessionId(),
+                plan,
+                task.taskId(),
+                requestId,
+                List.of(),
+                task.missingDimensions(),
+                attempt,
+                null,
+                context.userInput(),
+                answers));
+        return TurnPreparationResult.direct(question);
+    }
+
+    private TurnTaskPlan applyClarification(TurnTaskPlan plan,
+                                            String taskId,
+                                            TurnTask clarified) {
+        List<TurnTask> tasks = plan.tasks().stream().map(task -> {
+            if (!task.taskId().equals(taskId)) {
+                return task;
             }
-        }
-        IntentUnderstandingResult understanding = understandingEngine.understand(
-                buildRequest(context, snapshot, null, context.userInput()));
-        return applyPolicyDecision(context, snapshot, understanding, context.userInput());
+            List<EvidenceRequest> requests = java.util.stream.IntStream
+                    .range(0, clarified.evidenceRequests().size())
+                    .mapToObj(index -> {
+                        EvidenceRequest request = clarified.evidenceRequests().get(index);
+                        return new EvidenceRequest(
+                            taskId + ":E" + (index + 1), request.source(),
+                            request.query(), null,
+                            com.yulong.chatagent.agent.runtime.contract.EvidenceRequestStatus.PENDING,
+                            null);
+                    })
+                    .toList();
+            return new TurnTask(
+                    task.taskId(), clarified.objective(), clarified.operation(), null, null,
+                    requests, null, clarified.missingDimensions());
+        }).toList();
+        return new TurnTaskPlan(TurnTaskPlan.VERSION, tasks);
     }
 
-    private TurnPreparationResult resolvePendingPolicy(TurnPreparationContext context,
-                                                       IntentTreeSnapshot snapshot,
-                                                       PendingIntentResolution pending) {
-        if (pending.getClarificationKind() != null
-                && pending.getClarificationKind() != ClarificationKind.ROUTE_CHOICE) {
-            return resolvePendingExecution(context, snapshot, pending);
+    private TurnTask firstUnresolved(TurnExecutionContract contract) {
+        if (contract.clarification().blocking()) {
+            return contract.taskPlan().tasks().stream()
+                    .filter(task -> !task.missingDimensions().isEmpty()
+                            || task.governanceBinding() != null
+                            && (task.governanceBinding().status() == IntentBindingStatus.AMBIGUOUS
+                            || task.governanceBinding().status() == IntentBindingStatus.UNRESOLVED_NO_SCOPE
+                            || task.governanceBinding().status()
+                            == IntentBindingStatus.UNRESOLVED_NO_TOOL_SCOPE)
+                            || contract.taskPlan().tasks().size() > 1
+                            && task.executionKind() == TaskExecutionKind.SYSTEM_DIRECT)
+                    .findFirst().orElse(contract.taskPlan().tasks().get(0));
         }
-        List<IntentNodeDTO> candidates = resolveCandidates(snapshot, pending.orderedCandidateNodeIds());
-        if (candidates.isEmpty()) {
-            pendingIntentResolutionStore.delete(context.sessionId());
-            metrics.recordClarification("cancelled", ClarificationResolver.ReplyOutcome.UNRESOLVED);
-            return TurnPreparationResult.direct(clarificationResponseBuilder.build(
-                    List.of(), pending.getParentPath(), true, originalOrCurrent(pending, context.userInput())));
+        return null;
+    }
+
+    private String clarificationQuestion(TurnTask task) {
+        if (task.governanceBinding() != null
+                && task.governanceBinding().status() == IntentBindingStatus.UNRESOLVED_NO_SCOPE) {
+            return "No authorized knowledge-base scope is available for task "
+                    + task.taskId() + ". Please clarify the source or narrow the request.";
         }
-        ClarificationResolver.ClarificationReply reply = clarificationResolver.resolveTyped(
-                context.userInput(), candidates);
-        metrics.recordClarification("resolved", reply.outcome());
-        switch (reply.outcome()) {
-            case CANCEL, NONE_OF_THESE -> {
-                pendingIntentResolutionStore.delete(context.sessionId());
-                metrics.recordClarification("cancelled", reply.outcome());
-                return TurnPreparationResult.direct(
-                        clarificationResponseBuilder.buildReleased(reply.outcome(), context.userInput()));
+        if (task.governanceBinding() != null
+                && task.governanceBinding().status()
+                == IntentBindingStatus.UNRESOLVED_NO_TOOL_SCOPE) {
+            return "No authorized tool scope is available for task "
+                    + task.taskId() + ". Please choose an allowed action or narrow the request.";
+        }
+        if (task.executionKind() == TaskExecutionKind.SYSTEM_DIRECT) {
+            return "A system command cannot be combined with other tasks. Please send it separately.";
+        }
+        return "Please clarify task " + task.taskId() + ": " + task.objective();
+    }
+
+    private boolean overBudget(TurnTaskPlan plan) {
+        long requests = plan.tasks().stream().mapToLong(task -> task.evidenceRequests().size()).sum();
+        long web = plan.tasks().stream().flatMap(task -> task.evidenceRequests().stream())
+                .filter(request -> request.source() == EvidenceSource.WEB).count();
+        long plannedSteps = plan.tasks().stream().mapToLong(task -> {
+            if (task.evidenceRequests().isEmpty()) {
+                return 1L;
             }
-            case NEW_TOPIC -> {
-                pendingIntentResolutionStore.delete(context.sessionId());
-                metrics.recordClarification("topic_switch", reply.outcome());
-                String topic = StringUtils.hasText(reply.newTopicText())
-                        ? reply.newTopicText() : context.userInput();
-                IntentUnderstandingResult fresh = understandingEngine.understand(
-                        buildRequest(context, snapshot, null, topic));
-                return applyPolicyDecision(context, snapshot, fresh, topic);
-            }
-            case SELECT_ONE -> {
-                pendingIntentResolutionStore.delete(context.sessionId());
-                String original = originalOrCurrent(pending, context.userInput());
-                return applyPolicyDecision(context, snapshot,
-                        explicitSelection(snapshot, reply.selected(), original, false), original);
-            }
-            case SELECT_MANY -> {
-                pendingIntentResolutionStore.delete(context.sessionId());
-                String original = originalOrCurrent(pending, context.userInput());
-                return applyPolicyDecision(context, snapshot,
-                        explicitSelection(snapshot, reply.selected(), original, true), original);
-            }
-            case UNRESOLVED -> {
-                IntentUnderstandingResult fresh = understandingEngine.understand(
-                        buildRequest(context, snapshot, null, context.userInput()));
-                if (isClearNewTopic(fresh, candidates)) {
-                    pendingIntentResolutionStore.delete(context.sessionId());
-                    metrics.recordClarification("topic_switch", ClarificationResolver.ReplyOutcome.NEW_TOPIC);
-                    return applyPolicyDecision(context, snapshot, fresh, context.userInput());
-                }
-                int attempt = pending.attemptCountOrZero() + 1;
-                if (attempt >= intentPolicyProperties.boundedMaxClarificationAttempts()) {
-                    pendingIntentResolutionStore.delete(context.sessionId());
-                    metrics.recordClarification("cancelled", reply.outcome());
-                    return TurnPreparationResult.direct(
-                            clarificationResponseBuilder.buildRetryLimitReached(context.userInput()));
-                }
-                pending.setAttemptCount(attempt);
-                pendingIntentResolutionStore.save(pending);
-                metrics.recordClarification("retried", reply.outcome());
-                return TurnPreparationResult.direct(clarificationResponseBuilder.build(
-                        candidates, pending.getParentPath(), true, context.userInput()));
-            }
-            default -> throw new IllegalStateException("Unsupported clarification reply outcome");
-        }
+            return (task.evidenceRequests().size()
+                    + Math.max(runPolicy.getMaxToolCallsPerStep(), 1) - 1L)
+                    / Math.max(runPolicy.getMaxToolCallsPerStep(), 1);
+        }).sum() + 1L;
+        return web > 3
+                || plannedSteps > runPolicy.getMaxSteps()
+                || runPolicy.getMaxTotalToolCalls() > 0
+                && requests > runPolicy.getMaxTotalToolCalls();
     }
 
-    private TurnPreparationResult applyPolicyDecision(TurnPreparationContext context,
-                                                      IntentTreeSnapshot snapshot,
-                                                      IntentUnderstandingResult understanding,
-                                                      String canonicalQuery) {
-        IntentDecision decision = understanding.decision();
-        return switch (decision.outcome()) {
-            case GENERAL_CHAT, OUT_OF_DOMAIN -> dispatchWithContract(
-                    null, canonicalQuery, canonicalQuery, context, understanding);
-            case AMBIGUOUS_ROUTE -> startPolicyClarification(
-                    context, snapshot, understanding, canonicalQuery);
-            case EXECUTION_INFO_MISSING -> startExecutionClarification(
-                    context, snapshot, understanding, canonicalQuery, 0);
-            case KNOWN_INTENT -> dispatchKnown(
-                    context, snapshot, understanding, canonicalQuery, true);
-            case MULTI_INTENT -> dispatchKnown(
-                    context, snapshot, understanding, canonicalQuery, false);
-        };
+    private boolean allFailed(TurnExecutionContract contract) {
+        return contract.taskPlan().tasks().stream().allMatch(task ->
+                task.governanceBinding() != null
+                        && task.governanceBinding().status() == IntentBindingStatus.FAILED);
     }
 
-    private TurnPreparationResult startExecutionClarification(TurnPreparationContext context,
-                                                              IntentTreeSnapshot snapshot,
-                                                              IntentUnderstandingResult understanding,
-                                                              String canonicalQuery,
-                                                              int attemptCount) {
-        IntentDecision decision = understanding.decision();
-        IntentResolution resolution = snapshot.resolveNode(
-                decision.primaryNodeId(), contractProperties.isIntentKbInheritanceEnabled());
-        if (resolution == null) {
-            return TurnPreparationResult.direct(
-                    clarificationResponseBuilder.buildExecutionInfoMissing(
-                            decision.missingDimensions(), canonicalQuery));
-        }
-        ClarificationKind kind = clarificationKindFor(decision.missingDimensions());
-        String nodeId = decision.primaryNodeId();
-        pendingIntentResolutionStore.save(PendingIntentResolution.builder()
-                .sessionId(context.sessionId())
-                .candidateNodeIds(List.of(nodeId))
-                .knownRouteNodeId(nodeId)
-                .originalQuery(canonicalQuery)
-                .parentPath(resolution.pathLabel())
-                .clarificationKind(kind)
-                .missingDimensions(decision.missingDimensions())
-                .actionIdentity(kind == ClarificationKind.ACTION_CONFIRMATION
-                        ? actionIdentity(nodeId, canonicalQuery) : null)
-                .attemptCount(attemptCount)
-                .policyProfileVersion(decision.policyProfileVersion())
-                .contractVersion(TurnExecutionContract.VERSION)
-                .build());
-        metrics.recordClarification("started", null);
-        return TurnPreparationResult.direct(
-                clarificationResponseBuilder.buildExecutionInfoMissing(
-                        decision.missingDimensions(), canonicalQuery));
-    }
-
-    private TurnPreparationResult resolvePendingExecution(TurnPreparationContext context,
-                                                          IntentTreeSnapshot snapshot,
-                                                          PendingIntentResolution pending) {
-        if (pending.getExpiresAt() != null && pending.getExpiresAt().isBefore(Instant.now())) {
-            pendingIntentResolutionStore.delete(context.sessionId());
-            metrics.recordClarification("expired", ClarificationResolver.ReplyOutcome.UNRESOLVED);
-            return null;
-        }
-        String routeId = StringUtils.hasText(pending.getKnownRouteNodeId())
-                ? pending.getKnownRouteNodeId()
-                : pending.orderedCandidateNodeIds().stream().findFirst().orElse(null);
-        IntentNodeDTO route = snapshot.findNode(routeId);
-        if (route == null) {
-            pendingIntentResolutionStore.delete(context.sessionId());
-            return TurnPreparationResult.direct(
-                    clarificationResponseBuilder.buildRetryLimitReached(context.userInput()));
-        }
-        ClarificationResolver.ClarificationReply reply = clarificationResolver.resolveExecutionReply(
-                context.userInput(), List.of(route), pending.getClarificationKind());
-        metrics.recordClarification("resolved", reply.outcome());
-        return switch (reply.outcome()) {
-            case CANCEL, NONE_OF_THESE -> {
-                pendingIntentResolutionStore.delete(context.sessionId());
-                yield TurnPreparationResult.direct(
-                        clarificationResponseBuilder.buildReleased(reply.outcome(), context.userInput()));
-            }
-            case NEW_TOPIC -> {
-                pendingIntentResolutionStore.delete(context.sessionId());
-                String topic = StringUtils.hasText(reply.newTopicText())
-                        ? reply.newTopicText() : context.userInput();
-                IntentUnderstandingResult fresh = understandingEngine.understand(
-                        buildRequest(context, snapshot, null, topic));
-                yield applyPolicyDecision(context, snapshot, fresh, topic);
-            }
-            case SELECT_ONE -> resolveExecutionInformation(
-                    context, snapshot, pending, routeId);
-            case UNRESOLVED, SELECT_MANY -> retryExecutionClarification(
-                    context, pending, context.userInput());
-        };
-    }
-
-    private TurnPreparationResult resolveExecutionInformation(TurnPreparationContext context,
-                                                              IntentTreeSnapshot snapshot,
-                                                              PendingIntentResolution pending,
-                                                              String routeId) {
-        if (pending.getClarificationKind() == ClarificationKind.ACTION_CONFIRMATION
-                && !java.util.Objects.equals(
-                pending.getActionIdentity(), actionIdentity(routeId, pending.getOriginalQuery()))) {
-            return retryExecutionClarification(context, pending, context.userInput());
-        }
-        String combined = pending.getOriginalQuery() + "\nClarification: " + context.userInput();
-        IntentUnderstandingResult fresh = understandingEngine.understand(
-                buildRequest(context, snapshot, pending, combined));
-        if (fresh.decision().outcome() == IntentRouteOutcome.EXECUTION_INFO_MISSING) {
-            int attempt = pending.attemptCountOrZero() + 1;
-            if (attempt >= intentPolicyProperties.boundedMaxClarificationAttempts()) {
-                pendingIntentResolutionStore.delete(context.sessionId());
-                return TurnPreparationResult.direct(
-                        clarificationResponseBuilder.buildRetryLimitReached(context.userInput()));
-            }
-            return startExecutionClarification(
-                    context, snapshot, fresh, pending.getOriginalQuery(), attempt);
-        }
-        pendingIntentResolutionStore.delete(context.sessionId());
-        return applyPolicyDecision(context, snapshot, fresh, pending.getOriginalQuery());
-    }
-
-    private TurnPreparationResult retryExecutionClarification(TurnPreparationContext context,
-                                                              PendingIntentResolution pending,
-                                                              String userInput) {
-        int attempt = pending.attemptCountOrZero() + 1;
-        if (attempt >= intentPolicyProperties.boundedMaxClarificationAttempts()) {
-            pendingIntentResolutionStore.delete(context.sessionId());
-            metrics.recordClarification("cancelled", ClarificationResolver.ReplyOutcome.UNRESOLVED);
-            return TurnPreparationResult.direct(
-                    clarificationResponseBuilder.buildRetryLimitReached(userInput));
-        }
-        pending.setAttemptCount(attempt);
-        pendingIntentResolutionStore.save(pending);
-        metrics.recordClarification("retried", ClarificationResolver.ReplyOutcome.UNRESOLVED);
-        return TurnPreparationResult.direct(
-                clarificationResponseBuilder.buildExecutionInfoMissing(
-                        pending.getMissingDimensions(), pending.getOriginalQuery()));
-    }
-
-    private ClarificationKind clarificationKindFor(List<MissingDimension> missing) {
-        List<MissingDimension> dimensions = missing == null ? List.of() : missing;
-        if (dimensions.contains(MissingDimension.CONFIRMATION)
-                || dimensions.contains(MissingDimension.ACTION)) {
-            return ClarificationKind.ACTION_CONFIRMATION;
-        }
-        if (dimensions.contains(MissingDimension.SOURCE)) {
-            return ClarificationKind.SOURCE_SCOPE;
-        }
-        if (dimensions.contains(MissingDimension.OBJECT)) {
-            return ClarificationKind.OBJECT_IDENTITY;
-        }
-        if (dimensions.contains(MissingDimension.TIME_OR_VERSION)) {
-            return ClarificationKind.TIME_OR_VERSION;
-        }
-        return ClarificationKind.NO_RETRIEVABLE_SOURCE;
-    }
-
-    private String actionIdentity(String routeId, String originalQuery) {
-        String normalized = originalQuery == null ? "" : originalQuery.trim().toLowerCase();
-        return Integer.toHexString(java.util.Objects.hash(routeId, normalized));
-    }
-
-    private TurnPreparationResult startPolicyClarification(TurnPreparationContext context,
-                                                           IntentTreeSnapshot snapshot,
-                                                           IntentUnderstandingResult understanding,
-                                                           String canonicalQuery) {
-        List<IntentNodeDTO> candidates = resolveCandidates(snapshot,
-                understanding.decision().rankedCandidates().stream()
-                        .map(IntentCandidateEvidence::nodeId).toList());
-        if (candidates.isEmpty()) {
-            return dispatchWithContract(null, canonicalQuery, canonicalQuery, context, understanding);
-        }
-        List<PendingIntentResolution.PendingCandidate> ordered = new ArrayList<>();
-        for (int i = 0; i < understanding.decision().rankedCandidates().size(); i++) {
-            IntentCandidateEvidence evidence = understanding.decision().rankedCandidates().get(i);
-            ordered.add(new PendingIntentResolution.PendingCandidate(
-                    evidence.nodeId(), evidence.lexicalScore(), i + 1));
-        }
-        pendingIntentResolutionStore.save(PendingIntentResolution.builder()
-                .sessionId(context.sessionId())
-                .candidateNodeIds(candidates.stream().map(IntentNodeDTO::getId).toList())
-                .orderedCandidates(ordered)
-                .originalQuery(canonicalQuery)
-                .parentPath(commonParentPath(snapshot, candidates))
-                .clarificationKind(ClarificationKind.ROUTE_CHOICE)
-                .attemptCount(0)
-                .policyProfileVersion(understanding.decision().policyProfileVersion())
-                .contractVersion(TurnExecutionContract.VERSION)
-                .build());
-        metrics.recordClarification("started", null);
-        return TurnPreparationResult.direct(clarificationResponseBuilder.build(
-                candidates, commonParentPath(snapshot, candidates), false, canonicalQuery));
-    }
-
-    private TurnPreparationResult dispatchKnown(TurnPreparationContext context,
-                                                IntentTreeSnapshot snapshot,
-                                                IntentUnderstandingResult understanding,
-                                                String canonicalQuery,
-                                                boolean rewrite) {
-        List<IntentResolution> resolutions = resolveOrderedRoutes(snapshot, understanding.decision());
-        IntentResolution resolution = resolutions.isEmpty() ? null : resolutions.get(0);
-        if (resolution == null) {
-            if (understanding.decision().outcome() == IntentRouteOutcome.MULTI_INTENT) {
-                return TurnPreparationResult.direct(
-                        clarificationResponseBuilder.buildMultiIntentConflict(canonicalQuery));
-            }
-            return dispatchWithContract(null, canonicalQuery, canonicalQuery, context, understanding);
-        }
-        if (understanding.decision().outcome() == IntentRouteOutcome.MULTI_INTENT) {
-            if (understanding.actionRisk() != ActionRisk.READ_ONLY) {
-                return TurnPreparationResult.direct(
-                        clarificationResponseBuilder.buildExecutionInfoMissing(
-                                List.of(MissingDimension.CONFIRMATION), canonicalQuery));
-            }
-            if (!compatibleReadOnly(resolutions)) {
-                return TurnPreparationResult.direct(
-                        clarificationResponseBuilder.buildMultiIntentConflict(canonicalQuery));
-            }
-        }
-        if (resolution.kind() == IntentKind.SYSTEM
-                && understanding.decision().outcome() == IntentRouteOutcome.KNOWN_INTENT) {
-            return TurnPreparationResult.direct(systemIntentResponseRenderer.render(resolution, canonicalQuery));
-        }
-        String dispatched = rewrite ? queryRewriter.rewrite(canonicalQuery, resolution) : canonicalQuery;
-        return dispatchRoutesWithContract(resolutions, dispatched, canonicalQuery, context, understanding);
-    }
-
-    private List<IntentResolution> resolveOrderedRoutes(IntentTreeSnapshot snapshot,
-                                                        IntentDecision decision) {
-        List<String> routeIds = new ArrayList<>();
-        if (StringUtils.hasText(decision.primaryNodeId())) {
-            routeIds.add(decision.primaryNodeId());
-        }
-        if (decision.outcome() == IntentRouteOutcome.MULTI_INTENT) {
-            routeIds.addAll(decision.secondaryNodeIds());
-        }
-        if (routeIds.isEmpty() || new LinkedHashSet<>(routeIds).size() != routeIds.size()) {
-            return List.of();
-        }
-        List<IntentResolution> resolutions = new ArrayList<>(routeIds.size());
-        for (String routeId : routeIds) {
-            IntentResolution resolved = snapshot.resolveNode(
-                    routeId, contractProperties.isIntentKbInheritanceEnabled());
-            if (resolved == null) {
-                return List.of();
-            }
-            resolutions.add(resolved);
-        }
-        return List.copyOf(resolutions);
-    }
-
-    private IntentUnderstandingResult explicitSelection(IntentTreeSnapshot snapshot,
-                                                        List<IntentNodeDTO> selected,
-                                                        String originalQuery,
-                                                        boolean multi) {
-        IntentNodeDTO primary = selected.get(0);
-        List<String> secondaryIds = multi
-                ? selected.subList(1, selected.size()).stream().map(IntentNodeDTO::getId).toList()
-                : List.of();
-        List<IntentCandidateEvidence> evidence = new ArrayList<>();
-        for (int i = 0; i < selected.size(); i++) {
-            IntentNodeDTO node = selected.get(i);
-            String path = snapshot.pathTo(node.getId()).stream().map(IntentNodeDTO::getName)
-                    .filter(StringUtils::hasText).reduce((left, right) -> left + " > " + right).orElse("");
-            evidence.add(new IntentCandidateEvidence(node.getId(), path, 0.0d, 0.0d,
-                    i + 1, List.of("explicit_clarification_selection")));
-        }
-        IntentDecision decision = new IntentDecision(
-                multi ? IntentRouteOutcome.MULTI_INTENT : IntentRouteOutcome.KNOWN_INTENT,
-                primary.getId(), secondaryIds, evidence, List.of(),
-                IntentDecisionSource.DETERMINISTIC, 0.0d, ConfidenceStatus.UNCALIBRATED,
-                intentPolicyProperties.getProfileVersion(), List.of("clarification_recovered"));
-        IntentSignalAnalyzer.IntentTurnSignals signals = signalAnalyzer.analyze(originalQuery);
-        SourceNeed sourceNeed = signalAnalyzer.deriveSourceNeed(signals, primary.getIntentKind());
-        List<IntentLabel> labels = new ArrayList<>(signals.secondaryIntents());
-        if (multi) {
-            labels.add(IntentLabel.MULTI_INTENT);
-        }
-        return new IntentUnderstandingResult(decision, sourceNeed, signals.timeSensitivity(),
-                signals.actionRisk(), List.copyOf(new LinkedHashSet<>(labels)), false, false);
-    }
-
-    private boolean compatibleReadOnly(List<IntentResolution> resolutions) {
-        return resolutions != null && resolutions.size() > 1 && resolutions.stream()
-                .allMatch(resolution -> resolution != null
-                        && resolution.kind() == IntentKind.KB
-                        && resolution.allowedTools().isEmpty());
-    }
-
-    private boolean isClearNewTopic(IntentUnderstandingResult result, List<IntentNodeDTO> pendingCandidates) {
-        if (result == null) {
-            return false;
-        }
-        if (result.decision().outcome() == IntentRouteOutcome.GENERAL_CHAT
-                || result.decision().outcome() == IntentRouteOutcome.OUT_OF_DOMAIN) {
-            return true;
-        }
-        if (!result.decision().hasPrimaryNode()) {
-            return false;
-        }
-        return pendingCandidates.stream().noneMatch(
-                candidate -> candidate.getId().equals(result.decision().primaryNodeId()));
-    }
-
-    private IntentUnderstandingRequest buildRequest(TurnPreparationContext context,
-                                                    IntentTreeSnapshot snapshot,
-                                                    PendingIntentResolution pending,
-                                                    String userInput) {
-        return new IntentUnderstandingRequest(
-                context.agentId(), context.sessionId(), userInput,
-                context.recentVisibleTurns(), context.contextAvailable(), context.contextTruncated(),
-                pending, snapshot, context.sessionAssetSummary());
-    }
-
-    private TurnPreparationResult dispatchWithContract(IntentResolution resolution,
-                                                       String dispatchedInput,
-                                                       String originalUserInput,
-                                                       TurnPreparationContext context,
-                                                       IntentUnderstandingResult understanding) {
-        List<IntentResolution> resolutions = resolution == null ? List.of() : List.of(resolution);
-        return dispatchRoutesWithContract(resolutions, dispatchedInput, originalUserInput, context, understanding);
-    }
-
-    private TurnPreparationResult dispatchRoutesWithContract(List<IntentResolution> resolutions,
-                                                             String dispatchedInput,
-                                                             String originalUserInput,
-                                                             TurnPreparationContext context,
-                                                             IntentUnderstandingResult understanding) {
-        IntentResolution primaryResolution = resolutions == null || resolutions.isEmpty()
-                ? null : resolutions.get(0);
-        if (!contractProperties.isEnabled()) {
-            return TurnPreparationResult.dispatch(primaryResolution, dispatchedInput);
-        }
-        TurnExecutionContract contract;
+    String planHash(TurnExecutionContract contract) {
         try {
-            contract = contractBuilder.buildForRoutes(
-                    resolutions, originalUserInput, dispatchedInput, understanding);
-        } catch (RuntimeException exception) {
-            if (contractProperties.isRetrievalEnforced()) {
-                throw new TurnContractEnforcementException(
-                        "Retrieval turn contract construction failed in enforce mode",
-                        exception);
-            }
-            log.warn("Turn contract build failed, dispatching without contract: reason={}",
-                    exception.getClass().getSimpleName());
-            return TurnPreparationResult.dispatch(primaryResolution, dispatchedInput);
+            byte[] bytes = objectMapper.writeValueAsString(contract)
+                    .getBytes(StandardCharsets.UTF_8);
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
+        } catch (JsonProcessingException exception) {
+            throw new IllegalStateException("Unable to serialize task plan", exception);
+        } catch (java.security.NoSuchAlgorithmException impossible) {
+            throw new IllegalStateException(impossible);
         }
-        if (contract == null) {
-            if (contractProperties.isRetrievalEnforced()) {
-                throw new TurnContractEnforcementException(
-                        "Retrieval turn contract builder returned null in enforce mode");
-            }
-            log.warn("Turn contract builder returned null, dispatching without contract");
-            return TurnPreparationResult.dispatch(primaryResolution, dispatchedInput);
-        }
-        if (contractProperties.isEmitDebugMetadata()) {
-            log.info("Turn contract built: routeOutcome={}, intentKind={}, sourceNeed={}, retrievalMode={}, enforcement={}",
-                    contract.analysis().intentDecision() == null
-                            ? "LEGACY" : contract.analysis().intentDecision().outcome(),
-                    contract.intent().kind(), contract.analysis().sourceNeed(),
-                    contract.retrieval().mode(), contractProperties.getRetrievalEnforcement());
-        }
-        return TurnPreparationResult.dispatch(primaryResolution, dispatchedInput, contract);
-    }
-
-    private List<IntentNodeDTO> resolveCandidates(IntentTreeSnapshot snapshot, List<String> candidateNodeIds) {
-        if (snapshot == null || snapshot.isEmpty() || candidateNodeIds == null) {
-            return List.of();
-        }
-        List<IntentNodeDTO> result = new ArrayList<>();
-        for (String nodeId : candidateNodeIds) {
-            IntentNodeDTO node = snapshot.findNode(nodeId);
-            if (node != null && result.stream().noneMatch(existing -> existing.getId().equals(node.getId()))) {
-                result.add(node);
-            }
-        }
-        return List.copyOf(result);
-    }
-
-    private String originalOrCurrent(PendingIntentResolution pending, String current) {
-        return StringUtils.hasText(pending.getOriginalQuery()) ? pending.getOriginalQuery() : current.trim();
-    }
-
-    private String commonParentPath(IntentTreeSnapshot snapshot, List<IntentNodeDTO> candidates) {
-        if (candidates.isEmpty()) {
-            return "";
-        }
-        String parentId = candidates.get(0).getParentId();
-        boolean sameParent = candidates.stream().allMatch(
-                candidate -> java.util.Objects.equals(parentId, candidate.getParentId()));
-        if (!sameParent || parentId == null) {
-            return "";
-        }
-        return snapshot.pathTo(parentId).stream().map(IntentNodeDTO::getName)
-                .filter(StringUtils::hasText).reduce((left, right) -> left + " > " + right).orElse("");
     }
 }

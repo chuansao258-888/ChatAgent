@@ -49,6 +49,48 @@ public final class AgentRunBudget {
         this.startNanos = startNanos;
     }
 
+    private AgentRunBudget(AgentRunBudgetSnapshot snapshot, long startNanos) {
+        if (snapshot == null || !AgentRunBudgetSnapshot.VERSION.equals(snapshot.version())) {
+            throw new IllegalArgumentException("Unsupported AgentRunBudget snapshot");
+        }
+        this.maxToolProposals = snapshot.maxToolProposals();
+        this.maxActualDispatches = snapshot.maxActualDispatches();
+        this.maxLlmDecisions = snapshot.maxLlmDecisions();
+        this.maxElapsedMs = snapshot.expiresAt() == null
+                ? 0L
+                : java.time.Instant.MAX.equals(snapshot.expiresAt())
+                ? Long.MAX_VALUE
+                : Math.max(0L, java.time.Duration.between(
+                        java.time.Instant.now(), snapshot.expiresAt()).toMillis());
+        this.startNanos = startNanos;
+        this.toolProposalsConsumed = Math.max(snapshot.toolProposalsConsumed(), 0);
+        this.actualDispatchesConsumed = Math.max(snapshot.actualDispatchesConsumed(), 0);
+        this.llmDecisionsConsumed = Math.max(snapshot.llmDecisionsConsumed(), 0);
+        if (snapshot.proposalIdentity() != null) {
+            this.proposalFingerprints.add(snapshot.proposalIdentity());
+        }
+    }
+
+    public synchronized AgentRunBudgetSnapshot snapshot(String proposalIdentity) {
+        java.time.Instant expiresAt = maxElapsedMs == Long.MAX_VALUE
+                ? java.time.Instant.MAX
+                : java.time.Instant.now().plusMillis(remainingElapsedMs());
+        return new AgentRunBudgetSnapshot(
+                AgentRunBudgetSnapshot.VERSION,
+                maxToolProposals,
+                maxActualDispatches,
+                maxLlmDecisions,
+                toolProposalsConsumed,
+                actualDispatchesConsumed,
+                llmDecisionsConsumed,
+                proposalIdentity,
+                expiresAt);
+    }
+
+    public static AgentRunBudget restore(AgentRunBudgetSnapshot snapshot, long startNanos) {
+        return new AgentRunBudget(snapshot, startNanos);
+    }
+
     /** 在 preflight 之前消耗一次工具提案预算；返回是否仍在预算内。 */
     public synchronized boolean consumeToolProposal() {
         if (elapsedExceeded()) {

@@ -15,7 +15,7 @@ import java.util.regex.Pattern;
  *
  * <p>This is the contract-side successor of the session-file and extension
  * semantics that previously lived as inconsistent rules across
- * {@link QueryPlanBuilder} and {@link TurnExecutionContractBuilder}. The
+ * task planner and {@link TurnExecutionContractBuilder}. The
  * session-file patterns are informed by the legacy keyword gate in
  * {@code AgentThinkingEngine.SESSION_FILE_REFERENCE} and the supported-extension
  * set in {@code FileTypeDetector}, but the legacy gate still runs independently
@@ -67,7 +67,7 @@ public class SourceReferenceClassifier {
      * live-web need. Currentness requires a temporal/qualifier word that signals the
      * user wants fresh data. "now" is excluded (too generic — "reset it now" is not a
      * web query). "today" alone is excluded from WEB precedence because an
-     * uploaded-file reference should win (see deriveSourceNeed precedence).
+     * uploaded-file reference should win when source hints conflict.
      */
     private static final Pattern CURRENTNESS = Pattern.compile(
             "(?i)\\b(?:latest|current|currently|newest|up\\s*to\\s*date|recent|news|today)\\b"
@@ -138,36 +138,6 @@ public class SourceReferenceClassifier {
         boolean comparison = COMPARISON.matcher(text).find();
         List<String> targets = extractComparisonOperands(text);
         return new SourceClassification(sessionFile, kb, currentness, comparison, targets);
-    }
-
-    /**
-     * Derive the dominant {@link SourceNeed} from a classification and the routing
-     * intent kind.
-     *
-     * <p>KB intent wins over session-file when both are present only if the user
-     * did NOT also name a file; when both are named it is MIXED. TOOL intent owns
-     * its own data acquisition, so it never derives a retrieval source need.</p>
-     */
-    public SourceNeed deriveSourceNeed(SourceClassification c, IntentKind intentKind) {
-        if (intentKind == IntentKind.TOOL) {
-            return SourceNeed.NONE;
-        }
-        boolean kb = c.knowledgeBase() || intentKind == IntentKind.KB;
-        if (kb && c.sessionFile()) {
-            return SourceNeed.MIXED;
-        }
-        if (kb) {
-            return SourceNeed.KB;
-        }
-        // Explicit uploaded-file reference wins over currentness: a concrete file is
-        // a stronger source signal than a temporal qualifier.
-        if (c.sessionFile()) {
-            return SourceNeed.FILE;
-        }
-        if (c.currentness()) {
-            return SourceNeed.WEB;
-        }
-        return SourceNeed.NONE;
     }
 
     /**

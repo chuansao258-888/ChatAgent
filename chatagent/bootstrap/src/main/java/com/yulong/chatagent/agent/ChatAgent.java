@@ -7,7 +7,6 @@ import com.yulong.chatagent.agent.runtime.AgentRunPolicy;
 import com.yulong.chatagent.agent.runtime.AgentRunPolicyProperties;
 import com.yulong.chatagent.agent.runtime.AgentRuntimeEngine;
 import com.yulong.chatagent.agent.runtime.CurrentChatSessionHolder;
-import com.yulong.chatagent.agent.runtime.CurrentIntentResolutionHolder;
 import com.yulong.chatagent.agent.runtime.CurrentTurnKnowledgeHitHolder;
 import com.yulong.chatagent.agent.runtime.CurrentTurnHolder;
 import com.yulong.chatagent.agent.runtime.CurrentTurnExecutionContractHolder;
@@ -246,7 +245,6 @@ public class ChatAgent {
         } finally {
             // Servlet/MQ 线程会被复用，ThreadLocal 不清理会把上一个用户的上下文泄漏给下一个请求。
             CurrentTurnKnowledgeHitHolder.clear();
-            CurrentIntentResolutionHolder.clear();
             CurrentTurnExecutionContractHolder.clear();
             CurrentTurnHolder.clear();
             CurrentChatSessionHolder.clear();

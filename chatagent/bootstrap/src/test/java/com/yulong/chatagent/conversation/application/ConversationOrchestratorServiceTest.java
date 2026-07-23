@@ -10,7 +10,7 @@ import com.yulong.chatagent.conversation.summary.ConversationTurnCompletionPubli
 import com.yulong.chatagent.exception.BizException;
 import com.yulong.chatagent.intent.application.ConversationTurnPreparationService;
 import com.yulong.chatagent.intent.application.IntentPolicyProperties;
-import com.yulong.chatagent.intent.application.IntentUnderstandingRequest;
+import com.yulong.chatagent.intent.application.RecentVisibleTurn;
 import com.yulong.chatagent.intent.application.TurnPreparationContext;
 import com.yulong.chatagent.intent.application.TurnPreparationContextAssembler;
 import com.yulong.chatagent.intent.application.TurnPreparationResult;
@@ -86,7 +86,7 @@ class ConversationOrchestratorServiceTest {
                         "what about it?", false)));
         when(assetResolver.resolveForSession("session-1")).thenReturn("PDF");
         when(preparationService.prepare(any(TurnPreparationContext.class)))
-                .thenReturn(TurnPreparationResult.passthrough());
+                .thenReturn(TurnPreparationResult.direct("prepared"));
         when(sessionRepository.findById("session-1"))
                 .thenReturn(ChatSessionDTO.builder().id("session-1").userId("user-1").build());
 
@@ -98,7 +98,7 @@ class ConversationOrchestratorServiceTest {
                 ArgumentCaptor.forClass(TurnPreparationContext.class);
         verify(preparationService).prepare(contextCaptor.capture());
         assertThat(contextCaptor.getValue().recentVisibleTurns())
-                .extracting(IntentUnderstandingRequest.RecentTurn::text)
+                .extracting(RecentVisibleTurn::text)
                 .containsExactly("visible question", "visible answer")
                 .doesNotContain("what about it?");
         assertThat(contextCaptor.getValue().sessionAssetSummary()).isEqualTo("PDF");

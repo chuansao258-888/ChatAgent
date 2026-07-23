@@ -16,14 +16,26 @@ public final class DescribedToolCallback implements ToolCallback {
 
     private final ToolCallback delegate;
     private final ToolExecutionDescriptor descriptor;
+    private final String ownerToolName;
 
     public DescribedToolCallback(ToolCallback delegate, ToolExecutionDescriptor descriptor) {
+        this(delegate, descriptor, descriptor == null ? null : descriptor.callbackName());
+    }
+
+    public DescribedToolCallback(ToolCallback delegate,
+                                 ToolExecutionDescriptor descriptor,
+                                 String ownerToolName) {
         this.delegate = Objects.requireNonNull(delegate, "delegate");
         this.descriptor = Objects.requireNonNull(descriptor, "descriptor");
+        this.ownerToolName = ownerToolName;
     }
 
     public ToolExecutionDescriptor descriptor() {
         return descriptor;
+    }
+
+    public String ownerToolName() {
+        return ownerToolName;
     }
 
     @Override

@@ -24,7 +24,7 @@ class TurnPreparationContextAssemblerTest {
         TurnPreparationContext context = assembler.assemble(
                 "agent", "session", "current input", "current", history, "assets");
 
-        assertThat(context.recentVisibleTurns()).extracting(IntentUnderstandingRequest.RecentTurn::text)
+        assertThat(context.recentVisibleTurns()).extracting(RecentVisibleTurn::text)
                 .containsExactly("visible question", "visible answer")
                 .doesNotContain("system prompt", "raw tool result", "current input");
     }
@@ -48,7 +48,7 @@ class TurnPreparationContextAssemblerTest {
                 "agent", "session", "next", "current", history, null);
 
         assertThat(context.contextTruncated()).isTrue();
-        assertThat(context.recentVisibleTurns()).extracting(IntentUnderstandingRequest.RecentTurn::text)
+        assertThat(context.recentVisibleTurns()).extracting(RecentVisibleTurn::text)
                 .doesNotContain("old-old", "old-answer");
         assertThat(context.recentVisibleTurns().stream().mapToInt(turn -> turn.text().length()).sum())
                 .isLessThanOrEqualTo(12);

@@ -2,7 +2,6 @@ package com.yulong.chatagent.intent.application;
 
 import com.yulong.chatagent.agent.runtime.contract.ActionRisk;
 import com.yulong.chatagent.agent.runtime.contract.IntentLabel;
-import com.yulong.chatagent.agent.runtime.contract.SourceNeed;
 import com.yulong.chatagent.agent.runtime.contract.SourceReferenceClassifier;
 import com.yulong.chatagent.agent.runtime.contract.TimeSensitivity;
 import org.springframework.stereotype.Component;
@@ -143,24 +142,6 @@ public class IntentSignalAnalyzer {
             return "";
         }
         return TOPIC_SWITCH.matcher(text.trim()).replaceFirst("").trim();
-    }
-
-    public SourceNeed deriveSourceNeed(IntentTurnSignals signals,
-                                       com.yulong.chatagent.intent.model.IntentKind kind) {
-        return sourceReferenceClassifier.deriveSourceNeed(signals.sourceClassification(), kind);
-    }
-
-    public SourceNeed deriveSourceNeed(IntentTurnSignals signals,
-                                       com.yulong.chatagent.intent.model.IntentKind kind,
-                                       IntentRouteOutcome outcome) {
-        if (outcome == IntentRouteOutcome.GENERAL_CHAT
-                && signals.generalConversation()
-                && !signals.explicitWebReference()
-                && !signals.sourceClassification().sessionFile()
-                && !signals.sourceClassification().knowledgeBase()) {
-            return SourceNeed.NONE;
-        }
-        return deriveSourceNeed(signals, kind);
     }
 
     private ActionRisk deriveRisk(String normalized) {

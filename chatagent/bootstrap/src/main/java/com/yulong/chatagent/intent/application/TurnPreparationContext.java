@@ -7,7 +7,7 @@ public record TurnPreparationContext(
         String agentId,
         String sessionId,
         String userInput,
-        List<IntentUnderstandingRequest.RecentTurn> recentVisibleTurns,
+        List<RecentVisibleTurn> recentVisibleTurns,
         boolean contextAvailable,
         boolean contextTruncated,
         String sessionAssetSummary

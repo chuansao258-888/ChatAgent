@@ -33,10 +33,10 @@ public class TurnPreparationContextAssembler {
         List<ChatMessageDTO> visible = visibleCompletedHistory(recentHistory, currentUserMessageId);
         int maximumTurns = properties.boundedRecentContextTurns();
         Set<String> retainedTurnKeys = newestTurnKeys(visible, maximumTurns);
-        List<IntentUnderstandingRequest.RecentTurn> retained = new ArrayList<>();
+        List<RecentVisibleTurn> retained = new ArrayList<>();
         for (ChatMessageDTO message : visible) {
             if (retainedTurnKeys.contains(turnKey(message))) {
-                retained.add(new IntentUnderstandingRequest.RecentTurn(
+                retained.add(new RecentVisibleTurn(
                         message.getRole().getRole(), message.getContent().trim()));
             }
         }
@@ -90,7 +90,7 @@ public class TurnPreparationContextAssembler {
         return new LinkedHashSet<>(orderedKeys.subList(start, orderedKeys.size()));
     }
 
-    private BoundedTurns boundCharacters(List<IntentUnderstandingRequest.RecentTurn> turns, int maximumChars) {
+    private BoundedTurns boundCharacters(List<RecentVisibleTurn> turns, int maximumChars) {
         if (turns.isEmpty() || maximumChars <= 0) {
             return new BoundedTurns(List.of(), !turns.isEmpty());
         }
@@ -98,15 +98,15 @@ public class TurnPreparationContextAssembler {
         if (total <= maximumChars) {
             return new BoundedTurns(List.copyOf(turns), false);
         }
-        List<IntentUnderstandingRequest.RecentTurn> newest = new ArrayList<>();
+        List<RecentVisibleTurn> newest = new ArrayList<>();
         int remaining = maximumChars;
         for (int i = turns.size() - 1; i >= 0 && remaining > 0; i--) {
-            IntentUnderstandingRequest.RecentTurn turn = turns.get(i);
+            RecentVisibleTurn turn = turns.get(i);
             String text = turn.text();
             if (text.length() > remaining) {
                 text = text.substring(text.length() - remaining);
             }
-            newest.add(0, new IntentUnderstandingRequest.RecentTurn(turn.role(), text));
+            newest.add(0, new RecentVisibleTurn(turn.role(), text));
             remaining -= text.length();
         }
         return new BoundedTurns(List.copyOf(newest), true);
@@ -126,6 +126,6 @@ public class TurnPreparationContextAssembler {
         return "message:" + message.getId();
     }
 
-    private record BoundedTurns(List<IntentUnderstandingRequest.RecentTurn> turns, boolean truncated) {
+    private record BoundedTurns(List<RecentVisibleTurn> turns, boolean truncated) {
     }
 }

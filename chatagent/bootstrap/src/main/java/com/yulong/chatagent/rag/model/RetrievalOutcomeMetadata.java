@@ -1,6 +1,5 @@
 package com.yulong.chatagent.rag.model;
 
-import com.yulong.chatagent.agent.runtime.contract.RetrievalMode;
 import com.yulong.chatagent.agent.runtime.contract.RetrievalSource;
 import com.yulong.chatagent.agent.runtime.contract.TurnExecutionContract;
 import com.yulong.chatagent.intent.model.IntentKind;
@@ -29,8 +28,10 @@ public record RetrievalOutcomeMetadata(
     public static RetrievalOutcomeMetadata merge(RetrievalOutcomeMetadata previous,
                                                  RetrievalExecutionResult result,
                                                  TurnExecutionContract contract) {
-        boolean required = contract != null && contract.retrieval() != null
-                && contract.retrieval().mode() == RetrievalMode.REQUIRED_BEFORE_ANSWER;
+        boolean required = contract != null && contract.taskPlan().tasks().stream()
+                .flatMap(task -> task.evidenceRequests().stream())
+                .anyMatch(request -> request.source()
+                        != com.yulong.chatagent.agent.runtime.contract.EvidenceSource.WEB);
         String coarse = coarseOutcome(result.outcome(), required);
         LinkedHashSet<RetrievalSource> sources = new LinkedHashSet<>();
         if (previous != null) {
@@ -44,16 +45,20 @@ public record RetrievalOutcomeMetadata(
                 : higherDetail(previous.retrievalOutcomeDetail(), result.outcome());
         return new RetrievalOutcomeMetadata(
                 contract == null ? null : contract.version(),
-                contract == null || contract.intent() == null ? null : contract.intent().kind(),
+                contract == null ? null : contract.taskPlan().tasks().stream()
+                        .map(task -> task.governanceBinding())
+                        .filter(java.util.Objects::nonNull)
+                        .map(binding -> binding.nodeKind())
+                        .filter(java.util.Objects::nonNull)
+                        .findFirst().orElse(null),
                 required,
-                contract == null || contract.retrieval() == null
-                        ? result.requestedSource() : contract.retrieval().source(),
+                result.requestedSource(),
                 List.copyOf(sources),
                 mergedCoarse,
                 detail,
                 (previous != null && previous.policyFallbackApplied()) || result.policyFallbackApplied(),
-                contract != null && contract.retrieval() != null
-                        && contract.retrieval().citationRequired(),
+                contract != null && contract.answer() != null
+                        && contract.answer().citationRequired(),
                 (previous == null ? 0 : previous.hitCount())
                         + ((result.outcome() == RetrievalExecutionOutcome.HIT
                         || result.outcome() == RetrievalExecutionOutcome.FALLBACK_HIT)

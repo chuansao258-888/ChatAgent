@@ -191,8 +191,10 @@ class AgentRunTaskListenerCapacityWaitTest {
 
     private Message buildMessage(Instant capacityWaitStartedAt, Instant capacityWaitLastNotifiedAt) throws Exception {
         AgentRunTaskPayload payload = new AgentRunTaskPayload(
+                AgentRunTaskPayload.SCHEMA_VERSION,
                 "agent-1", "session-1", "turn-1", 1L, "msg-1",
-                "hello", 3, null, "rewritten", "user-1", false
+                "hello", 3, "user-1", false,
+                com.yulong.chatagent.agent.runtime.contract.ContractTestSupport.contract("hello")
         );
         MqMessageIdentity identity = new MqMessageIdentity(
                 "event-1", "turn-1", "trace-1", "agent.run", "session-1",

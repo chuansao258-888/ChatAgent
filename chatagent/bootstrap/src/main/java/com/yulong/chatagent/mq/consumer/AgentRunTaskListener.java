@@ -14,6 +14,7 @@ import com.yulong.chatagent.mq.config.ChatAgentMqProperties;
 import com.yulong.chatagent.mq.lock.DistributedLockManager;
 import com.yulong.chatagent.mq.lock.LockWatchdog;
 import com.yulong.chatagent.mq.outbox.event.AgentRunTaskPayload;
+import com.yulong.chatagent.agent.runtime.contract.TurnExecutionContract;
 import com.yulong.chatagent.mq.support.MqMessageIdentity;
 import com.yulong.chatagent.mq.support.RabbitMqMessagePublisher;
 import com.yulong.chatagent.ratelimit.RateLimitProperties;
@@ -150,7 +151,19 @@ public class AgentRunTaskListener extends AbstractRetryingMqConsumer<AgentRunTas
     @Override
     protected AgentRunTaskPayload deserializePayload(Message message) throws Exception {
         JsonNode root = objectMapper.readTree(message.getBody());
-        if (root != null && root.isObject() && root.has("executionMode")) {
+        if (root == null || !root.isObject()) {
+            throw new StaleAgentRunPayloadException(null);
+        }
+        boolean retired = root.has("executionMode")
+                || root.has("intentResolution")
+                || root.has("rewrittenInput");
+        boolean wrongVersion = !root.has("schemaVersion")
+                || !root.get("schemaVersion").canConvertToInt()
+                || root.get("schemaVersion").asInt() != AgentRunTaskPayload.SCHEMA_VERSION
+                || !root.has("executionContract")
+                || !TurnExecutionContract.VERSION.equals(
+                        root.path("executionContract").path("version").asText(null));
+        if (retired || wrongVersion) {
             AgentRunTaskPayload parsedPayload = parseRetiredPayload((ObjectNode) root);
             throw new StaleAgentRunPayloadException(safeSettlementPayload(parsedPayload));
         }
@@ -159,7 +172,9 @@ public class AgentRunTaskListener extends AbstractRetryingMqConsumer<AgentRunTas
 
     private AgentRunTaskPayload parseRetiredPayload(ObjectNode root) {
         ObjectNode currentContractFields = root.deepCopy();
-        currentContractFields.remove("executionMode");
+        currentContractFields.remove(java.util.List.of(
+                "executionMode", "intentResolution", "rewrittenInput"));
+        currentContractFields.put("schemaVersion", AgentRunTaskPayload.SCHEMA_VERSION);
         try {
             return objectMapper.treeToValue(currentContractFields, AgentRunTaskPayload.class);
         } catch (Exception exception) {
@@ -302,7 +317,7 @@ public class AgentRunTaskListener extends AbstractRetryingMqConsumer<AgentRunTas
         private final AgentRunTaskPayload payload;
 
         private StaleAgentRunPayloadException(AgentRunTaskPayload payload) {
-            super("STALE_AGENT_RUN_PAYLOAD: payload field 'executionMode' is retired");
+            super("STALE_AGENT_RUN_PAYLOAD: schema v2 and contract v2 are required");
             this.payload = payload;
         }
 

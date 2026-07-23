@@ -2,89 +2,72 @@ package com.yulong.chatagent.agent;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.yulong.chatagent.agent.runtime.contract.QuerySpec;
-import com.yulong.chatagent.agent.runtime.contract.RetrievalRoutePlan;
-import com.yulong.chatagent.agent.runtime.contract.RetrievalSource;
+import com.yulong.chatagent.agent.runtime.contract.EvidenceRequest;
+import com.yulong.chatagent.agent.runtime.contract.EvidenceRequestStatus;
+import com.yulong.chatagent.agent.runtime.contract.EvidenceSource;
 import com.yulong.chatagent.agent.runtime.contract.TurnExecutionContract;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.util.StringUtils;
 
-import java.util.ArrayList;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.UUID;
 
-/** Plans deterministic contract-authorized retrieval calls for both runtime modes. */
+/** Creates deterministic calls for pending planned RAG evidence requests. */
 public final class RetrievalToolCallPlanner {
 
     public static final String TOOL_NAME = "SessionFileSearchTool";
     private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
 
     public List<AssistantMessage.ToolCall> plan(TurnExecutionContract contract,
+                                                String turnId,
+                                                String currentTaskId,
                                                 String fallbackQuery,
                                                 int maxToolCalls) {
-        List<Request> requests = requests(contract, fallbackQuery);
-        if (requests.size() > Math.max(maxToolCalls, 1)) {
-            throw new IllegalStateException(
-                    "Contract retrieval routes exceed the per-step tool-call budget");
+        if (contract == null) {
+            return List.of(toToolCall(turnId, "legacy:E1", fallbackQuery, null));
         }
-        return requests.stream().map(this::toToolCall).toList();
-    }
-
-    private List<Request> requests(TurnExecutionContract contract, String fallbackQuery) {
-        if (contract == null || contract.queryPlan() == null) {
-            return List.of(new Request(fallbackQuery, null));
-        }
-        if (contract.retrieval() != null && !contract.retrieval().routes().isEmpty()) {
-            List<QuerySpec> specs = contract.queryPlan().queries();
-            List<Request> requests = new ArrayList<>();
-            for (RetrievalRoutePlan route : contract.retrieval().routes()) {
-                if (route.queryIndex() < 0 || route.queryIndex() >= specs.size()) {
-                    throw new IllegalStateException("Contract retrieval route references an invalid query");
-                }
-                QuerySpec spec = specs.get(route.queryIndex());
-                if (spec == null || !isRagSource(spec.source()) || spec.source() != route.source()
-                        || !StringUtils.hasText(spec.text())) {
-                    throw new IllegalStateException("Contract retrieval route does not match its query plan");
-                }
-                requests.add(new Request(spec.text().trim(), route.key()));
-            }
-            if (!requests.isEmpty()) {
-                return List.copyOf(requests);
-            }
-        }
-        List<Request> planned = contract.queryPlan().queries().stream()
-                .filter(Objects::nonNull)
-                .filter(query -> isRagSource(query.source()))
-                .filter(query -> StringUtils.hasText(query.text()))
-                .map(query -> new Request(query.text().trim(), null))
+        List<EvidenceRequest> pending = contract.taskPlan().tasks().stream()
+                .filter(task -> task.taskId().equals(currentTaskId))
+                .flatMap(task -> task.evidenceRequests().stream())
+                .filter(request -> request.initialStatus() == EvidenceRequestStatus.PENDING)
+                .filter(request -> request.source() == EvidenceSource.KNOWLEDGE_BASE
+                        || request.source() == EvidenceSource.SESSION_FILE)
+                .limit(Math.max(maxToolCalls, 1))
                 .toList();
-        return planned.isEmpty() ? List.of(new Request(fallbackQuery, null)) : planned;
+        return pending.stream()
+                .map(request -> toToolCall(
+                        turnId,
+                        request.evidenceRequestId(),
+                        request.query(),
+                        request.evidenceRequestId()))
+                .toList();
     }
 
-    private AssistantMessage.ToolCall toToolCall(Request request) {
+    private AssistantMessage.ToolCall toToolCall(String turnId,
+                                                 String requestId,
+                                                 String query,
+                                                 String routeKey) {
+        if (!StringUtils.hasText(query)) {
+            throw new IllegalStateException("Planned evidence query must not be blank");
+        }
         try {
-            Map<String, String> values = StringUtils.hasText(request.routeKey())
-                    ? Map.of("query", request.query(), "routeKey", request.routeKey())
-                    : Map.of("query", request.query());
+            Map<String, String> values = StringUtils.hasText(routeKey)
+                    ? Map.of("query", query.trim(), "routeKey", routeKey)
+                    : Map.of("query", query.trim());
             return new AssistantMessage.ToolCall(
-                    "session-file-" + UUID.randomUUID(),
+                    deterministicId(turnId, requestId),
                     "function",
                     TOOL_NAME,
                     OBJECT_MAPPER.writeValueAsString(values));
         } catch (JsonProcessingException exception) {
-            throw new IllegalStateException("Unable to serialize mandatory retrieval query", exception);
+            throw new IllegalStateException("Unable to serialize planned evidence query", exception);
         }
     }
 
-    private boolean isRagSource(RetrievalSource source) {
-        return source == RetrievalSource.SESSION_FILES
-                || source == RetrievalSource.INTENT_KB
-                || source == RetrievalSource.AGENT_DEFAULT_KB
-                || source == RetrievalSource.MIXED_SESSION_AND_KB;
-    }
-
-    private record Request(String query, String routeKey) {
+    static String deterministicId(String turnId, String requestId) {
+        String identity = String.valueOf(turnId) + "|" + TurnExecutionContract.VERSION + "|" + requestId;
+        return "planned-" + UUID.nameUUIDFromBytes(identity.getBytes(StandardCharsets.UTF_8));
     }
 }

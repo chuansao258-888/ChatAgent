@@ -193,7 +193,8 @@ public class AgentToolExecutionEngine {
         }
         return new ToolDispatchContext(sessionId, ctx.turnId(), ctx.approvalPort(),
                 ctx.ledgerPort(), ctx.budget(), ctx.descriptorResolver(),
-                ctx.approvedProposal(), ctx.policyVersion(), ctx.contractVersion());
+                ctx.approvedProposal(), ctx.policyVersion(), ctx.contractVersion(),
+                ctx.currentTaskId(), ctx.currentTaskIndex(), ctx.continuation());
     }
 
     private static String stopReason(ToolResponseMessage response) {

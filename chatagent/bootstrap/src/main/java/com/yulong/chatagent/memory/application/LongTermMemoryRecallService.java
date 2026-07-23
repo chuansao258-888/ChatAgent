@@ -70,7 +70,7 @@ public class LongTermMemoryRecallService {
      * Recalls relevant long-term memories for the user in the given session.
      *
      * @param sessionId the current chat session
-     * @param query     the query text (typically rewrittenInput, falling back to latest user message)
+     * @param query     the task query text
      * @return formatted memory text, or empty string if no memories found or recall is unavailable
      */
     public String recall(String sessionId, String query) {

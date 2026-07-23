@@ -1,15 +1,12 @@
 package com.yulong.chatagent.rag;
 
-import com.yulong.chatagent.agent.port.AgentKnowledgeBaseRepository;
+import com.yulong.chatagent.agent.application.AgentKnowledgeBaseScopeResolver;
 import com.yulong.chatagent.agent.runtime.contract.RetrievalFallbackPolicy;
 import com.yulong.chatagent.agent.runtime.contract.RetrievalMode;
 import com.yulong.chatagent.agent.runtime.contract.RetrievalPlan;
 import com.yulong.chatagent.agent.runtime.contract.RetrievalSource;
 import com.yulong.chatagent.conversation.port.ChatSessionRepository;
 import com.yulong.chatagent.file.port.ChatSessionFileRepository;
-import com.yulong.chatagent.intent.application.IntentResolution;
-import com.yulong.chatagent.intent.model.IntentKind;
-import com.yulong.chatagent.intent.model.ScopePolicy;
 import com.yulong.chatagent.knowledge.port.KnowledgeBaseRepository;
 import com.yulong.chatagent.rag.model.RagSourceType;
 import com.yulong.chatagent.rag.model.RetrievalExecutionResult;
@@ -51,7 +48,7 @@ public class SearchScopeResolver {
 
     private final ChatSessionRepository chatSessionRepository;
     private final ChatSessionFileRepository chatSessionFileRepository;
-    private final AgentKnowledgeBaseRepository agentKnowledgeBaseRepository;
+    private final AgentKnowledgeBaseScopeResolver agentKnowledgeBaseScopeResolver;
     private final KnowledgeBaseRepository knowledgeBaseRepository;
     private final SessionFileSimilaritySearcher sessionFileSimilaritySearcher;
     private final KnowledgeBaseSimilaritySearcher knowledgeBaseSimilaritySearcher;
@@ -64,7 +61,7 @@ public class SearchScopeResolver {
 
     public SearchScopeResolver(ChatSessionRepository chatSessionRepository,
                                ChatSessionFileRepository chatSessionFileRepository,
-                               AgentKnowledgeBaseRepository agentKnowledgeBaseRepository,
+                               AgentKnowledgeBaseScopeResolver agentKnowledgeBaseScopeResolver,
                                KnowledgeBaseRepository knowledgeBaseRepository,
                                SessionFileSimilaritySearcher sessionFileSimilaritySearcher,
                                KnowledgeBaseSimilaritySearcher knowledgeBaseSimilaritySearcher,
@@ -76,7 +73,7 @@ public class SearchScopeResolver {
                                ObjectProvider<MeterRegistry> meterRegistryProvider) {
         this.chatSessionRepository = chatSessionRepository;
         this.chatSessionFileRepository = chatSessionFileRepository;
-        this.agentKnowledgeBaseRepository = agentKnowledgeBaseRepository;
+        this.agentKnowledgeBaseScopeResolver = agentKnowledgeBaseScopeResolver;
         this.knowledgeBaseRepository = knowledgeBaseRepository;
         this.sessionFileSimilaritySearcher = sessionFileSimilaritySearcher;
         this.knowledgeBaseSimilaritySearcher = knowledgeBaseSimilaritySearcher;
@@ -86,42 +83,6 @@ public class SearchScopeResolver {
         this.candidateK = candidateK;
         this.rrfK = rrfK;
         this.meterRegistry = meterRegistryProvider.getIfAvailable();
-    }
-
-    public List<RetrievalHit> searchBySession(String chatSessionId, String queryText) {
-        // 没有意图上下文的兼容入口：查当前会话文件 + Agent 默认绑定知识库。
-        return searchBySession(chatSessionId, queryText, null, null, null);
-    }
-
-    public List<RetrievalHit> searchBySession(String chatSessionId,
-                                              String queryText,
-                                              IntentResolution intentResolution) {
-        return searchBySession(chatSessionId, queryText, intentResolution, null, null);
-    }
-
-    public List<RetrievalHit> searchBySession(String chatSessionId,
-                                              String queryText,
-                                              IntentResolution intentResolution,
-                                              RetrievalPlan retrievalPlan,
-                                              RetrievalSource querySource) {
-        if (!StringUtils.hasText(chatSessionId) || !StringUtils.hasText(queryText)) {
-            // sessionId 或 query 为空时无法构造可靠检索范围，直接返回空结果。
-            return List.of();
-        }
-
-        long startMs = System.currentTimeMillis();
-        try {
-            if (retrievalPlan == null) {
-                return executeLegacySearch(chatSessionId, queryText, intentResolution);
-            }
-            // Compatibility entry used by the current tool path. It preserves
-            // the legacy List return type and exception propagation until the
-            // caller is migrated to searchByContract(...).
-            return executeContractSearch(chatSessionId, queryText, retrievalPlan, querySource).hits();
-        } finally {
-            long durationMs = System.currentTimeMillis() - startMs;
-            recordTimer("chatagent.rag.retrieval.latency", durationMs);
-        }
     }
 
     /**
@@ -159,23 +120,6 @@ public class SearchScopeResolver {
             long durationMs = System.currentTimeMillis() - startMs;
             recordTimer("chatagent.rag.retrieval.latency", durationMs);
         }
-    }
-
-    private List<RetrievalHit> executeLegacySearch(String chatSessionId,
-                                                   String queryText,
-                                                   IntentResolution intentResolution) {
-        ChatSessionDTO chatSession = chatSessionRepository.findById(chatSessionId);
-        if (chatSession == null) {
-            return List.of();
-        }
-
-        List<MilvusSearchHit> sessionHits = sessionFileSimilaritySearcher.searchCandidateHitsBySessionFileIds(
-                resolveSessionFileIds(chatSessionId), queryText);
-        List<MilvusSearchHit> knowledgeBaseHits = resolveKnowledgeHits(chatSession, queryText, intentResolution);
-        return rerankAndLimit(
-                queryText,
-                fuseHits(knowledgeBaseHits, false, sessionHits, false)
-        ).hits();
     }
 
     private RetrievalSource effectiveSource(RetrievalPlan plan, RetrievalSource querySource) {
@@ -342,41 +286,7 @@ public class SearchScopeResolver {
             return List.of();
         }
         // Agent 绑定的知识库是默认 KB 检索池；再经过 active 过滤，避免查到禁用/删除的知识库。
-        List<String> candidateIds = agentKnowledgeBaseRepository.findKnowledgeBaseIdsByAgentId(agentId);
-        return knowledgeBaseRepository.filterActiveIds(candidateIds);
-    }
-
-    private List<MilvusSearchHit> resolveKnowledgeHits(ChatSessionDTO chatSession,
-                                                       String queryText,
-                                                       IntentResolution intentResolution) {
-        List<String> agentKnowledgeBaseIds = resolveKnowledgeBaseIds(chatSession.getAgentId());
-        if (intentResolution == null) {
-            // 没有意图路由时，按 Agent 的默认知识库池检索。
-            return knowledgeBaseSimilaritySearcher.searchCandidateHitsByKnowledgeBaseIds(agentKnowledgeBaseIds, queryText);
-        }
-        if (intentResolution.kind() != IntentKind.KB) {
-            // 非 KB 意图不查知识库，避免普通聊天/工具任务被无关知识库污染。
-            // 会话附件仍然会在 searchBySession 主流程中单独检索。
-            return List.of();
-        }
-
-        // KB 意图下优先查意图路由命中的 scoped KB。
-        // scopedKbIds 也要做 active 过滤，避免路由结果引用到已禁用知识库。
-        List<String> scopedKnowledgeBaseIds = knowledgeBaseRepository.filterActiveIds(intentResolution.scopedKbIds());
-        List<MilvusSearchHit> scopedHits = knowledgeBaseSimilaritySearcher.searchCandidateHitsByKnowledgeBaseIds(scopedKnowledgeBaseIds, queryText);
-        if (!scopedHits.isEmpty()) {
-            return scopedHits;
-        }
-        if (intentResolution.scopePolicy() != ScopePolicy.FALLBACK_ALLOWED) {
-            // 如果策略不允许 fallback，scoped KB 没结果就返回空，严格遵守意图边界。
-            return List.of();
-        }
-
-        // fallback 只查 Agent 默认池里“非 scoped”的知识库，避免重复查同一批 KB。
-        List<String> fallbackKnowledgeBaseIds = agentKnowledgeBaseIds.stream()
-                .filter(id -> !scopedKnowledgeBaseIds.contains(id))
-                .toList();
-        return knowledgeBaseSimilaritySearcher.searchCandidateHitsByKnowledgeBaseIds(fallbackKnowledgeBaseIds, queryText);
+        return agentKnowledgeBaseScopeResolver.resolveActiveIds(agentId);
     }
 
     private List<ScopedHit> fuseHits(List<MilvusSearchHit> knowledgeBaseHits,

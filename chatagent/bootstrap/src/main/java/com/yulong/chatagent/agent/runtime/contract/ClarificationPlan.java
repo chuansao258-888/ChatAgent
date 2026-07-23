@@ -3,8 +3,8 @@ package com.yulong.chatagent.agent.runtime.contract;
 /**
  * Clarification policy for the turn.
  *
- * <p>Phase 1 always produces a non-blocking {@code NONE} plan. Phase 4 will
- * populate route-choice and execution-clarification plans.</p>
+ * <p>The v2 task planner uses this turn-level view for the earliest blocking
+ * task; task-scoped pending state remains authoritative for continuation.</p>
  *
  * @param kind          clarification category
  * @param blocking      whether the turn is blocked until the user clarifies

@@ -2,7 +2,6 @@ package com.yulong.chatagent.agent;
 
 import com.yulong.chatagent.agent.prompt.PromptConstants;
 import com.yulong.chatagent.agent.prompt.PromptLoader;
-import com.yulong.chatagent.intent.application.IntentResolution;
 import com.yulong.chatagent.agent.runtime.AgentDefinition;
 import com.yulong.chatagent.agent.runtime.AgentDefinitionLoader;
 import com.yulong.chatagent.agent.runtime.AgentMemoryLoader;
@@ -67,33 +66,8 @@ public class DefaultAgentRuntimeContextLoader implements AgentRuntimeContextLoad
     }
 
     @Override
-    public AgentRuntimeContext load(String agentId, String chatSessionId) {
-        return load(agentId, chatSessionId, null, null);
-    }
-
-    @Override
     public AgentRuntimeContext load(String agentId,
                                     String chatSessionId,
-                                    IntentResolution intentResolution,
-                                    String rewrittenInput) {
-        return load(agentId, chatSessionId, intentResolution, rewrittenInput, null);
-    }
-
-    @Override
-    public AgentRuntimeContext load(String agentId,
-                                    String chatSessionId,
-                                    IntentResolution intentResolution,
-                                    String rewrittenInput,
-                                    String currentUserInput) {
-        return load(agentId, chatSessionId, intentResolution, rewrittenInput,
-                currentUserInput, null);
-    }
-
-    @Override
-    public AgentRuntimeContext load(String agentId,
-                                    String chatSessionId,
-                                    IntentResolution intentResolution,
-                                    String rewrittenInput,
                                     String currentUserInput,
                                     TurnExecutionContract executionContract) {
         // 1. 读取静态 Agent 配置，包括系统提示词、工具 allowlist 和 chatOptions。
@@ -105,28 +79,25 @@ public class DefaultAgentRuntimeContextLoader implements AgentRuntimeContextLoad
         String sessionFileSummary = sessionFileSummaryResolver.resolve(agentConfig, chatSessionId);
         String sessionSummary = sessionSummaryResolver.resolve(chatSessionId);
         // 3. 工具列表要结合 Agent 配置和意图结果动态收窄，避免模型看到不该使用的工具。
-        List<ToolCallback> toolCallbacks = executionContract == null
-                ? agentToolCallbackFactory.create(agentConfig, intentResolution)
-                : agentToolCallbackFactory.create(agentConfig, intentResolution, executionContract);
+        List<ToolCallback> toolCallbacks =
+                agentToolCallbackFactory.createCatalog(agentConfig, executionContract);
         toolCallbacks = filterUnavailableSessionFileSearchTool(
                 chatSessionId, sessionFileSummary, toolCallbacks, executionContract);
 
         // 3.5 L3 recall: embed query, search user memories, format for prompt injection.
-        String query = resolveQuery(rewrittenInput, memory);
+        String query = resolveQuery(currentUserInput, memory);
         String relevantLongTermMemories = longTermMemoryRecallService.recall(chatSessionId, query);
 
         // 4. 系统提示词是最终喂给模型的"运行合同"，包含身份、历史摘要、意图边界和工具策略。
         String resolvedSystemPrompt = buildSystemPrompt(
                 agentConfig.getSystemPrompt(),
                 sessionSummary,
-                intentResolution,
-                rewrittenInput,
                 memory,
                 sessionFileSummary,
                 relevantLongTermMemories,
                 toolCallbacks
         );
-        logResolvedPrompt(intentResolution, resolvedSystemPrompt);
+        logResolvedPrompt(executionContract, resolvedSystemPrompt);
 
         return new AgentRuntimeContext(
                 agentConfig.getId(),
@@ -169,8 +140,6 @@ public class DefaultAgentRuntimeContextLoader implements AgentRuntimeContextLoad
 
     private String buildSystemPrompt(String baseSystemPrompt,
                                      String sessionSummary,
-                                     IntentResolution intentResolution,
-                                     String rewrittenInput,
                                      List<Message> memory,
                                      String sessionFileSummary,
                                      String relevantLongTermMemories,
@@ -192,28 +161,7 @@ public class DefaultAgentRuntimeContextLoader implements AgentRuntimeContextLoad
                     .append(sessionSummary).append("\n\n");
         }
 
-        // 3. 意图路由上下文：把本轮意图、知识库范围和工具范围显式写进系统提示词。
-        if (intentResolution != null) {
-            boolean hasScopedKnowledgeBases = !intentResolution.scopedKbIds().isEmpty();
-            boolean hasNarrowedTools = !intentResolution.allowedTools().isEmpty();
-            builder.append("[Intent Routing Context]\n")
-                    .append("- Intent kind: ").append(intentResolution.kind()).append("\n");
-            if (StringUtils.hasText(intentResolution.pathLabel())) {
-                builder.append("- Intent path: ").append(intentResolution.pathLabel()).append("\n");
-            }
-            if (hasScopedKnowledgeBases) {
-                builder.append("- Scoped knowledge bases: ").append(intentResolution.scopedKbIds()).append("\n");
-            }
-            if (hasNarrowedTools) {
-                builder.append("- Intent-narrowed tools: ").append(intentResolution.allowedTools()).append("\n");
-            }
-            if (StringUtils.hasText(rewrittenInput)) {
-                builder.append("- Search hint: ").append(rewrittenInput).append("\n");
-            }
-            appendIntentBoundaryInstructions(builder, hasScopedKnowledgeBases, hasNarrowedTools);
-        }
-
-        // 4. 会话上下文：附件摘要让模型知道"当前会话有什么材料"。
+        // 3. 会话上下文：附件摘要让模型知道"当前会话有什么材料"。
         builder.append("[Session Context]\n");
         if (StringUtils.hasText(sessionFileSummary)) {
             builder.append("- Assets: ").append(sessionFileSummary).append("\n");
@@ -280,8 +228,10 @@ public class DefaultAgentRuntimeContextLoader implements AgentRuntimeContextLoad
 
     private boolean requiresRetrieval(TurnExecutionContract contract) {
         return contract != null
-                && contract.retrieval() != null
-                && contract.retrieval().mode() == RetrievalMode.REQUIRED_BEFORE_ANSWER;
+                && contract.taskPlan().tasks().stream()
+                .flatMap(task -> task.evidenceRequests().stream())
+                .anyMatch(request -> request.source()
+                        != com.yulong.chatagent.agent.runtime.contract.EvidenceSource.WEB);
     }
 
     private boolean hasRetrievableSessionAssets(String sessionFileSummary) {
@@ -293,9 +243,9 @@ public class DefaultAgentRuntimeContextLoader implements AgentRuntimeContextLoad
                 || normalized.contains("bound knowledge bases:");
     }
 
-    private String resolveQuery(String rewrittenInput, List<Message> memory) {
-        if (StringUtils.hasText(rewrittenInput)) {
-            return rewrittenInput;
+    private String resolveQuery(String currentUserInput, List<Message> memory) {
+        if (StringUtils.hasText(currentUserInput)) {
+            return currentUserInput;
         }
         if (memory == null || memory.isEmpty()) {
             return "";
@@ -396,15 +346,18 @@ public class DefaultAgentRuntimeContextLoader implements AgentRuntimeContextLoad
         }
     }
 
-    private void logResolvedPrompt(IntentResolution intentResolution, String resolvedSystemPrompt) {
+    private void logResolvedPrompt(TurnExecutionContract contract, String resolvedSystemPrompt) {
         if (!log.isDebugEnabled() || !StringUtils.hasText(resolvedSystemPrompt)) {
             return;
         }
-        boolean hasScopedKnowledgeBases = intentResolution != null && !intentResolution.scopedKbIds().isEmpty();
-        boolean hasNarrowedTools = intentResolution != null && !intentResolution.allowedTools().isEmpty();
+        boolean hasScopedKnowledgeBases = contract != null && contract.taskPlan().tasks().stream()
+                .anyMatch(task -> task.governanceBinding() != null
+                        && !task.governanceBinding().scopedKbIds().isEmpty());
+        boolean hasNarrowedTools = contract != null && contract.taskPlan().tasks().stream()
+                .anyMatch(task -> !task.toolPolicy().taskAllowedTools().isEmpty());
         boolean hasL3Memory = resolvedSystemPrompt.contains("[Relevant Long-Term Memory]");
         log.debug("Resolved system prompt: intentKind={}, scopedKb={}, narrowedTools={}, hasL3Memory={}, promptChars={}",
-                intentResolution == null ? "NONE" : intentResolution.kind(),
+                contract == null ? "NONE" : "TASK_PLAN_V2",
                 hasScopedKnowledgeBases,
                 hasNarrowedTools,
                 hasL3Memory,

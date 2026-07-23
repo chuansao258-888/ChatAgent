@@ -194,8 +194,6 @@ public class ConversationOrchestratorService {
                         turnContext.createdUserMessage().getChatMessageId(),
                         turnContext.request().getContent(),
                         turnContext.historySize(),
-                        preparationResult.intentResolution(),
-                        preparationResult.rewrittenInput(),
                         resolveSessionUserId(turnContext.request().getSessionId()),
                         preparationResult.executionContract()
                 )

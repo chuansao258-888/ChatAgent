@@ -1,7 +1,7 @@
 package com.yulong.chatagent.agent.runtime.contract;
 
 /**
- * The operation a {@link QueryPlan} is built to support.
+ * The normalized operation expressed by one source query.
  */
 public enum QueryOperation {
     /** Plain question answering. */

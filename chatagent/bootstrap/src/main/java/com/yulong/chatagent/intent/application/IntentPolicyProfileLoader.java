@@ -82,10 +82,10 @@ public class IntentPolicyProfileLoader {
             throw new IllegalStateException("Intent policy profile bindings are incomplete");
         }
         if (!profile.classifierModelId().equals(configuredClassifierModel)
-                || !StructuredIntentClassifier.PROMPT_VERSION.equals(profile.promptVersion())
+                || !IntentNodeRouteBinder.PROMPT_VERSION.equals(profile.promptVersion())
                 || !IntentCandidateGenerator.FEATURE_VERSION.equals(profile.featureVersion())
-                || Double.compare(profile.classifierTemperature(), StructuredIntentClassifier.TEMPERATURE) != 0
-                || profile.classifierMaxTokens() != StructuredIntentClassifier.MAX_TOKENS) {
+                || Double.compare(profile.classifierTemperature(), IntentNodeRouteBinder.TEMPERATURE) != 0
+                || profile.classifierMaxTokens() != IntentNodeRouteBinder.MAX_TOKENS) {
             throw new IllegalStateException("Intent policy profile does not match classifier runtime bindings");
         }
         if (profile.clarifyScore() < 0.0d

@@ -4,7 +4,6 @@ import com.yulong.chatagent.agent.AgentRunException;
 import com.yulong.chatagent.agent.AgentRunResult;
 import com.yulong.chatagent.agent.ChatAgent;
 import com.yulong.chatagent.agent.ChatAgentFactory;
-import com.yulong.chatagent.agent.runtime.CurrentIntentResolutionHolder;
 import com.yulong.chatagent.agent.runtime.CurrentTurnCitationHolder;
 import com.yulong.chatagent.support.chat.ChatModelAvailability;
 import com.yulong.chatagent.conversation.application.ChatMessageFacadeService;
@@ -46,16 +45,16 @@ public class ChatEventProcessor {
     public void process(ChatEvent event) {
         try {
             // 这里开始已经脱离用户请求线程，必须从事件中恢复本轮运行所需的全部上下文。
-            log.info("Dispatching chat event: agentId={}, sessionId={}, userMessageId={}, recentHistorySize={}, intentKind={}",
+            log.info("Dispatching chat event: agentId={}, sessionId={}, userMessageId={}, recentHistorySize={}, taskCount={}",
                     event.getAgentId(), event.getSessionId(), event.getChatMessageId(), event.getRecentHistorySize(),
-                    event.getIntentResolution() == null ? "DEFAULT" : event.getIntentResolution().kind());
+                    event.getExecutionContract() == null ? 0
+                            : event.getExecutionContract().taskPlan().tasks().size());
             // Enforcement is selected later by ChatAgentFactory; this log records transport only.
             if (event.getExecutionContract() != null) {
-                log.debug("Turn contract present: version={}, primaryIntent={}, sourceNeed={}, retrievalMode={}",
+                log.debug("Turn contract present: version={}, taskCount={}, blockingClarification={}",
                         event.getExecutionContract().version(),
-                        event.getExecutionContract().analysis().primaryIntent(),
-                        event.getExecutionContract().analysis().sourceNeed(),
-                        event.getExecutionContract().retrieval().mode());
+                        event.getExecutionContract().taskPlan().tasks().size(),
+                        event.getExecutionContract().clarification().blocking());
             }
 
             if (!chatModelAvailability.hasConfiguredProvider()) {
@@ -80,14 +79,11 @@ public class ChatEventProcessor {
             }
 
             // 意图边界既会参与工具筛选，也会被 RAG 工具读取以限制检索范围。
-            CurrentIntentResolutionHolder.set(event.getIntentResolution());
             // 创建一次性 ChatAgent 实例，随后进入 ReAct 主循环。
             ChatAgent chatAgent = chatAgentFactory.create(
                     event.getAgentId(),
                     event.getSessionId(),
                     event.getTurnId(),
-                    event.getIntentResolution(),
-                    event.getRewrittenInput(),
                     resolveUserId(event),
                     event.getUserInput(),
                     event.getExecutionContract()
@@ -100,7 +96,6 @@ public class ChatEventProcessor {
             // citations 不使用 ThreadLocal，而是按 session+turn 暂存；无论成功失败都要清理。
             currentTurnCitationHolder.clear(event.getSessionId(), event.getTurnId());
             currentTurnCitationHolder.clearBySession(event.getSessionId());
-            CurrentIntentResolutionHolder.clear();
         }
     }
 

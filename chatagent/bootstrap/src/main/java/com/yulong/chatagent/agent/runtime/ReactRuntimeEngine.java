@@ -10,6 +10,11 @@ import com.yulong.chatagent.agent.prompt.PromptConstants;
 import com.yulong.chatagent.agent.prompt.PromptLoader;
 import com.yulong.chatagent.agent.tools.ToolDispatchContext;
 import com.yulong.chatagent.agent.tools.ToolExecutionDescriptorResolver;
+import com.yulong.chatagent.agent.runtime.contract.EvidenceRequest;
+import com.yulong.chatagent.agent.runtime.contract.EvidenceRequestStatus;
+import com.yulong.chatagent.agent.runtime.contract.TaskExecutionKind;
+import com.yulong.chatagent.agent.runtime.contract.TurnTask;
+import com.yulong.chatagent.agent.runtime.contract.TurnTaskStatus;
 import com.yulong.chatagent.chat.routing.LLMService;
 import com.yulong.chatagent.trace.TraceContext;
 import lombok.extern.slf4j.Slf4j;
@@ -42,8 +47,8 @@ import java.util.Map;
 public class ReactRuntimeEngine implements AgentRuntimeEngine {
 
     private final AgentRunPolicy policy;
-    private final AgentThinkingEngine thinkingEngine;
-    private final AgentToolExecutionEngine toolExecutionEngine;
+    private AgentThinkingEngine thinkingEngine;
+    private AgentToolExecutionEngine toolExecutionEngine;
     private final AgentMessageBridge messageBridge;
     private final ChatMemory chatMemory;
     private final String chatSessionId;
@@ -57,6 +62,10 @@ public class ReactRuntimeEngine implements AgentRuntimeEngine {
     // ARRB Phase 1（F-5）：run-wide 预算与 descriptor 解析器，在每次逻辑模型请求/派发处消耗。
     private final AgentRunBudget budget;
     private final com.yulong.chatagent.agent.tools.ToolExecutionDescriptorResolver descriptorResolver;
+    private final List<ToolCallback> availableToolCatalog;
+    private final com.yulong.chatagent.agent.runtime.contract.TurnExecutionContract executionContract;
+    private final TurnTaskCursor taskCursor;
+    private final AgentRunContext runContext;
 
     private AgentState agentState;
     private AgentMessageBridge.FinalStreamResult finalStreamResult;
@@ -77,46 +86,26 @@ public class ReactRuntimeEngine implements AgentRuntimeEngine {
         this.turnId = context.turnId();
         this.messageBridge = context.messageBridge();
         this.agentState = AgentState.IDLE;
-
-        this.thinkingEngine = new AgentThinkingEngine(
-                context.promptLoader(),
-                context.llmService(),
-                context.chatOptions(),
-                context.availableTools(),
-                context.sessionFileSummary(),
-                context.relevantLongTermMemories(),
-                context.turnId(),
-                context.messageBridge(),
-                policy.getMaxToolCallsPerStep(),
-                context.executionContract()
-        );
-
-        this.toolExecutionEngine = new AgentToolExecutionEngine(
-                context.availableTools(),
-                context.chatOptions(),
-                context.turnId(),
-                context.messageBridge(),
-                policy.getMaxToolCallsPerStep()
-        );
+        this.runContext = context;
+        this.availableToolCatalog = context.availableTools() == null ? List.of() : context.availableTools();
+        this.executionContract = context.executionContract();
 
         // ARRB Phase 1（cross-review F-1/F-2/F-4/F-5）：构造 run-wide budget、descriptor 解析器、
         // 派发上下文，并注入 tool engine。budget 在每次逻辑模型请求/工具派发处消耗（见 run/step）。
-        this.budget = new AgentRunBudget(policy, System.nanoTime());
+        this.budget = context.executionContract() != null
+                && context.executionContract().tools() != null
+                && context.executionContract().tools().budgetSnapshot() != null
+                ? AgentRunBudget.restore(
+                        context.executionContract().tools().budgetSnapshot(), System.nanoTime())
+                : new AgentRunBudget(policy, System.nanoTime());
         this.descriptorResolver = new ToolExecutionDescriptorResolver(context.availableTools());
-        var approvedProposal = context.executionContract() != null && context.executionContract().tools() != null
-                ? context.executionContract().tools().approvedProposal() : null;
-        if (context.approvalPort() != null && context.ledgerPort() != null) {
-            this.toolExecutionEngine.configureDispatchContext(new ToolDispatchContext(
-                         context.chatSessionId(),
-                         context.turnId(),
-                         context.approvalPort(),
-                         context.ledgerPort(),
-                         this.budget,
-                         this.descriptorResolver,
-                         approvedProposal,
-                         "agent-runtime-v1",
-                         context.executionContract() == null ? null : context.executionContract().version()));
-        }
+        this.taskCursor = executionContract == null
+                ? null : new TurnTaskCursor(
+                        executionContract.taskPlan(),
+                        this.budget,
+                        executionContract.tools().approvedTaskIndex() == null
+                                ? 0 : executionContract.tools().approvedTaskIndex());
+        configureEngines(taskCursor == null ? null : taskCursor.currentTask(), taskCursor == null);
     }
 
     @Override
@@ -145,8 +134,15 @@ public class ReactRuntimeEngine implements AgentRuntimeEngine {
                 executedSteps = currentStep;
 
                 if (currentStep >= maxSteps && agentState != AgentState.FINISHED) {
-                    log.warn("Max steps reached ({}), forcing final synthesis", maxSteps);
-                    forceFinalSynthesis();
+                    if (taskCursor != null && !taskCursor.allTerminal()) {
+                        log.warn("Max steps reached before all planned tasks became terminal");
+                        agentState = AgentState.FINISHED;
+                        stopStatus = AgentRunResult.Status.PARTIAL;
+                        stopReason = "TASK_PLAN_STEP_BUDGET_EXHAUSTED";
+                    } else {
+                        log.warn("Max steps reached ({}), forcing final synthesis", maxSteps);
+                        forceFinalSynthesis();
+                    }
                 }
             }
             agentState = AgentState.FINISHED;
@@ -164,6 +160,11 @@ public class ReactRuntimeEngine implements AgentRuntimeEngine {
                 return AgentRunResult.partial(durationMs,
                         CurrentTurnKnowledgeHitHolder.isKnowledgeHit(),
                         "FINAL_STREAM_" + finalStreamResult.status().name());
+            }
+            if (taskCursor != null && taskCursor.partial()) {
+                return AgentRunResult.partial(
+                        durationMs, CurrentTurnKnowledgeHitHolder.isKnowledgeHit(),
+                        "TASK_PLAN_PARTIAL");
             }
             return AgentRunResult.success(durationMs, CurrentTurnKnowledgeHitHolder.isKnowledgeHit());
         } catch (Exception e) {
@@ -189,6 +190,17 @@ public class ReactRuntimeEngine implements AgentRuntimeEngine {
      * 保证 DB 中 assistant tool_calls 与后续 tool_response 严格配对。
      */
     private void step() {
+        if (taskCursor != null && !taskCursor.allTerminal()) {
+            executeCurrentTask();
+            return;
+        }
+        if (taskCursor != null && !taskCursor.finalAllowed()) {
+            agentState = AgentState.FINISHED;
+            stopStatus = AgentRunResult.Status.PARTIAL;
+            stopReason = "TASKS_NOT_TERMINAL";
+            return;
+        }
+        configureEngines(null, true);
         // ARRB Phase 1（F-5/AC-007）：每次逻辑模型请求（决策 think）消耗一次 LLM 预算。
         if (!budget.consumeLlmDecision()) {
             String reason = budget.exhaustedCounter();
@@ -229,6 +241,161 @@ public class ReactRuntimeEngine implements AgentRuntimeEngine {
             this.agentState = AgentState.FINISHED;
             log.info("Task finished via terminate tool");
         }
+    }
+
+    private void executeCurrentTask() {
+        TurnTask task = taskCursor.currentTask();
+        if (task.executionKind() == TaskExecutionKind.ANSWER) {
+            if (task.evidenceRequests().isEmpty()) {
+                taskCursor.completeEmptyAnswer();
+                return;
+            }
+            List<EvidenceRequest> pending = taskCursor.pendingEvidence(policy.getMaxToolCallsPerStep());
+            if (pending.isEmpty()) {
+                return;
+            }
+            configureEngines(task, false);
+            if (!budget.consumeLlmDecision()) {
+                pending.forEach(request -> taskCursor.recordEvidence(
+                        request.evidenceRequestId(),
+                        EvidenceRequestStatus.BUDGET_EXHAUSTED,
+                        "LLM_DECISION_BUDGET_EXHAUSTED"));
+                return;
+            }
+            this.lastChatResponse = thinkingEngine.think(chatMemory, chatSessionId);
+            if (lastChatResponse == null || !lastChatResponse.hasToolCalls()) {
+                pending.forEach(request -> taskCursor.recordEvidence(
+                        request.evidenceRequestId(),
+                        EvidenceRequestStatus.FAILED,
+                        "PLANNED_EVIDENCE_EARLY_FINAL"));
+                return;
+            }
+            AgentToolExecutionEngine.ExecutionOutcome outcome =
+                    toolExecutionEngine.executeWithOutcome(chatMemory, chatSessionId, lastChatResponse);
+            if (outcome.blocked()) {
+                pending.forEach(request -> taskCursor.recordEvidence(
+                        request.evidenceRequestId(), EvidenceRequestStatus.FAILED,
+                        outcome.stopReason()));
+                agentState = AgentState.FINISHED;
+                stopStatus = AgentRunResult.Status.BLOCKED;
+                stopReason = outcome.stopReason();
+                return;
+            }
+            EvidenceRequestStatus status = retrievalStatus(outcome);
+            pending.forEach(request -> taskCursor.recordEvidence(
+                    request.evidenceRequestId(), status, outcome.stopReason()));
+            return;
+        }
+        if (task.executionKind() == TaskExecutionKind.TOOL_ACTION) {
+            configureEngines(task, false);
+            if (!budget.consumeLlmDecision()) {
+                taskCursor.completeTool(
+                        TurnTaskStatus.BUDGET_EXHAUSTED, "LLM_DECISION_BUDGET_EXHAUSTED");
+                return;
+            }
+            this.lastChatResponse = thinkingEngine.think(chatMemory, chatSessionId);
+            if (lastChatResponse == null || !lastChatResponse.hasToolCalls()) {
+                taskCursor.completeTool(TurnTaskStatus.NO_TOOL_CALL, "TOOL_NO_CALL");
+                return;
+            }
+            AgentToolExecutionEngine.ExecutionOutcome outcome =
+                    toolExecutionEngine.executeWithOutcome(chatMemory, chatSessionId, lastChatResponse);
+            if (outcome.blocked()) {
+                taskCursor.completeTool(TurnTaskStatus.WAITING_APPROVAL, outcome.stopReason());
+                agentState = AgentState.FINISHED;
+                stopStatus = AgentRunResult.Status.BLOCKED;
+                stopReason = outcome.stopReason();
+            } else if (outcome.partial()) {
+                taskCursor.completeTool(TurnTaskStatus.FAILED, outcome.stopReason());
+            } else {
+                taskCursor.completeTool(TurnTaskStatus.SUCCESS, null);
+            }
+            return;
+        }
+        taskCursor.failCurrent("SYSTEM_TASK_REACHED_REACT");
+    }
+
+    private EvidenceRequestStatus retrievalStatus(AgentToolExecutionEngine.ExecutionOutcome outcome) {
+        if (outcome.partial()) {
+            return outcome.stopReason() != null && outcome.stopReason().contains("BUDGET")
+                    ? EvidenceRequestStatus.BUDGET_EXHAUSTED : EvidenceRequestStatus.FAILED;
+        }
+        if (outcome.response() == null || outcome.response().getResponses() == null) {
+            return EvidenceRequestStatus.FAILED;
+        }
+        boolean noEvidence = outcome.response().getResponses().stream()
+                .map(org.springframework.ai.chat.messages.ToolResponseMessage.ToolResponse::responseData)
+                .filter(java.util.Objects::nonNull)
+                .map(value -> value.toLowerCase(java.util.Locale.ROOT))
+                .anyMatch(value -> value.contains("no relevant")
+                        || value.contains("no evidence")
+                        || value.contains("no authorized"));
+        return noEvidence ? EvidenceRequestStatus.NO_EVIDENCE : EvidenceRequestStatus.SUCCESS;
+    }
+
+    private void configureEngines(TurnTask task, boolean finalSynthesis) {
+        List<ToolCallback> callbacks = callbacksFor(task, finalSynthesis);
+        this.thinkingEngine = new AgentThinkingEngine(
+                runContext.promptLoader(),
+                runContext.llmService(),
+                runContext.chatOptions(),
+                callbacks,
+                runContext.sessionFileSummary(),
+                runContext.relevantLongTermMemories(),
+                runContext.turnId(),
+                runContext.messageBridge(),
+                policy.getMaxToolCallsPerStep(),
+                executionContract,
+                task == null ? null : task.taskId(),
+                finalSynthesis);
+        this.toolExecutionEngine = new AgentToolExecutionEngine(
+                callbacks,
+                runContext.chatOptions(),
+                runContext.turnId(),
+                runContext.messageBridge(),
+                policy.getMaxToolCallsPerStep());
+        if (runContext.approvalPort() != null && runContext.ledgerPort() != null) {
+            var approved = executionContract != null && executionContract.tools() != null
+                    ? executionContract.tools().approvedProposal() : null;
+            this.toolExecutionEngine.configureDispatchContext(new ToolDispatchContext(
+                    runContext.chatSessionId(), runContext.turnId(),
+                    runContext.approvalPort(), runContext.ledgerPort(), budget,
+                    new ToolExecutionDescriptorResolver(callbacks), approved,
+                    "agent-runtime-v2",
+                    executionContract == null ? null : executionContract.version(),
+                    task == null ? null : task.taskId(),
+                    taskCursor == null ? 0 : taskCursor.currentTaskIndex(),
+                    executionContract));
+        }
+    }
+
+    List<ToolCallback> callbacksFor(TurnTask task, boolean finalSynthesis) {
+        return scopeCallbacks(availableToolCatalog, task, finalSynthesis);
+    }
+
+    static List<ToolCallback> scopeCallbacks(List<ToolCallback> catalog,
+                                             TurnTask task,
+                                             boolean finalSynthesis) {
+        if (finalSynthesis || task == null) {
+            return List.of();
+        }
+        if (task.executionKind() == TaskExecutionKind.ANSWER) {
+            return catalog.stream()
+                    .filter(callback -> callback.getToolDefinition() != null
+                            && "SessionFileSearchTool".equals(callback.getToolDefinition().name()))
+                    .toList();
+        }
+        if (task.executionKind() != TaskExecutionKind.TOOL_ACTION) {
+            return List.of();
+        }
+        java.util.Set<String> allowlist =
+                new java.util.LinkedHashSet<>(task.toolPolicy().taskAllowedTools());
+        return catalog.stream()
+                .filter(callback -> callback.getToolDefinition() != null
+                        && (allowlist.contains(callback.getToolDefinition().name())
+                        || callback instanceof com.yulong.chatagent.agent.tools.DescribedToolCallback described
+                        && allowlist.contains(described.ownerToolName())))
+                .toList();
     }
 
     /**
@@ -312,6 +479,9 @@ public class ReactRuntimeEngine implements AgentRuntimeEngine {
             stopStatus = AgentRunResult.Status.PARTIAL;
             stopReason = outcome.stopReason();
             agentState = AgentState.FINISHED;
+        } else if (taskCursor != null && taskCursor.currentTask() != null
+                && taskCursor.currentTask().executionKind() == TaskExecutionKind.TOOL_ACTION) {
+            taskCursor.completeTool(TurnTaskStatus.SUCCESS, null);
         }
     }
 

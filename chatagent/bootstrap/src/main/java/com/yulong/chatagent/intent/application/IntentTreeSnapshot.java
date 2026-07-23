@@ -111,33 +111,6 @@ public class IntentTreeSnapshot {
         return List.copyOf(collected);
     }
 
-    /** Builds the authoritative runtime resolution for one snapshot node. */
-    public IntentResolution resolveNode(String nodeId) {
-        return resolveNode(nodeId, false);
-    }
-
-    /** Builds the authoritative runtime resolution with optional KB inheritance. */
-    public IntentResolution resolveNode(String nodeId, boolean kbInheritanceEnabled) {
-        List<IntentNodeDTO> path = pathTo(nodeId);
-        if (path.isEmpty()) {
-            return null;
-        }
-        IntentNodeDTO leaf = path.get(path.size() - 1);
-        IntentKind kind = leaf.getIntentKind() == null ? IntentKind.KB : leaf.getIntentKind();
-        ScopePolicy scopePolicy = leaf.getScopePolicy();
-        if (scopePolicy == null) {
-            scopePolicy = kind == IntentKind.KB ? ScopePolicy.FALLBACK_ALLOWED : ScopePolicy.STRICT;
-        }
-        return new IntentResolution(
-                kind,
-                path,
-                knowledgeBaseIdsForPath(path, kbInheritanceEnabled),
-                scopePolicy,
-                leaf.getAllowedTools(),
-                leaf.getSystemPromptOverride()
-        );
-    }
-
     public void setNodes(List<IntentNodeDTO> nodes) {
         this.nodes = nodes;
         clearIndexes();

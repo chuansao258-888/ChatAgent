@@ -4,6 +4,7 @@ import com.yulong.chatagent.agent.prompt.PromptConstants;
 import com.yulong.chatagent.agent.prompt.PromptLoader;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
+import com.yulong.chatagent.agent.runtime.contract.IntentNodeBinding;
 
 /**
  * SYSTEM 意图的直答渲染器。
@@ -20,18 +21,16 @@ public class SystemIntentResponseRenderer {
         this.promptLoader = promptLoader;
     }
 
-    public String render(IntentResolution intentResolution, String userInput) {
-        if (intentResolution == null) {
+    public String render(IntentNodeBinding binding, String userInput) {
+        if (binding == null) {
             return userInput;
         }
-        String template = intentResolution.systemPromptOverride();
+        String template = binding.systemPromptOverride();
         if (!StringUtils.hasText(template)) {
-            // 后台没有配置专属模板时，使用统一兜底回复。
             return promptLoader.load(PromptConstants.FALLBACK_SYSTEM_INTENT);
         }
-        // 支持两个轻量变量，方便后台在 systemPromptOverride 里配置模板化直答。
         return template
                 .replace("{{userInput}}", userInput == null ? "" : userInput)
-                .replace("{{intentPath}}", intentResolution.pathLabel());
+                .replace("{{intentPath}}", binding.pathLabel() == null ? "" : binding.pathLabel());
     }
 }

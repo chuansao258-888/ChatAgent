@@ -1,31 +1,33 @@
 package com.yulong.chatagent.agent.runtime.contract;
 
-/**
- * Test-only factory that wires the Phase 2 contract components with their
- * real collaborators, so tests do not repeat the 4-layer constructor chain.
- */
+import java.util.List;
+
 public final class ContractTestSupport {
 
     private ContractTestSupport() {
     }
 
-    public static SourceReferenceClassifier classifier() {
-        return new SourceReferenceClassifier();
+    public static TestContractBuilder contractBuilder() {
+        return new TestContractBuilder();
     }
 
-    public static QueryContentTokenExtractor contentTokenExtractor() {
-        return new QueryContentTokenExtractor();
+    public static TurnExecutionContract contract(String objective) {
+        TurnTask task = new TurnTask(
+                "task-1",
+                objective,
+                TaskOperation.QA,
+                TaskExecutionKind.ANSWER,
+                null,
+                List.of(),
+                TaskToolPolicy.none(),
+                List.of());
+        return new TurnExecutionContractBuilder().build(
+                new TurnTaskPlan(TurnTaskPlan.VERSION, List.of(task)));
     }
 
-    public static QueryRewritePreservationValidator validator() {
-        return new QueryRewritePreservationValidator(classifier(), contentTokenExtractor());
-    }
-
-    public static QueryPlanBuilder queryPlanBuilder() {
-        return new QueryPlanBuilder(validator(), classifier());
-    }
-
-    public static TurnExecutionContractBuilder contractBuilder() {
-        return new TurnExecutionContractBuilder(queryPlanBuilder(), classifier());
+    public static final class TestContractBuilder {
+        public TurnExecutionContract build(Object ignored, String objective, Object ignoredAgain) {
+            return contract(objective);
+        }
     }
 }

@@ -218,7 +218,10 @@ public final class AgentToolExecutionCoordinator {
                         new ToolApprovalPort.ToolApprovalRequest(
                                 context.sessionId(), context.turnId(), call.name(), call.arguments(),
                                 descriptor == null ? null : descriptor.stableHash(),
-                                context.policyVersion(), context.contractVersion()));
+                                context.policyVersion(), context.contractVersion(),
+                                context.currentTaskId(), context.currentTaskIndex(),
+                                context.continuation(),
+                                context.maybeBudget().map(value -> value.snapshot(fingerprint)).orElse(null)));
                 responses.add(approvalResponse(call, challenge));
                 stoppedForApproval = true;
                 continue;

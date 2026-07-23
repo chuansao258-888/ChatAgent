@@ -1,16 +1,14 @@
 package com.yulong.chatagent.agent.tools;
 
 import com.yulong.chatagent.agent.runtime.CurrentChatSessionHolder;
-import com.yulong.chatagent.agent.runtime.CurrentIntentResolutionHolder;
 import com.yulong.chatagent.agent.runtime.CurrentTurnExecutionContractHolder;
 import com.yulong.chatagent.agent.runtime.CurrentTurnKnowledgeHitHolder;
 import com.yulong.chatagent.agent.runtime.CurrentTurnCitationHolder;
 import com.yulong.chatagent.agent.runtime.CurrentTurnHolder;
 import com.yulong.chatagent.agent.runtime.CurrentToolDeadlineHolder;
-import com.yulong.chatagent.intent.application.IntentResolution;
-import com.yulong.chatagent.agent.runtime.contract.QuerySpec;
+import com.yulong.chatagent.agent.runtime.contract.RetrievalFallbackPolicy;
+import com.yulong.chatagent.agent.runtime.contract.RetrievalMode;
 import com.yulong.chatagent.agent.runtime.contract.RetrievalPlan;
-import com.yulong.chatagent.agent.runtime.contract.RetrievalRoutePlan;
 import com.yulong.chatagent.agent.runtime.contract.RetrievalSource;
 import com.yulong.chatagent.agent.runtime.contract.TurnExecutionContract;
 import com.yulong.chatagent.rag.application.FormattedRetrievalPrompt;
@@ -101,53 +99,40 @@ public class SessionFileTools implements Tool {
         // 这一步是安全边界：模型不能自己指定 sessionId 或 turnId，因此无法通过工具参数越权查询别的会话。
         String chatSessionId = CurrentChatSessionHolder.require();
         String turnId = CurrentTurnHolder.require();
-        // intentResolution 由 ChatEventProcessor 在本轮开始时写入，用来把 KB 检索限制在意图路由允许的范围内。
-        // 如果这里为 null，RAG 层会退回到会话/Agent 默认绑定的知识范围。
-        IntentResolution intentResolution = CurrentIntentResolutionHolder.get();
-        // intentResolution 会限制可检索知识库范围，避免 KB 意图路由后的越界检索。
         TurnExecutionContract executionContract = CurrentTurnExecutionContractHolder.get();
-        RetrievalExecutionResult executionResult = null;
-        List<RetrievalHit> results;
         if (executionContract == null) {
-            results = prioritizeSessionFileHitsWhenRequested(
-                    query, ragService.similaritySearchBySession(chatSessionId, query, intentResolution));
-        } else {
-            ContractRetrievalRequest request = resolveContractRequest(executionContract, query, routeKey);
-            executionResult = ragService.similaritySearchByContract(
-                    chatSessionId, request.query(), request.plan(), request.source());
-            if (executionResult.outcome() == RetrievalExecutionOutcome.FAILED) {
-                CurrentTurnKnowledgeHitHolder.recordRetrievalResult(executionResult, executionContract);
-                currentTurnCitationHolder.recordRetrievalResult(
-                        chatSessionId, turnId, executionResult, executionContract);
-                throw new IllegalStateException(
-                        "Contract retrieval failed: " + executionResult.reasonCode());
-            }
-            results = prioritizeSessionFileHitsWhenRequested(request.query(), executionResult.hits());
-            if (!results.equals(executionResult.hits())) {
-                executionResult = new RetrievalExecutionResult(
-                        executionResult.outcome(),
-                        executionResult.requestedSource(),
-                        executionResult.actualSources(),
-                        executionResult.policyFallbackApplied(),
-                        results,
-                        executionResult.reasonCode());
-            }
+            throw new IllegalStateException("A v2 turn execution contract is required");
         }
-        // 记录本轮是否命中知识，用于 AgentRunResult 和 Dashboard 指标。
-        // 注意：这里只表示“检索是否返回结果”，不表示最终回答是否采用了这些结果。
-        if (executionResult == null) {
-            CurrentTurnKnowledgeHitHolder.recordRetrievalResult(!results.isEmpty());
-        } else {
+        ContractRetrievalRequest request = resolveContractRequest(executionContract, query, routeKey);
+        RetrievalExecutionResult executionResult = ragService.similaritySearchByContract(
+                chatSessionId, request.query(), request.plan(), request.source());
+        if (executionResult.outcome() == RetrievalExecutionOutcome.FAILED) {
             CurrentTurnKnowledgeHitHolder.recordRetrievalResult(executionResult, executionContract);
             currentTurnCitationHolder.recordRetrievalResult(
                     chatSessionId, turnId, executionResult, executionContract);
+            throw new IllegalStateException(
+                    "Contract retrieval failed: " + executionResult.reasonCode());
         }
+        List<RetrievalHit> results = prioritizeSessionFileHitsWhenRequested(
+                request.query(), executionResult.hits());
+        if (!results.equals(executionResult.hits())) {
+            executionResult = new RetrievalExecutionResult(
+                    executionResult.outcome(),
+                    executionResult.requestedSource(),
+                    executionResult.actualSources(),
+                    executionResult.policyFallbackApplied(),
+                    results,
+                    executionResult.reasonCode());
+        }
+        // 记录本轮是否命中知识，用于 AgentRunResult 和 Dashboard 指标。
+        // 注意：这里只表示“检索是否返回结果”，不表示最终回答是否采用了这些结果。
+        CurrentTurnKnowledgeHitHolder.recordRetrievalResult(executionResult, executionContract);
+        currentTurnCitationHolder.recordRetrievalResult(
+                chatSessionId, turnId, executionResult, executionContract);
         // 返回给模型的是带 [1]/[2] 引用标记的证据文本；引用元数据另存，最终回答落库时消费。
         // promptText 和 citations 必须保持同一顺序，否则模型回答里的 [1] 与前端展示的来源会对不上。
         CurrentToolDeadlineHolder.remainingMillisOrDefault(30_000L);
-        FormattedRetrievalPrompt formatted = executionResult == null
-                ? retrievalHitFormatter.formatWithCitations(results)
-                : retrievalHitFormatter.formatExecutionResult(executionResult);
+        FormattedRetrievalPrompt formatted = retrievalHitFormatter.formatExecutionResult(executionResult);
         // citations 不直接拼进 tool_response 的 JSON metadata，而是按 session+turn 暂存。
         // 后面只有当最终 assistant 消息确认保留时，AgentMessageBridge 才会 take 出来写入 message.metadata。
         int firstCitationNumber = currentTurnCitationHolder.appendAndGetFirstCitationNumber(
@@ -159,9 +144,7 @@ public class SessionFileTools implements Tool {
             return formatted.promptText();
         }
         // 一轮内再次检索时继续编号，避免不同 tool_response 都从 [1] 开始而让最终引用错位。
-        return executionResult == null
-                ? retrievalHitFormatter.formatWithCitations(results, firstCitationNumber).promptText()
-                : retrievalHitFormatter.formatExecutionResult(executionResult, firstCitationNumber).promptText();
+        return retrievalHitFormatter.formatExecutionResult(executionResult, firstCitationNumber).promptText();
     }
 
     /** Source-compatible convenience entry point for direct callers and tests. */
@@ -172,40 +155,32 @@ public class SessionFileTools implements Tool {
     private ContractRetrievalRequest resolveContractRequest(TurnExecutionContract contract,
                                                             String query,
                                                             String routeKey) {
-        RetrievalPlan retrieval = contract.retrieval();
-        if (retrieval == null || retrieval.routes().isEmpty()) {
-            return new ContractRetrievalRequest(
-                    query, retrieval, resolveQuerySource(contract, query));
-        }
-        RetrievalRoutePlan route;
-        if (!StringUtils.hasText(routeKey)) {
-            if (retrieval.routes().size() != 1) {
-                throw new IllegalArgumentException(
-                        "A routeKey is required for multi-route retrieval");
-            }
-            route = retrieval.routes().get(0);
-        } else {
-            route = retrieval.routes().stream()
-                    .filter(candidate -> candidate.key().equals(routeKey.trim()))
+        java.util.List<com.yulong.chatagent.agent.runtime.contract.EvidenceRequest> requests =
+                contract.taskPlan().tasks().stream()
+                        .flatMap(task -> task.evidenceRequests().stream())
+                        .filter(request -> request.source()
+                                != com.yulong.chatagent.agent.runtime.contract.EvidenceSource.WEB)
+                        .toList();
+        com.yulong.chatagent.agent.runtime.contract.EvidenceRequest request;
+        if (StringUtils.hasText(routeKey)) {
+            request = requests.stream()
+                    .filter(candidate -> candidate.evidenceRequestId().equals(routeKey.trim()))
                     .findFirst()
-                    .orElseThrow(() -> new IllegalArgumentException("Unknown retrieval routeKey"));
+                    .orElseThrow(() -> new IllegalArgumentException("Unknown evidence request routeKey"));
+        } else if (requests.size() == 1) {
+            request = requests.get(0);
+        } else {
+            throw new IllegalArgumentException("An evidence request routeKey is required");
         }
-        if (contract.queryPlan() == null
-                || route.queryIndex() < 0
-                || route.queryIndex() >= contract.queryPlan().queries().size()) {
-            throw new IllegalStateException("Retrieval route references an invalid query");
-        }
-        QuerySpec spec = contract.queryPlan().queries().get(route.queryIndex());
-        if (spec == null || spec.source() != route.source() || !StringUtils.hasText(spec.text())) {
-            throw new IllegalStateException("Retrieval route does not match its query plan");
-        }
-        RetrievalPlan routePlan = new RetrievalPlan(
-                retrieval.mode(),
-                route.source(),
-                route.scopedKbIds(),
-                route.fallbackPolicy(),
-                retrieval.citationRequired());
-        return new ContractRetrievalRequest(spec.text().trim(), routePlan, route.source());
+        RetrievalSource source = sourceFor(request);
+        java.util.List<String> scopedKbIds = request.intentNodeBinding() == null
+                ? java.util.List.of() : request.intentNodeBinding().scopedKbIds();
+        RetrievalFallbackPolicy fallback = request.intentNodeBinding() != null
+                && request.intentNodeBinding().scopePolicy() == com.yulong.chatagent.intent.model.ScopePolicy.FALLBACK_ALLOWED
+                ? RetrievalFallbackPolicy.AGENT_DEFAULT_KB : RetrievalFallbackPolicy.NONE;
+        RetrievalPlan plan = new RetrievalPlan(
+                RetrievalMode.REQUIRED_BEFORE_ANSWER, source, scopedKbIds, fallback, true);
+        return new ContractRetrievalRequest(request.query(), plan, source);
     }
 
     private record ContractRetrievalRequest(String query,
@@ -214,15 +189,25 @@ public class SessionFileTools implements Tool {
     }
 
     private RetrievalSource resolveQuerySource(TurnExecutionContract contract, String query) {
-        if (contract.queryPlan() != null && StringUtils.hasText(query)) {
-            for (QuerySpec spec : contract.queryPlan().queries()) {
-                if (spec != null && StringUtils.hasText(spec.text())
-                        && spec.text().trim().equals(query.trim())) {
-                    return spec.source();
-                }
-            }
+        if (!StringUtils.hasText(query)) {
+            return RetrievalSource.NONE;
         }
-        return contract.retrieval() == null ? RetrievalSource.NONE : contract.retrieval().source();
+        return contract.taskPlan().tasks().stream()
+                .flatMap(task -> task.evidenceRequests().stream())
+                .filter(request -> request.query().trim().equals(query.trim()))
+                .findFirst().map(this::sourceFor).orElse(RetrievalSource.NONE);
+    }
+
+    private RetrievalSource sourceFor(com.yulong.chatagent.agent.runtime.contract.EvidenceRequest request) {
+        if (request.source() == com.yulong.chatagent.agent.runtime.contract.EvidenceSource.SESSION_FILE) {
+            return RetrievalSource.SESSION_FILES;
+        }
+        if (request.intentNodeBinding() != null
+                && request.intentNodeBinding().status()
+                == com.yulong.chatagent.agent.runtime.contract.IntentBindingStatus.UNMATCHED_DEFAULT_SCOPE) {
+            return RetrievalSource.AGENT_DEFAULT_KB;
+        }
+        return RetrievalSource.INTENT_KB;
     }
 
     private List<RetrievalHit> prioritizeSessionFileHitsWhenRequested(String query, List<RetrievalHit> results) {

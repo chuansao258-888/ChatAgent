@@ -1,5 +1,8 @@
 package com.yulong.chatagent.agent.tools;
 
+import com.yulong.chatagent.agent.runtime.AgentRunBudgetSnapshot;
+import com.yulong.chatagent.agent.runtime.contract.TurnExecutionContract;
+
 /**
  * ARRB Phase 1：精确工具确认的行为端口（plan ARRB-DEC-008）。
  * <p>
@@ -32,6 +35,10 @@ public interface ToolApprovalPort {
             String rawArguments,
             String descriptorHash,
             String policyVersion,
-            String contractVersion) {
+            String contractVersion,
+            String taskId,
+            int taskIndex,
+            TurnExecutionContract continuation,
+            AgentRunBudgetSnapshot budgetSnapshot) {
     }
 }
