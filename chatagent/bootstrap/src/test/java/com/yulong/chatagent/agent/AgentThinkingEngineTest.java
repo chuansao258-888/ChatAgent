@@ -88,8 +88,7 @@ class AgentThinkingEngineTest {
                 .contains("Never copy prior internal identifiers")
                 .contains("rather than repeating a response to the previous question");
         verify(messageBridge, never()).collectDecisionResponse(
-                any(), any(), any(Prompt.class), any(), any(), same(llmService),
-                any(), anyBoolean(), any(), any());
+                any(), any(), any(Prompt.class), any(), any(), same(llmService));
         verify(messageBridge, never()).persistAndPublish(any(), any(), any());
     }
 
@@ -112,11 +111,7 @@ class AgentThinkingEngineTest {
                 any(Prompt.class),
                 contains("Decision Module"),
                 eq(List.of(tool)),
-                same(llmService),
-                eq(DecisionVisibility.INTERNAL_TRACE_ONLY),
-                eq(false),
-                isNull(),
-                isNull()
+                same(llmService)
         )).thenReturn(decision);
 
         ChatResponse response = engineWithTools(List.of(tool)).think(chatMemory, SESSION_ID);
@@ -148,11 +143,7 @@ class AgentThinkingEngineTest {
                 any(Prompt.class),
                 contains("Decision Module"),
                 eq(List.of(sessionFileTool, webSearchTool)),
-                same(llmService),
-                eq(DecisionVisibility.INTERNAL_TRACE_ONLY),
-                eq(false),
-                isNull(),
-                isNull()
+                same(llmService)
         )).thenReturn(new BufferedStreamingResponse(response(directDecision), List.of()));
         when(messageBridge.streamFinalResponse(eq(SESSION_ID), eq(TURN_ID), any(Prompt.class), same(llmService), eq(false)))
                 .thenReturn("I will check the local notes first, then public status if the notes do not cover it.");
@@ -172,11 +163,7 @@ class AgentThinkingEngineTest {
                 promptCaptor.capture(),
                 systemPromptCaptor.capture(),
                 eq(List.of(sessionFileTool, webSearchTool)),
-                same(llmService),
-                eq(DecisionVisibility.INTERNAL_TRACE_ONLY),
-                eq(false),
-                isNull(),
-                isNull()
+                same(llmService)
         );
         assertThat(promptCaptor.getValue().getInstructions().get(0).getText())
                 .contains(question);
@@ -212,11 +199,7 @@ class AgentThinkingEngineTest {
                 any(Prompt.class),
                 contains("Decision Module"),
                 eq(List.of(sessionFileTool)),
-                same(llmService),
-                eq(DecisionVisibility.INTERNAL_TRACE_ONLY),
-                eq(false),
-                isNull(),
-                isNull()
+                same(llmService)
         )).thenReturn(new BufferedStreamingResponse(response(mistakenToolDecision), List.of()));
         when(messageBridge.streamFinalResponse(eq(SESSION_ID), eq(TURN_ID), any(Prompt.class), same(llmService), eq(false)))
                 .thenReturn("Confirm Ada's follow-up, review the room note, and align the agenda.");
@@ -251,11 +234,7 @@ class AgentThinkingEngineTest {
                 any(Prompt.class),
                 contains("Decision Module"),
                 eq(List.of(sessionFileTool)),
-                same(llmService),
-                eq(DecisionVisibility.INTERNAL_TRACE_ONLY),
-                eq(false),
-                isNull(),
-                isNull()
+                same(llmService)
         )).thenReturn(new BufferedStreamingResponse(response(mistakenToolDecision), List.of()));
         when(messageBridge.streamFinalResponse(eq(SESSION_ID), eq(TURN_ID), any(Prompt.class), same(llmService), eq(false)))
                 .thenReturn("Use clear headings, bullets, owners, actions, and deadlines.");
@@ -290,11 +269,7 @@ class AgentThinkingEngineTest {
                 any(Prompt.class),
                 contains("Decision Module"),
                 eq(List.of(sessionFileTool)),
-                same(llmService),
-                eq(DecisionVisibility.INTERNAL_TRACE_ONLY),
-                eq(false),
-                isNull(),
-                isNull()
+                same(llmService)
         )).thenReturn(new BufferedStreamingResponse(response(mistakenToolDecision), List.of()));
         when(messageBridge.streamFinalResponse(eq(SESSION_ID), eq(TURN_ID), any(Prompt.class), same(llmService), eq(false)))
                 .thenReturn("Keep the owner, next action, deadline, and current status visible.");
@@ -330,8 +305,7 @@ class AgentThinkingEngineTest {
         assertThat(messageCaptor.getValue()).isInstanceOf(AssistantMessage.class);
         assertThat(((AssistantMessage) messageCaptor.getValue()).getToolCalls()).isEmpty();
         verify(messageBridge, never()).collectDecisionResponse(
-                any(), any(), any(Prompt.class), any(), any(), same(llmService),
-                any(), anyBoolean(), any(), any());
+                any(), any(), any(Prompt.class), any(), any(), same(llmService));
         verify(messageBridge, never()).streamFinalResponse(any(), any(), any(Prompt.class), same(llmService), anyBoolean());
     }
 
@@ -347,8 +321,7 @@ class AgentThinkingEngineTest {
                 List.of(),
                 null);
         var contract = com.yulong.chatagent.agent.runtime.contract.ContractTestSupport.contractBuilder()
-                .build(resolution, "operations", "operations",
-                        com.yulong.chatagent.agent.runtime.AgentExecutionMode.REACT);
+                .build(resolution, "operations", "operations");
 
         engineWithTools(List.of(retrievalTool), "", contract).think(chatMemory, SESSION_ID);
 
@@ -361,8 +334,7 @@ class AgentThinkingEngineTest {
                                 .satisfies(call -> assertThat(call.name())
                                         .isEqualTo("SessionFileSearchTool")));
         verify(messageBridge, never()).collectDecisionResponse(
-                any(), any(), any(Prompt.class), any(), any(), same(llmService),
-                any(), anyBoolean(), any(), any());
+                any(), any(), any(Prompt.class), any(), any(), same(llmService));
     }
 
     @Test
@@ -377,8 +349,7 @@ class AgentThinkingEngineTest {
                 List.of(),
                 null);
         var contract = com.yulong.chatagent.agent.runtime.contract.ContractTestSupport.contractBuilder()
-                .build(resolution, "annual leave", "annual leave",
-                        com.yulong.chatagent.agent.runtime.AgentExecutionMode.REACT);
+                .build(resolution, "annual leave", "annual leave");
 
         assertThatThrownBy(() -> engineWithTools(List.of(unrelatedTool), "", contract)
                 .think(chatMemory, SESSION_ID))
@@ -386,8 +357,7 @@ class AgentThinkingEngineTest {
                 .hasMessageContaining("SessionFileSearchTool");
 
         verify(messageBridge, never()).collectDecisionResponse(
-                any(), any(), any(Prompt.class), any(), any(), same(llmService),
-                any(), anyBoolean(), any(), any());
+                any(), any(), any(Prompt.class), any(), any(), same(llmService));
         verify(messageBridge, never()).streamFinalResponse(
                 any(), any(), any(Prompt.class), same(llmService), anyBoolean());
         verify(messageBridge, never()).persistAndPublish(any(), any(), any());
@@ -410,11 +380,7 @@ class AgentThinkingEngineTest {
                 any(Prompt.class),
                 contains("Decision Module"),
                 eq(List.of(tool)),
-                same(llmService),
-                eq(DecisionVisibility.INTERNAL_TRACE_ONLY),
-                eq(false),
-                isNull(),
-                isNull()
+                same(llmService)
         )).thenReturn(decision);
         when(messageBridge.streamFinalResponse(eq(SESSION_ID), eq(TURN_ID), any(Prompt.class), same(llmService), eq(false)))
                 .thenReturn("final answer from final module");
@@ -444,11 +410,7 @@ class AgentThinkingEngineTest {
                 any(Prompt.class),
                 any(),
                 eq(List.of(tool)),
-                same(llmService),
-                eq(DecisionVisibility.INTERNAL_TRACE_ONLY),
-                eq(false),
-                isNull(),
-                isNull()
+                same(llmService)
         )).thenReturn(decision);
         when(messageBridge.streamFinalResponse(eq(SESSION_ID), eq(TURN_ID), any(Prompt.class), same(llmService), eq(false)))
                 .thenReturn("direct answer");
@@ -462,11 +424,7 @@ class AgentThinkingEngineTest {
                 any(Prompt.class),
                 systemPromptCaptor.capture(),
                 eq(List.of(tool)),
-                same(llmService),
-                eq(DecisionVisibility.INTERNAL_TRACE_ONLY),
-                eq(false),
-                isNull(),
-                isNull()
+                same(llmService)
         );
         assertThat(systemPromptCaptor.getValue())
                 .contains("same language as the user's latest message")
@@ -543,8 +501,7 @@ class AgentThinkingEngineTest {
         assertThat(output.getToolCalls().get(0).arguments()).contains(question);
         verify(messageBridge).persistAndPublish(SESSION_ID, TURN_ID, output);
         verify(messageBridge, never()).collectDecisionResponse(
-                any(), any(), any(Prompt.class), any(), any(), same(llmService),
-                any(), anyBoolean(), any(), any());
+                any(), any(), any(Prompt.class), any(), any(), same(llmService));
     }
 
     @Test
@@ -564,8 +521,7 @@ class AgentThinkingEngineTest {
         assertThat(output.getToolCalls().get(0).arguments()).contains("old room card");
         verify(messageBridge).persistAndPublish(SESSION_ID, TURN_ID, output);
         verify(messageBridge, never()).collectDecisionResponse(
-                any(), any(), any(Prompt.class), any(), any(), same(llmService),
-                any(), anyBoolean(), any(), any());
+                any(), any(), any(Prompt.class), any(), any(), same(llmService));
     }
 
     @Test
@@ -585,8 +541,7 @@ class AgentThinkingEngineTest {
         assertThat(output.getToolCalls().get(0).arguments()).contains("floor note");
         verify(messageBridge).persistAndPublish(SESSION_ID, TURN_ID, output);
         verify(messageBridge, never()).collectDecisionResponse(
-                any(), any(), any(Prompt.class), any(), any(), same(llmService),
-                any(), anyBoolean(), any(), any());
+                any(), any(), any(Prompt.class), any(), any(), same(llmService));
     }
 
     @Test
@@ -606,8 +561,7 @@ class AgentThinkingEngineTest {
         assertThat(output.getToolCalls().get(0).arguments()).contains("dock-note phrase");
         verify(messageBridge).persistAndPublish(SESSION_ID, TURN_ID, output);
         verify(messageBridge, never()).collectDecisionResponse(
-                any(), any(), any(Prompt.class), any(), any(), same(llmService),
-                any(), anyBoolean(), any(), any());
+                any(), any(), any(Prompt.class), any(), any(), same(llmService));
     }
 
     @Test
@@ -622,11 +576,7 @@ class AgentThinkingEngineTest {
                 any(Prompt.class),
                 contains("Decision Module"),
                 eq(List.of(sessionFileTool)),
-                same(llmService),
-                eq(DecisionVisibility.INTERNAL_TRACE_ONLY),
-                eq(false),
-                isNull(),
-                isNull()
+                same(llmService)
         )).thenReturn(new BufferedStreamingResponse(response(directDecision), List.of()));
         when(messageBridge.streamFinalResponse(eq(SESSION_ID), eq(TURN_ID), any(Prompt.class), same(llmService), eq(false)))
                 .thenReturn("We clarified the next action and kept the summary brief.");
@@ -653,11 +603,7 @@ class AgentThinkingEngineTest {
                 any(Prompt.class),
                 contains("Decision Module"),
                 eq(List.of(sessionFileTool)),
-                same(llmService),
-                eq(DecisionVisibility.INTERNAL_TRACE_ONLY),
-                eq(false),
-                isNull(),
-                isNull()
+                same(llmService)
         )).thenReturn(new BufferedStreamingResponse(response(directDecision), List.of()));
         when(messageBridge.streamFinalResponse(eq(SESSION_ID), eq(TURN_ID), any(Prompt.class), same(llmService), eq(false)))
                 .thenReturn("The old card said Cedar; the current room is different.");
@@ -691,8 +637,7 @@ class AgentThinkingEngineTest {
         assertThat(output.getToolCalls().get(0).arguments()).contains("supporting sources");
         verify(messageBridge).persistAndPublish(SESSION_ID, TURN_ID, output);
         verify(messageBridge, never()).collectDecisionResponse(
-                any(), any(), any(Prompt.class), any(), any(), same(llmService),
-                any(), anyBoolean(), any(), any());
+                any(), any(), any(Prompt.class), any(), any(), same(llmService));
     }
 
     @Test
@@ -713,8 +658,7 @@ class AgentThinkingEngineTest {
         assertThat(output.getToolCalls().get(0).arguments()).contains("escalation contact");
         verify(messageBridge).persistAndPublish(SESSION_ID, TURN_ID, output);
         verify(messageBridge, never()).collectDecisionResponse(
-                any(), any(), any(Prompt.class), any(), any(), same(llmService),
-                any(), anyBoolean(), any(), any());
+                any(), any(), any(Prompt.class), any(), any(), same(llmService));
     }
 
     @Test
@@ -734,8 +678,7 @@ class AgentThinkingEngineTest {
         assertThat(output.getToolCalls().get(0).arguments()).contains("warehouse readiness");
         verify(messageBridge).persistAndPublish(SESSION_ID, TURN_ID, output);
         verify(messageBridge, never()).collectDecisionResponse(
-                any(), any(), any(Prompt.class), any(), any(), same(llmService),
-                any(), anyBoolean(), any(), any());
+                any(), any(), any(Prompt.class), any(), any(), same(llmService));
     }
 
     @Test
@@ -756,8 +699,7 @@ class AgentThinkingEngineTest {
         assertThat(output.getToolCalls().get(0).arguments()).contains("archive code");
         verify(messageBridge).persistAndPublish(SESSION_ID, TURN_ID, output);
         verify(messageBridge, never()).collectDecisionResponse(
-                any(), any(), any(Prompt.class), any(), any(), same(llmService),
-                any(), anyBoolean(), any(), any());
+                any(), any(), any(Prompt.class), any(), any(), same(llmService));
     }
 
     @Test
@@ -779,8 +721,7 @@ class AgentThinkingEngineTest {
         assertThat(output.getToolCalls().get(0).arguments()).contains("Beacon Orchard public status marker");
         verify(messageBridge).persistAndPublish(SESSION_ID, TURN_ID, output);
         verify(messageBridge, never()).collectDecisionResponse(
-                any(), any(), any(Prompt.class), any(), any(), same(llmService),
-                any(), anyBoolean(), any(), any());
+                any(), any(), any(Prompt.class), any(), any(), same(llmService));
     }
 
     @Test
@@ -804,8 +745,7 @@ class AgentThinkingEngineTest {
         assertThat(output.getToolCalls().get(0).arguments()).contains("same attached briefing item");
         verify(messageBridge).persistAndPublish(SESSION_ID, TURN_ID, output);
         verify(messageBridge, never()).collectDecisionResponse(
-                any(), any(), any(Prompt.class), any(), any(), same(llmService),
-                any(), anyBoolean(), any(), any());
+                any(), any(), any(Prompt.class), any(), any(), same(llmService));
     }
 
     @Test
@@ -825,8 +765,7 @@ class AgentThinkingEngineTest {
         assertThat(output.getToolCalls().get(0).arguments()).contains("priority-session.txt");
         verify(messageBridge).persistAndPublish(SESSION_ID, TURN_ID, output);
         verify(messageBridge, never()).collectDecisionResponse(
-                any(), any(), any(Prompt.class), any(), any(), same(llmService),
-                any(), anyBoolean(), any(), any());
+                any(), any(), any(Prompt.class), any(), any(), same(llmService));
     }
 
     @Test
@@ -868,8 +807,7 @@ class AgentThinkingEngineTest {
         ));
         when(messageBridge.collectDecisionResponse(
                 eq(SESSION_ID), eq(TURN_ID), any(Prompt.class), any(),
-                eq(List.of(sessionFileTool, webSearchTool)), same(llmService),
-                eq(DecisionVisibility.INTERNAL_TRACE_ONLY), eq(false), isNull(), isNull()
+                eq(List.of(sessionFileTool, webSearchTool)), same(llmService)
         )).thenReturn(new BufferedStreamingResponse(response(webDecision), List.of()));
 
         ChatResponse response = engineWithTools(
@@ -909,8 +847,7 @@ class AgentThinkingEngineTest {
         AssistantMessage finalAnswer = new AssistantMessage("The code is VLM-CODE [1].");
         when(messageBridge.collectDecisionResponse(
                 eq(SESSION_ID), eq(TURN_ID), any(Prompt.class), any(),
-                eq(List.of(sessionFileTool)), same(llmService),
-                eq(DecisionVisibility.INTERNAL_TRACE_ONLY), eq(false), isNull(), isNull()
+                eq(List.of(sessionFileTool)), same(llmService)
         )).thenReturn(new BufferedStreamingResponse(response(finalAnswer), List.of()));
         when(messageBridge.streamFinalResponse(eq(SESSION_ID), eq(TURN_ID), any(Prompt.class), same(llmService), eq(false)))
                 .thenReturn("The code is VLM-CODE [1].");
@@ -933,8 +870,7 @@ class AgentThinkingEngineTest {
         ));
         when(messageBridge.collectDecisionResponse(
                 eq(SESSION_ID), eq(TURN_ID), any(Prompt.class), any(),
-                eq(List.of(sessionFileTool)), same(llmService),
-                eq(DecisionVisibility.INTERNAL_TRACE_ONLY), eq(false), isNull(), isNull()
+                eq(List.of(sessionFileTool)), same(llmService)
         )).thenReturn(new BufferedStreamingResponse(response(directAnswer), List.of()));
         when(messageBridge.streamFinalResponse(eq(SESSION_ID), eq(TURN_ID), any(Prompt.class), same(llmService), eq(false)))
                 .thenReturn("A file descriptor identifies an open resource.");
@@ -958,8 +894,7 @@ class AgentThinkingEngineTest {
         ));
         when(messageBridge.collectDecisionResponse(
                 eq(SESSION_ID), eq(TURN_ID), any(Prompt.class), any(),
-                eq(List.of(sessionFileTool)), same(llmService),
-                eq(DecisionVisibility.INTERNAL_TRACE_ONLY), eq(false), isNull(), isNull()
+                eq(List.of(sessionFileTool)), same(llmService)
         )).thenReturn(new BufferedStreamingResponse(response(directAnswer), List.of()));
         when(messageBridge.streamFinalResponse(eq(SESSION_ID), eq(TURN_ID), any(Prompt.class), same(llmService), eq(false)))
                 .thenReturn("Keep the update brief and focused on decisions.");
@@ -994,8 +929,7 @@ class AgentThinkingEngineTest {
                         null);
         com.yulong.chatagent.agent.runtime.contract.TurnExecutionContract contract =
                 com.yulong.chatagent.agent.runtime.contract.ContractTestSupport.contractBuilder()
-                        .build(resolution, "年假怎么申请", "年假怎么申请",
-                                com.yulong.chatagent.agent.runtime.AgentExecutionMode.REACT);
+                        .build(resolution, "年假怎么申请", "年假怎么申请");
 
         engineWithTools(List.of(sessionFileTool), "", contract)
                 .think(chatMemory, SESSION_ID);
@@ -1025,8 +959,7 @@ class AgentThinkingEngineTest {
                         null);
         com.yulong.chatagent.agent.runtime.contract.TurnExecutionContract contract =
                 com.yulong.chatagent.agent.runtime.contract.ContractTestSupport.contractBuilder()
-                        .build(resolution, request, "policy comparison",
-                                com.yulong.chatagent.agent.runtime.AgentExecutionMode.REACT);
+                        .build(resolution, request, "policy comparison");
 
         engineWithTools(List.of(retrievalTool), "", contract).think(chatMemory, SESSION_ID);
 
@@ -1051,7 +984,6 @@ class AgentThinkingEngineTest {
                         routeIds.stream().map(this::kbResolution).toList(),
                         request,
                         request,
-                        com.yulong.chatagent.agent.runtime.AgentExecutionMode.REACT,
                         multiUnderstanding(routeIds));
 
         engineWithTools(List.of(retrievalTool), "", contract).think(chatMemory, SESSION_ID);
@@ -1079,7 +1011,6 @@ class AgentThinkingEngineTest {
                         routeIds.stream().map(this::kbResolution).toList(),
                         request,
                         request,
-                        com.yulong.chatagent.agent.runtime.AgentExecutionMode.REACT,
                         multiUnderstanding(routeIds));
 
         assertThatThrownBy(() -> engineWithTools(List.of(retrievalTool), "", contract)

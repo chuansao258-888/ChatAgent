@@ -21,7 +21,7 @@ class AgentRuntimeReliabilityScenarioTest {
             assertThat(root.path("version").asText()).isEqualTo("ARRB-SCENARIOS-1");
             JsonNode cases = root.path("cases");
             assertThat(cases.isArray()).isTrue();
-            assertThat(cases.size()).isGreaterThanOrEqualTo(12);
+            assertThat(cases.size()).isEqualTo(10);
             Set<String> ids = new HashSet<>();
             Set<String> areas = new HashSet<>();
             cases.forEach(item -> {
@@ -31,7 +31,7 @@ class AgentRuntimeReliabilityScenarioTest {
                 areas.add(item.path("area").asText());
             });
             assertThat(areas).containsExactlyInAnyOrder(
-                    "tool", "deepthink", "mcp", "search", "final", "privacy");
+                    "tool", "mcp", "search", "final", "privacy");
         }
     }
 

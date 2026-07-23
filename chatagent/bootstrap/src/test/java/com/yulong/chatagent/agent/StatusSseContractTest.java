@@ -8,9 +8,9 @@ import org.junit.jupiter.api.Test;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * Phase 3: 验证 status-only SSE 事件的结构契约。
+ * 验证 ReAct status-only SSE 事件的结构契约。
  *
- * <p>Status 事件（AI_PLANNING / AI_EXECUTING / AI_THINKING）与 content 事件（AI_GENERATED_CONTENT）
+ * <p>Status 事件（AI_EXECUTING / AI_THINKING）与 content 事件（AI_GENERATED_CONTENT）
  * 的 payload/metadata 结构不同：
  * <ul>
  *   <li>Status 事件：payload 只有 statusText + turnId，metadata 为 null</li>
@@ -23,15 +23,15 @@ class StatusSseContractTest {
     @DisplayName("Status SSE event has null metadata and no message")
     void statusEvent_shouldHaveNullMetadataAndNoMessage() {
         SseMessage statusEvent = SseMessage.builder()
-                .type(SseMessage.Type.AI_PLANNING)
+                .type(SseMessage.Type.AI_EXECUTING)
                 .payload(SseMessage.Payload.builder()
-                        .statusText("正在规划...")
+                        .statusText("Working...")
                         .turnId("turn-1")
                         .build())
                 .build();
 
-        assertThat(statusEvent.getType()).isEqualTo(SseMessage.Type.AI_PLANNING);
-        assertThat(statusEvent.getPayload().getStatusText()).isEqualTo("正在规划...");
+        assertThat(statusEvent.getType()).isEqualTo(SseMessage.Type.AI_EXECUTING);
+        assertThat(statusEvent.getPayload().getStatusText()).isEqualTo("Working...");
         assertThat(statusEvent.getPayload().getTurnId()).isEqualTo("turn-1");
         assertThat(statusEvent.getPayload().getMessage()).isNull();
         assertThat(statusEvent.getPayload().getDone()).isNull();
@@ -39,34 +39,34 @@ class StatusSseContractTest {
     }
 
     @Test
-    @DisplayName("AI_EXECUTING status event carries step progress")
-    void executingEvent_shouldCarryStepProgress() {
+    @DisplayName("AI_EXECUTING status event carries current work status")
+    void executingEvent_shouldCarryCurrentWorkStatus() {
         SseMessage event = SseMessage.builder()
                 .type(SseMessage.Type.AI_EXECUTING)
                 .payload(SseMessage.Payload.builder()
-                        .statusText("正在执行 S2/5...")
+                        .statusText("Executing tools...")
                         .turnId("turn-1")
                         .build())
                 .build();
 
         assertThat(event.getType()).isEqualTo(SseMessage.Type.AI_EXECUTING);
-        assertThat(event.getPayload().getStatusText()).contains("S2/5");
+        assertThat(event.getPayload().getStatusText()).isEqualTo("Executing tools...");
         assertThat(event.getMetadata()).isNull();
     }
 
     @Test
-    @DisplayName("AI_THINKING status event for reflection phase")
+    @DisplayName("AI_THINKING status event carries thinking status")
     void thinkingStatusEvent_shouldWork() {
         SseMessage event = SseMessage.builder()
                 .type(SseMessage.Type.AI_THINKING)
                 .payload(SseMessage.Payload.builder()
-                        .statusText("正在反思...")
+                        .statusText("Thinking...")
                         .turnId("turn-1")
                         .build())
                 .build();
 
         assertThat(event.getType()).isEqualTo(SseMessage.Type.AI_THINKING);
-        assertThat(event.getPayload().getStatusText()).isEqualTo("正在反思...");
+        assertThat(event.getPayload().getStatusText()).isEqualTo("Thinking...");
         assertThat(event.getMetadata()).isNull();
     }
 

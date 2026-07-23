@@ -1,7 +1,5 @@
 package com.yulong.chatagent.intent.application;
 
-import com.yulong.chatagent.agent.runtime.AgentExecutionMode;
-
 import java.util.List;
 
 /** Immutable, sanitized input to the Phase 2.5 understanding owner. */
@@ -14,13 +12,11 @@ public record IntentUnderstandingRequest(
         boolean contextTruncated,
         PendingIntentResolution pendingResolution,
         IntentTreeSnapshot snapshot,
-        String sessionAssetSummary,
-        AgentExecutionMode executionMode
+        String sessionAssetSummary
 ) {
     public IntentUnderstandingRequest {
         userInput = userInput == null ? "" : userInput;
         recentTurns = recentTurns == null ? List.of() : List.copyOf(recentTurns);
-        executionMode = executionMode == null ? AgentExecutionMode.REACT : executionMode;
     }
 
     public record RecentTurn(String role, String text) {

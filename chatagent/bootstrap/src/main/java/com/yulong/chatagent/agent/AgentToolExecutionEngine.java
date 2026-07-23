@@ -45,8 +45,7 @@ public class AgentToolExecutionEngine {
 
     /**
      * ARRB Phase 1（cross-review F-8）：允许上层运行时把配置的 per-step cap 传进来，
-     * 这样协调器在 ReAct 与 DeepThink 直连路径上用同一份配置上限做 preflight 截断，
-     * 而不是用硬编码默认值。
+     * 这样协调器与运行策略使用同一份配置上限做 preflight 截断。
      */
     public AgentToolExecutionEngine(List<ToolCallback> availableTools,
                              ChatOptions chatOptions,
@@ -62,9 +61,8 @@ public class AgentToolExecutionEngine {
 
     /**
      * ARRB Phase 1（cross-review F-1/F-2/F-4/F-5）：注入运行时派发上下文。
-     * 由 ReactRuntimeEngine/DeepThinkRuntimeEngine 在装配时调用一次，提供 approval/ledger/
-     * budget/descriptor。注入后，{@link #execute} 与 {@link #executeToolCallsDirect}
-     * 走 coordinator 的确认门 + ledger CAS + 预算 + 重试路径。
+     * 由运行时引擎在装配时调用一次，提供 approval/ledger/budget/descriptor。
+     * 注入后，{@link #execute} 走 coordinator 的确认门 + ledger CAS + 预算 + 重试路径。
      */
     public void configureDispatchContext(ToolDispatchContext dispatchContext) {
         this.dispatchContext = dispatchContext == null ? ToolDispatchContext.empty() : dispatchContext;
@@ -138,8 +136,7 @@ public class AgentToolExecutionEngine {
                 chatSessionId,
                 toolResponseMessage.getResponses().size(),
                 durationMs);
-        persistCommittedResponses(effectiveContext, coordinated, toolResponseMessage,
-                false, null, null);
+        persistCommittedResponses(effectiveContext, coordinated, toolResponseMessage);
 
         // terminate 工具目前虽可能被禁用，但保留这个终止协议，方便未来重新开放。
         boolean terminated = toolResponseMessage.getResponses()
@@ -151,77 +148,9 @@ public class AgentToolExecutionEngine {
                 stopReason, toolResponseMessage);
     }
 
-    /**
-     * Execute tool calls without touching ChatMemory. Used by DeepThink which
-     * manages its own local conversation history. This is the shared execution
-     * path — DeepThink must NOT call {@code ToolCallback.call()} directly.
-     *
-     * @param assistantMessage the model output containing tool calls
-     * @return the tool response message, or null if execution failed
-     */
-    public ToolResponseMessage executeToolCallsDirect(org.springframework.ai.chat.messages.AssistantMessage assistantMessage) {
-        return executeToolCallsDirectWithOutcome(assistantMessage).response();
-    }
-
-    public ExecutionOutcome executeToolCallsDirectWithOutcome(
-            org.springframework.ai.chat.messages.AssistantMessage assistantMessage) {
-        return executeToolCallsDirectWithOutcome(assistantMessage, null, null);
-    }
-
-    public ExecutionOutcome executeToolCallsDirectWithOutcome(
-            org.springframework.ai.chat.messages.AssistantMessage assistantMessage,
-            String deepThinkPhase,
-            String planStepId) {
-        return executeToolCallsDirectWithOutcome(
-                assistantMessage, dispatchContext.sessionId(), deepThinkPhase, planStepId);
-    }
-
-    public ExecutionOutcome executeToolCallsDirectWithOutcome(
-            org.springframework.ai.chat.messages.AssistantMessage assistantMessage,
-            String chatSessionId,
-            String deepThinkPhase,
-            String planStepId) {
-        // DeepThink 直连路径同样走 ToolResponseNormalizer：模型可见结果统一有界（ARRB-AC-005）。
-        // 当运行时注入了派发上下文时，走 coordinator 的确认门 + ledger CAS + 预算路径。
-        if (!advancedDispatchConfigured(dispatchContext)) {
-            com.yulong.chatagent.agent.tools.ToolCallPreflight.ToolCallPreflightResult preflight =
-                    new com.yulong.chatagent.agent.tools.ToolCallPreflight(maxToolCallsPerStep)
-                            .normalize(assistantMessage);
-            org.springframework.ai.chat.messages.AssistantMessage normalizedAssistant =
-                    preflight.assistantMessage();
-            ToolResponseMessage response = ToolResponseNormalizer.normalizeMessage(
-                    coordinator.executeDirect(normalizedAssistant, chatOptions));
-            messageBridge.persistInternalAssistantToolCalls(
-                    chatSessionId, turnId, normalizedAssistant,
-                    deepThinkPhase, planStepId);
-            messageBridge.persistInternalToolResponses(
-                    chatSessionId, turnId, response,
-                    deepThinkPhase, planStepId);
-            return ExecutionOutcome.completed(false, response);
-        }
-        AgentToolExecutionCoordinator.CoordinatedExecution coordinated =
-                coordinator.executeDirectCoordinated(assistantMessage, chatOptions, dispatchContext);
-        ToolResponseMessage response = ToolResponseNormalizer.normalizeMessage(coordinated.response());
-        org.springframework.ai.chat.messages.AssistantMessage normalizedAssistant =
-                (org.springframework.ai.chat.messages.AssistantMessage)
-                        coordinated.executionResult().conversationHistory().get(0);
-        messageBridge.persistInternalAssistantToolCalls(
-                chatSessionId, turnId, normalizedAssistant,
-                deepThinkPhase, planStepId);
-        persistCommittedResponses(dispatchContext, coordinated, response, true,
-                deepThinkPhase, planStepId);
-        String stopReason = stopReason(response);
-        return new ExecutionOutcome(false, "CONFIRMATION_REQUIRED".equals(stopReason),
-                stopReason != null && !"CONFIRMATION_REQUIRED".equals(stopReason),
-                stopReason, response);
-    }
-
     private void persistCommittedResponses(ToolDispatchContext context,
                                            AgentToolExecutionCoordinator.CoordinatedExecution coordinated,
-                                           ToolResponseMessage normalized,
-                                           boolean internal,
-                                           String deepThinkPhase,
-                                           String planStepId) {
+                                           ToolResponseMessage normalized) {
         java.util.Map<String, AgentToolExecutionCoordinator.TerminalCommit> commits =
                 coordinated.terminalCommits().stream().collect(java.util.stream.Collectors.toMap(
                         AgentToolExecutionCoordinator.TerminalCommit::toolCallId,
@@ -245,8 +174,7 @@ public class AgentToolExecutionEngine {
                             ToolArgumentCanonicalizer.sha256(response.responseData()),
                             commit.safeErrorCode(), commit.expectedAttempt()),
                     new ToolExecutionLedgerPort.ToolResponseCommitRequest(
-                            context.sessionId(), turnId, response, internal,
-                            deepThinkPhase, planStepId));
+                            context.sessionId(), turnId, response));
             messageBridge.publishPersistedToolResponse(persisted);
         }
     }

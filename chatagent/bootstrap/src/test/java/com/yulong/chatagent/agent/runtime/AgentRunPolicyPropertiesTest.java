@@ -23,11 +23,6 @@ class AgentRunPolicyPropertiesTest {
         assertThat(react.getMaxTotalLlmCalls()).isEqualTo(24);
         assertThat(react.getMaxElapsedMs()).isEqualTo(300_000L);
 
-        AgentRunPolicyProperties.DeepThinkPolicy dt = properties.getDeepthink();
-        assertThat(dt.getMaxTotalToolProposals()).isEqualTo(30);
-        assertThat(dt.getMaxTotalToolCalls()).isEqualTo(20);
-        assertThat(dt.getMaxTotalLlmCalls()).isEqualTo(30);
-        assertThat(dt.getMaxElapsedMs()).isEqualTo(300_000L);
     }
 
     @Test
@@ -48,16 +43,6 @@ class AgentRunPolicyPropertiesTest {
     }
 
     @Test
-    void validateRejectsNegativeDeepThinkElapsedMs() {
-        AgentRunPolicyProperties properties = new AgentRunPolicyProperties();
-        properties.getDeepthink().setMaxElapsedMs(-1L);
-
-        assertThatThrownBy(properties::validate)
-                .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("deepthink.maxElapsedMs");
-    }
-
-    @Test
     void reactFactorySnapshotsRunWideBudgets() {
         // react() 工厂应把 run-wide 预算从属性快照到策略，而不是丢回 0。
         AgentRunPolicyProperties properties = new AgentRunPolicyProperties();
@@ -70,15 +55,4 @@ class AgentRunPolicyPropertiesTest {
         assertThat(policy.getMaxElapsedMs()).isEqualTo(99_000L);
     }
 
-    @Test
-    void deepthinkFactorySnapshotsRunWideBudgets() {
-        AgentRunPolicyProperties properties = new AgentRunPolicyProperties();
-        properties.getDeepthink().setMaxTotalToolProposals(12);
-        properties.getDeepthink().setMaxElapsedMs(123_000L);
-
-        AgentRunPolicy policy = AgentRunPolicy.deepthink(properties);
-
-        assertThat(policy.getMaxTotalToolProposals()).isEqualTo(12);
-        assertThat(policy.getMaxElapsedMs()).isEqualTo(123_000L);
-    }
 }

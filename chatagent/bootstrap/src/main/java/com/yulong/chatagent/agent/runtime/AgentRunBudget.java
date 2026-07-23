@@ -1,7 +1,7 @@
 package com.yulong.chatagent.agent.runtime;
 
 /**
- * 一次 Agent run 的可变预算计数器，贯穿 ReAct / DeepThink 的思考与工具路径。
+ * 一次 Agent run 的可变预算计数器，贯穿思考与工具路径。
  * <p>
  * 由拥有该 run 的运行时引擎在 run 开始时创建一次，按 run-wide 上限从 {@link AgentRunPolicy}
  * 快照初始化。四个独立计数器分别表示：
@@ -9,7 +9,7 @@ package com.yulong.chatagent.agent.runtime;
  *   <li>{@code toolProposals}：模型提出的原始工具调用数（在 preflight 校验之前就消耗，
  *       这样改错误的 name/arguments 无法制造免费循环）；</li>
  *   <li>{@code actualDispatches}：真正派发给回调的工具调用数；</li>
- *   <li>{@code llmDecisions}：每次逻辑模型请求消耗一次（决策/规划/步骤/反思/验证/修复/兜底/最终）；</li>
+ *   <li>{@code llmDecisions}：每次逻辑模型请求消耗一次（决策、修复、兜底或最终回答）；</li>
  *   <li>{@code elapsedMs}：run 的墙钟预算上限。</li>
  * </ul>
  * 所有 {@code consume...} 方法返回剩余预算是否仍然非负，调用方据此决定是 PARTIAL/BLOCKED 还是继续。

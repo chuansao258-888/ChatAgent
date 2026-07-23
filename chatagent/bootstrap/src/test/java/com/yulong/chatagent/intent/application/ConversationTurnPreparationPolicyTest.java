@@ -1,6 +1,5 @@
 package com.yulong.chatagent.intent.application;
 
-import com.yulong.chatagent.agent.runtime.AgentExecutionMode;
 import com.yulong.chatagent.agent.runtime.contract.ActionRisk;
 import com.yulong.chatagent.agent.runtime.contract.ClarificationKind;
 import com.yulong.chatagent.agent.runtime.contract.IntentLabel;
@@ -118,7 +117,7 @@ class ConversationTurnPreparationPolicyTest {
         when(clarificationResolver.resolveTyped("both", candidates)).thenReturn(
                 ClarificationResolver.ClarificationReply.selected(
                         ClarificationResolver.ReplyOutcome.SELECT_MANY, candidates));
-        when(contractBuilder.buildForRoutes(anyList(), anyString(), anyString(), any(), any()))
+        when(contractBuilder.buildForRoutes(anyList(), anyString(), anyString(), any()))
                 .thenReturn(executionContract);
 
         TurnPreparationResult prepared = service.prepare(context("both"));
@@ -129,7 +128,7 @@ class ConversationTurnPreparationPolicyTest {
         assertThat(prepared.executionContract()).isSameAs(executionContract);
         @SuppressWarnings("unchecked")
         ArgumentCaptor<List<IntentResolution>> routesCaptor = ArgumentCaptor.forClass(List.class);
-        verify(contractBuilder).buildForRoutes(routesCaptor.capture(), anyString(), anyString(), any(), any());
+        verify(contractBuilder).buildForRoutes(routesCaptor.capture(), anyString(), anyString(), any());
         assertThat(routesCaptor.getValue()).extracting(IntentResolution::pathLabel)
                 .containsExactly("Annual Leave", "Travel Expense");
         verify(pendingStore).delete("session");
@@ -148,7 +147,7 @@ class ConversationTurnPreparationPolicyTest {
                 Map.of("leave", List.of("kb-a"), "expense", List.of("kb-b")));
         when(treeCacheManager.loadActiveSnapshot("agent")).thenReturn(snapshot);
         when(understandingEngine.understand(any())).thenReturn(result(IntentRouteOutcome.MULTI_INTENT));
-        when(contractBuilder.buildForRoutes(anyList(), anyString(), anyString(), any(), any()))
+        when(contractBuilder.buildForRoutes(anyList(), anyString(), anyString(), any()))
                 .thenReturn(executionContract);
         ConversationTurnPreparationService service = service(IntentPolicyMode.ENFORCE);
 
@@ -157,7 +156,7 @@ class ConversationTurnPreparationPolicyTest {
         assertThat(prepared.executionContract()).isSameAs(executionContract);
         @SuppressWarnings("unchecked")
         ArgumentCaptor<List<IntentResolution>> routesCaptor = ArgumentCaptor.forClass(List.class);
-        verify(contractBuilder).buildForRoutes(routesCaptor.capture(), anyString(), anyString(), any(), any());
+        verify(contractBuilder).buildForRoutes(routesCaptor.capture(), anyString(), anyString(), any());
         assertThat(routesCaptor.getValue()).hasSize(2);
         assertThat(routesCaptor.getValue().get(0).scopedKbIds()).containsExactly("kb-a");
         assertThat(routesCaptor.getValue().get(0).scopePolicy()).isEqualTo(ScopePolicy.STRICT);
@@ -180,7 +179,7 @@ class ConversationTurnPreparationPolicyTest {
         TurnPreparationResult prepared = service.prepare(context("leave and expense"));
 
         assertThat(prepared.directReply()).isEqualTo("conflict");
-        verify(contractBuilder, never()).buildForRoutes(anyList(), anyString(), anyString(), any(), any());
+        verify(contractBuilder, never()).buildForRoutes(anyList(), anyString(), anyString(), any());
     }
 
     @Test
@@ -197,7 +196,7 @@ class ConversationTurnPreparationPolicyTest {
         TurnPreparationResult prepared = service.prepare(context("leave and expense"));
 
         assertThat(prepared.directReply()).isEqualTo("confirm");
-        verify(contractBuilder, never()).buildForRoutes(anyList(), anyString(), anyString(), any(), any());
+        verify(contractBuilder, never()).buildForRoutes(anyList(), anyString(), anyString(), any());
     }
 
     @Test
@@ -211,7 +210,7 @@ class ConversationTurnPreparationPolicyTest {
         TurnPreparationResult prepared = service.prepare(context("leave and expense"));
 
         assertThat(prepared.directReply()).isEqualTo("conflict");
-        verify(contractBuilder, never()).buildForRoutes(anyList(), anyString(), anyString(), any(), any());
+        verify(contractBuilder, never()).buildForRoutes(anyList(), anyString(), anyString(), any());
     }
 
     @Test
@@ -383,8 +382,7 @@ class ConversationTurnPreparationPolicyTest {
 
     private TurnPreparationContext context(String text) {
         return new TurnPreparationContext(
-                "agent", "session", text, List.of(), true, false,
-                null, AgentExecutionMode.REACT);
+                "agent", "session", text, List.of(), true, false, null);
     }
 
     private PendingIntentResolution pending(int attempts) {

@@ -1,6 +1,5 @@
 package com.yulong.chatagent.agent;
 
-import com.yulong.chatagent.agent.runtime.AgentExecutionMode;
 import com.yulong.chatagent.agent.runtime.CurrentTurnKnowledgeHitHolder;
 import com.yulong.chatagent.agent.runtime.contract.ContractTestSupport;
 import com.yulong.chatagent.agent.runtime.contract.RetrievalSource;
@@ -24,7 +23,7 @@ class AgentRunResultTest {
     void shouldCarryTypedRetrievalSnapshotAndKeepFourArgumentConstructor() {
         CurrentTurnKnowledgeHitHolder.reset();
         var contract = ContractTestSupport.contractBuilder().build(
-                null, "uploaded report", "uploaded report", AgentExecutionMode.REACT);
+                null, "uploaded report", "uploaded report");
         CurrentTurnKnowledgeHitHolder.recordRetrievalResult(
                 RetrievalExecutionResult.noHit(
                         RetrievalSource.SESSION_FILES,

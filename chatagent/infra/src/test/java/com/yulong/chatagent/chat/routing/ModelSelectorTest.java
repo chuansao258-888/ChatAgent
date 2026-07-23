@@ -119,7 +119,7 @@ class ModelSelectorTest {
                 overrides);
 
         List<ModelTarget> normalTargets = selector.selectChatCandidates(false);
-        List<ModelTarget> deepThinkingTargets = selector.selectChatCandidates(true);
+        List<ModelTarget> reasoningTargets = selector.selectChatCandidates(true);
 
         assertThat(normalTargets)
                 .extracting(ModelTarget::id)
@@ -128,13 +128,13 @@ class ModelSelectorTest {
         assertThat(normalTargets.get(0).candidate().getSupportsThinking()).isTrue();
         assertThat(normalTargets.get(0).candidate().getThinkingStrategy()).isEqualTo("MODEL_OVERRIDE");
         assertThat(normalTargets.get(0).candidate().getThinkingModel()).isEqualTo("deepseek-v4-pro");
-        assertThat(deepThinkingTargets)
+        assertThat(reasoningTargets)
                 .extracting(ModelTarget::id)
                 .containsExactly("deepseek-v4-flash");
     }
 
     @Test
-    void shouldUseSameConfiguredPairForDeepThinking() {
+    void shouldUseSameConfiguredPairForProviderReasoning() {
         ChatRoutingProperties properties = new ChatRoutingProperties();
         properties.setAgentPrimaryModel("glm-5.1");
         properties.setAgentFallbackModel("deepseek-v4-flash");

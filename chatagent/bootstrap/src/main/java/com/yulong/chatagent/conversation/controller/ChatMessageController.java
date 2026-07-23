@@ -43,10 +43,10 @@ public class ChatMessageController {
     private final EntryRateLimiter entryRateLimiter;
 
     /**
-     * 查询指定会话的完整消息历史（过滤 internal trace 消息）。
+     * 查询指定会话的完整消息历史。
      *
      * @param sessionId 会话 ID
-     * @return 消息历史（不含 DeepThink 内部 trace）
+     * @return 消息历史
      */
     @GetMapping("/chat-messages/session/{sessionId}")
     public ApiResponse<ChatMessageVO[]> getChatMessagesBySessionId(@PathVariable String sessionId) {
@@ -65,6 +65,7 @@ public class ChatMessageController {
     @PostMapping("/chat-messages")
     public ApiResponse<CreateChatMessageResponse> createChatMessage(@RequestBody CreateChatMessageRequest request,
                                                                      HttpServletRequest httpRequest) {
+        request.rejectRetiredFields();
         // 入口限流先于会话锁和任何持久化执行，避免被拒请求产生 DB/outbox 副作用。
         entryRateLimiter.checkAllowed(httpRequest);
         // 入口锁只保护“开始一轮 turn”这个动作，避免同一个 session

@@ -187,8 +187,6 @@ chatagent: # Groups chatagent configuration.
       emit-debug-metadata: false # Controls emit debug metadata behavior for agent turn contract.
       intent-kb-inheritance-enabled: false # Controls whether intent kb inheritance is enabled for agent turn contract.
     runtime: # Groups runtime configuration.
-      default-mode: REACT # Selects default mode behavior for agent runtime.
-      mode-selection: USER_EXPLICIT # Sets mode selection for agent runtime.
       react: # Groups react configuration.
         max-steps: 20 # Sets the upper bound for max steps under runtime react.
         max-tool-calls-per-step: 4 # Sets the upper bound for max tool calls per step under runtime react.
@@ -196,20 +194,6 @@ chatagent: # Groups chatagent configuration.
         max-total-tool-calls: 20 # Sets the upper bound for max total tool calls under runtime react.
         max-total-llm-calls: 24 # Sets the upper bound for max total llm calls under runtime react.
         max-elapsed-ms: 300000 # Sets max elapsed in milliseconds for runtime react.
-      deepthink: # Groups deepthink configuration.
-        enabled: true # Controls whether runtime deepthink is enabled.
-        max-plan-items: 5 # Sets the upper bound for max plan items under runtime deepthink.
-        max-react-steps-per-plan-item: 3 # Sets the upper bound for max react steps per plan item under runtime deepthink.
-        max-reflection-rounds: 2 # Sets the upper bound for max reflection rounds under runtime deepthink.
-        max-verification-rounds: 2 # Sets the upper bound for max verification rounds under runtime deepthink.
-        max-total-tool-calls: 20 # Sets the upper bound for max total tool calls under runtime deepthink.
-        max-total-llm-calls: 30 # Sets the upper bound for max total llm calls under runtime deepthink.
-        max-total-tool-proposals: 30 # Sets the upper bound for max total tool proposals under runtime deepthink.
-        max-elapsed-ms: 300000 # Sets max elapsed in milliseconds for runtime deepthink.
-        planning-model-deep-thinking: true # Controls planning model deep thinking behavior for runtime deepthink.
-        execution-model-deep-thinking: false # Controls execution model deep thinking behavior for runtime deepthink.
-        reflection-model-deep-thinking: true # Controls reflection model deep thinking behavior for runtime deepthink.
-        verification-model-deep-thinking: true # Controls verification model deep thinking behavior for runtime deepthink.
   memory: # Groups memory configuration.
     l1-window-turns: 48 # Sets l1 window turns for chatagent memory.
     l1-token-budget: 256000 # Sets l1 token budget for chatagent memory.

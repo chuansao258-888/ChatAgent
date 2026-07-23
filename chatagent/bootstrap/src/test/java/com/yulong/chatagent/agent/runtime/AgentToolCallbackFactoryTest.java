@@ -1,7 +1,6 @@
 package com.yulong.chatagent.agent.runtime;
 
 import com.yulong.chatagent.agent.application.ToolFacadeService;
-import com.yulong.chatagent.agent.runtime.AgentExecutionMode;
 import com.yulong.chatagent.agent.runtime.contract.ContractTestSupport;
 import com.yulong.chatagent.agent.runtime.contract.TurnExecutionContract;
 import com.yulong.chatagent.agent.tools.WebSearchTools;
@@ -43,8 +42,7 @@ class AgentToolCallbackFactoryTest {
                 IntentToolScopeMode.AGENT_DEFAULT_WITH_INTENT_NARROWING);
         AgentDTO agent = AgentDTO.builder().id("assistant-1").allowedTools(List.of()).build();
         TurnExecutionContract contract = ContractTestSupport.contractBuilder().build(
-                null, "summarize the uploaded report.pdf", "summarize the uploaded report.pdf",
-                AgentExecutionMode.REACT);
+                null, "summarize the uploaded report.pdf", "summarize the uploaded report.pdf");
 
         List<ToolCallback> callbacks = factory.create(
                 agent, resolution(IntentKind.CLARIFY, List.of(), List.of()), contract);
@@ -65,7 +63,7 @@ class AgentToolCallbackFactoryTest {
                 IntentToolScopeMode.AGENT_DEFAULT_WITH_INTENT_NARROWING);
         AgentDTO agent = AgentDTO.builder().id("assistant-1").allowedTools(List.of()).build();
         TurnExecutionContract contract = ContractTestSupport.contractBuilder().build(
-                null, "hello there", "hello there", AgentExecutionMode.REACT);
+                null, "hello there", "hello there");
 
         List<ToolCallback> callbacks = factory.create(
                 agent, resolution(IntentKind.KB, List.of(), List.of("kb-1")), contract);

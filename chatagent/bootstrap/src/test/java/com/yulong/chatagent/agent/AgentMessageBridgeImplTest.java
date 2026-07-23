@@ -76,8 +76,7 @@ class AgentMessageBridgeImplTest {
     void shouldAttachCitationsToFinalAssistantMessageAndClearHolder() {
         currentTurnCitationHolder.put("session-1", "turn-1", List.of(citation("doc-1")));
         var contract = com.yulong.chatagent.agent.runtime.contract.ContractTestSupport.contractBuilder()
-                .build(null, "uploaded report", "uploaded report",
-                        com.yulong.chatagent.agent.runtime.AgentExecutionMode.REACT);
+                .build(null, "uploaded report", "uploaded report");
         currentTurnCitationHolder.recordRetrievalResult(
                 "session-1", "turn-1",
                 com.yulong.chatagent.rag.model.RetrievalExecutionResult.noHit(

@@ -91,28 +91,8 @@ public class ChatMessageConverter {
                 .turnSeq(request.getTurnSeq())
                 .role(request.getRole())
                 .content(request.getContent())
-                .metadata(resolveMetadata(request))
+                .metadata(request.getMetadata())
                 .build();
-    }
-
-    private ChatMessageDTO.MetaData resolveMetadata(CreateChatMessageRequest request) {
-        ChatMessageDTO.MetaData metadata = request.getMetadata();
-        if (request.getExecutionMode() == null) {
-            return metadata;
-        }
-        ChatMessageDTO.MetaData.MetaDataBuilder builder = ChatMessageDTO.MetaData.builder()
-                .executionMode(request.getExecutionMode());
-        if (metadata != null) {
-            builder.toolResponse(metadata.getToolResponse())
-                    .toolCalls(metadata.getToolCalls())
-                    .citations(metadata.getCitations())
-                    .internal(metadata.getInternal())
-                    .deepThinkPhase(metadata.getDeepThinkPhase())
-                    .planStepId(metadata.getPlanStepId())
-                    .agentTrace(metadata.getAgentTrace())
-                    .retrieval(metadata.getRetrieval());
-        }
-        return builder.build();
     }
 
     public void updateDTOFromRequest(ChatMessageDTO dto, UpdateChatMessageRequest request) {

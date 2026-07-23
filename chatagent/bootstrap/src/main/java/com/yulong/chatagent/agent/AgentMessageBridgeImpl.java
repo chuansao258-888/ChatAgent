@@ -213,9 +213,6 @@ public class AgentMessageBridgeImpl implements AgentMessageBridge {
     public void publishPersistedToolResponse(
             com.yulong.chatagent.agent.tools.ToolExecutionLedgerPort.PersistedToolResponse persisted) {
         var committed = persisted.committed();
-        if (committed.internal()) {
-            return;
-        }
         ChatMessageDTO dto = ChatMessageDTO.builder()
                 .id(persisted.messageId())
                 .turnSeq(persisted.turnSeq())
@@ -225,9 +222,6 @@ public class AgentMessageBridgeImpl implements AgentMessageBridge {
                 .turnId(committed.turnId())
                 .metadata(ChatMessageDTO.MetaData.builder()
                         .toolResponse(committed.response())
-                        .internal(committed.internal() ? Boolean.TRUE : null)
-                        .deepThinkPhase(committed.deepThinkPhase())
-                        .planStepId(committed.planStepId())
                         .build())
                 .build();
         ChatMessageVO vo = chatMessageConverter.toVO(dto);
@@ -974,32 +968,17 @@ public class AgentMessageBridgeImpl implements AgentMessageBridge {
         return bufferedResponse;
     }
 
-    // ========== 内部决策收集（Phase 3: DeepThink 内部调用路径） ==========
-
     @Override
     public BufferedStreamingResponse collectDecisionResponse(String chatSessionId,
                                                               String turnId,
                                                               Prompt prompt,
                                                               String systemPrompt,
                                                               List<ToolCallback> tools,
-                                                              LLMService llmService,
-                                                              DecisionVisibility visibility,
-                                                              boolean deepThinking,
-                                                              String deepThinkPhase,
-                                                              String planStepId) {
-        // USER_VISIBLE_PROVISIONAL 走现有 streamDecisionResponse 路径，完全向后兼容。
-        if (visibility == DecisionVisibility.USER_VISIBLE_PROVISIONAL) {
-            return streamDecisionResponse(chatSessionId, turnId, prompt, systemPrompt, tools, llmService);
-        }
-
-        // === INTERNAL_TRACE_ONLY 路径 ===
-        // 不创建 provisional 消息、不流式推前端、tool_call/tool_response 持久化为 internal 消息。
-        log.info("Collecting internal decision: sessionId={}, turnId={}, phase={}, stepId={}, deepThinking={}",
-                chatSessionId, turnId, deepThinkPhase, planStepId, deepThinking);
-
-        // 内部决策不需要外部 callback，流式事件只由 RoutingLLMService 内部 collector 收集。
+                                                              LLMService llmService) {
+        log.info("Collecting tool-routing decision: sessionId={}, turnId={}",
+                chatSessionId, turnId);
         BufferedStreamingResponse bufferedResponse = llmService.streamDecisionWithRouting(
-                prompt, systemPrompt, tools, deepThinking);
+                prompt, systemPrompt, tools, false);
 
         Assert.notNull(bufferedResponse, "Buffered streamed response cannot be null");
         Assert.notNull(bufferedResponse.response(), "Buffered streamed response cannot carry a null ChatResponse");
@@ -1012,71 +991,6 @@ public class AgentMessageBridgeImpl implements AgentMessageBridge {
         // by AgentToolExecutionEngine. Raw model arguments must never reach storage here.
 
         return bufferedResponse;
-    }
-
-    private boolean shouldPersistInternalDecision(boolean deepThinking, String deepThinkPhase, String planStepId) {
-        return deepThinking
-                || (deepThinkPhase != null && !deepThinkPhase.isBlank())
-                || (planStepId != null && !planStepId.isBlank());
-    }
-
-    @Override
-    public void publishStatusEvent(String chatSessionId, String turnId, SseMessage.Type type, String statusText) {
-        // status-only SSE：只有 statusText + turnId，没有 message 和 metadata。
-        sseService.publish(chatSessionId, SseMessage.builder()
-                .type(type)
-                .payload(SseMessage.Payload.builder()
-                        .statusText(statusText)
-                        .turnId(turnId)
-                        .build())
-                .build());
-    }
-
-    /**
-     * 持久化 internal assistant 消息（含 tool calls），不推送 SSE。
-     */
-    @Override
-    public void persistInternalAssistantToolCalls(String chatSessionId, String turnId,
-                                                  AssistantMessage output,
-                                                  String deepThinkPhase, String planStepId) {
-        ChatMessageDTO dto = ChatMessageDTO.builder()
-                .role(ChatMessageDTO.RoleType.ASSISTANT)
-                .content(output.getText())
-                .sessionId(chatSessionId)
-                .turnId(turnId)
-                .metadata(ChatMessageDTO.MetaData.builder()
-                        .toolCalls(output.getToolCalls())
-                        .internal(true)
-                        .deepThinkPhase(deepThinkPhase)
-                        .planStepId(planStepId)
-                        .build())
-                .build();
-        chatMessageFacadeService.createChatMessage(dto);
-    }
-
-    /**
-     * 持久化 internal tool response 消息，不推送 SSE。
-     * DeepThink 引擎执行工具后可调用此方法记录工具响应。
-     */
-    @Override
-    public void persistInternalToolResponses(String chatSessionId, String turnId,
-                                              ToolResponseMessage toolResponseMessage,
-                                              String deepThinkPhase, String planStepId) {
-        for (ToolResponseMessage.ToolResponse toolResponse : toolResponseMessage.getResponses()) {
-            ChatMessageDTO dto = ChatMessageDTO.builder()
-                    .role(ChatMessageDTO.RoleType.TOOL)
-                    .content(toolResponse.responseData())
-                    .sessionId(chatSessionId)
-                    .turnId(turnId)
-                    .metadata(ChatMessageDTO.MetaData.builder()
-                            .toolResponse(toolResponse)
-                            .internal(true)
-                            .deepThinkPhase(deepThinkPhase)
-                            .planStepId(planStepId)
-                            .build())
-                    .build();
-            chatMessageFacadeService.createChatMessage(dto);
-        }
     }
 
     // 当前生产流程没有调用 publishBufferedFinalResponse：
@@ -1465,33 +1379,4 @@ public class AgentMessageBridgeImpl implements AgentMessageBridge {
         }
     }
 
-    // ========== Trace Metadata 附加（Phase 4 Fix 2） ==========
-
-    @Override
-    public void attachTraceMetadata(String chatSessionId, String turnId, com.yulong.chatagent.support.dto.AgentTraceMetadata trace) {
-        List<ChatMessageDTO> recentMessages = chatMessageFacadeService
-                .getChatMessagesBySessionIdRecently(chatSessionId, 50);
-
-        // 从最新消息向前查找指定 turn 的非 internal assistant 消息
-        for (int i = recentMessages.size() - 1; i >= 0; i--) {
-            ChatMessageDTO msg = recentMessages.get(i);
-            if (turnId.equals(msg.getTurnId())
-                    && msg.getRole() == ChatMessageDTO.RoleType.ASSISTANT
-                    && !(msg.getMetadata() != null && Boolean.TRUE.equals(msg.getMetadata().getInternal()))) {
-                ChatMessageDTO.MetaData meta = msg.getMetadata();
-                if (meta == null) {
-                    meta = ChatMessageDTO.MetaData.builder().build();
-                }
-                meta.setAgentTrace(trace);
-                msg.setMetadata(meta);
-                UpdateChatMessageRequest updateReq = new UpdateChatMessageRequest();
-                updateReq.setMetadata(meta);
-                chatMessageFacadeService.updateChatMessage(msg.getId(), updateReq);
-                publishContent(chatSessionId, msg.getId(), chatMessageConverter.toVO(msg));
-                log.info("Attached trace metadata to message {} for turn {}", msg.getId(), turnId);
-                return;
-            }
-        }
-        log.warn("No non-internal assistant message found for turn {} to attach trace", turnId);
-    }
 }

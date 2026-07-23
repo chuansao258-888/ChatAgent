@@ -21,7 +21,7 @@ import java.util.List;
 
 /**
  * Application service implementing chat-message CRUD: list / create / append / update / delete
- * messages, with session-ownership enforcement and filtering of DeepThink internal-trace messages
+ * messages with session-ownership enforcement
  * from the user-facing history.
  */
 @Service
@@ -36,15 +36,9 @@ public class ChatMessageFacadeServiceImpl implements ChatMessageFacadeService {
     public ChatMessageVO[] getChatMessagesBySessionId(String sessionId) {
         requireOwnedSessionIfAuthenticated(sessionId);
         List<ChatMessageDTO> chatMessages = chatMessageRepository.findBySessionId(sessionId);
-        List<ChatMessageVO> result = new ArrayList<>();
-        for (ChatMessageDTO chatMessage : chatMessages) {
-            // 过滤掉 DeepThink 内部 trace 消息，不展示在用户聊天历史中。
-            if (isInternal(chatMessage)) {
-                continue;
-            }
-            result.add(chatMessageConverter.toVO(chatMessage));
-        }
-        return result.toArray(new ChatMessageVO[0]);
+        return chatMessages.stream()
+                .map(chatMessageConverter::toVO)
+                .toArray(ChatMessageVO[]::new);
     }
 
     @Override
@@ -179,10 +173,6 @@ public class ChatMessageFacadeServiceImpl implements ChatMessageFacadeService {
             throw new BizException("Failed to create chat message");
         }
         return chatMessageDTO;
-    }
-
-    private boolean isInternal(ChatMessageDTO dto) {
-        return dto.getMetadata() != null && Boolean.TRUE.equals(dto.getMetadata().getInternal());
     }
 
     private void requireOwnedSessionIfAuthenticated(String sessionId) {

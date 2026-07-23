@@ -5,7 +5,7 @@ import com.yulong.chatagent.agent.AgentRunResult;
 /**
  * Agent 运行时引擎接口。
  * <p>
- * ChatAgent 作为 per-turn 门面，内部委托给具体的运行时引擎执行 ReAct 或 DeepThink 循环。
+ * ChatAgent 作为 per-turn 门面，内部委托给单一运行时引擎执行循环。
  * 这样可以把不同运行模式的循环逻辑隔离到各自的实现类中。
  */
 public interface AgentRuntimeEngine {

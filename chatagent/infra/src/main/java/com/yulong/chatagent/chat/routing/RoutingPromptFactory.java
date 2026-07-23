@@ -20,8 +20,9 @@ import java.util.Locale;
 /**
  * 把外部 Prompt、system prompt、工具列表与候选模型重组成路由层可调用的 Prompt。
  *
- * <p>核心是按目标厂商复制/转换 ChatOptions、重新挂载运行时工具，并在 deepThinking 时按候选策略
- * 注入 thinking 开关或模型覆盖（Anthropic-compatible thinking / DeepSeek model override）。</p>
+ * <p>核心是按目标厂商复制/转换 ChatOptions、重新挂载运行时工具，并在 provider reasoning
+ * capability（代码参数名 {@code deepThinking}）启用时按候选策略注入 thinking 开关或模型覆盖。
+ * 该开关不选择 Agent runtime。</p>
  */
 @Component
 public class RoutingPromptFactory {
@@ -62,7 +63,7 @@ public class RoutingPromptFactory {
         if (copied instanceof ToolCallingChatOptions toolOptions) {
             toolOptions.setToolCallbacks(tools == null ? List.of() : List.copyOf(tools));
         }
-        // 最后根据 deepThinking 和候选配置注入 thinking 开关或模型覆盖。
+        // 最后根据 provider reasoning capability 和候选配置注入 thinking 开关或模型覆盖。
         applyThinkingOptions(copied, target, deepThinking);
         return copied;
     }
@@ -135,7 +136,8 @@ public class RoutingPromptFactory {
             return;
         }
 
-        // 其他策略只在 DeepThink 中开启；普通 DeepSeek 的显式 disabled 由原始请求适配层注入。
+        // 其他策略只在 provider reasoning capability 启用时开启；
+        // 普通 DeepSeek 的显式 disabled 由原始请求适配层注入。
         if (!deepThinking) {
             return;
         }
@@ -149,7 +151,7 @@ public class RoutingPromptFactory {
             return;
         }
 
-        // 模型覆盖策略：适合用同一个候选配置在 deepThinking 时临时切换到 thinkingModel。
+        // 模型覆盖策略：provider reasoning capability 启用时临时切换到 thinkingModel。
         if ("MODEL_OVERRIDE".equalsIgnoreCase(strategy)
                 && options instanceof DeepSeekChatOptions deepSeekChatOptions
                 && StringUtils.hasText(candidate.getThinkingModel())) {

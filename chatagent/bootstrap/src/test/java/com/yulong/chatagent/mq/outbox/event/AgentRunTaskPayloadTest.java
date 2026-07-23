@@ -1,7 +1,6 @@
 package com.yulong.chatagent.mq.outbox.event;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.yulong.chatagent.agent.runtime.AgentExecutionMode;
 import com.yulong.chatagent.agent.runtime.contract.IntentLabel;
 import com.yulong.chatagent.agent.runtime.contract.RetrievalMode;
 import com.yulong.chatagent.agent.runtime.contract.RetrievalSource;
@@ -49,37 +48,11 @@ class AgentRunTaskPayloadTest {
 
         assertThat(payload.userId()).isEmpty();
         assertThat(payload.turnSeq()).isNull();
-        assertThat(payload.executionMode()).isEqualTo(AgentExecutionMode.REACT);
         assertThat(payload.forceRollback()).isFalse();
         // 老消息没有 executionContract 字段，反序列化后应为 null（向后兼容）。
         assertThat(payload.executionContract()).isNull();
         assertThat(payload.toChatEvent().getUserId()).isEmpty();
-        assertThat(payload.toChatEvent().getExecutionMode()).isEqualTo(AgentExecutionMode.REACT);
         assertThat(payload.toChatEvent().getExecutionContract()).isNull();
-    }
-
-    @Test
-    void shouldPreserveExecutionModeAcrossMqPayloadRoundTrip() throws Exception {
-        ChatEvent event = new ChatEvent(
-                "agent-1",
-                "session-1",
-                "turn-1",
-                7L,
-                "msg-1",
-                "hello",
-                3,
-                null,
-                "rewritten",
-                "user-1",
-                AgentExecutionMode.DEEPTHINK
-        );
-
-        AgentRunTaskPayload payload = AgentRunTaskPayload.fromChatEvent(event);
-        String json = objectMapper.writeValueAsString(payload);
-        AgentRunTaskPayload restoredPayload = objectMapper.readValue(json, AgentRunTaskPayload.class);
-
-        assertThat(restoredPayload.executionMode()).isEqualTo(AgentExecutionMode.DEEPTHINK);
-        assertThat(restoredPayload.toChatEvent().getExecutionMode()).isEqualTo(AgentExecutionMode.DEEPTHINK);
     }
 
     @Test
@@ -95,7 +68,7 @@ class AgentRunTaskPayloadTest {
                 null
         );
         TurnExecutionContract contract = com.yulong.chatagent.agent.runtime.contract.ContractTestSupport.contractBuilder()
-                .build(resolution, "年假怎么申请？", "年假 申请 流程", AgentExecutionMode.DEEPTHINK);
+                .build(resolution, "年假怎么申请？", "年假 申请 流程");
         ChatEvent event = new ChatEvent(
                 "agent-1",
                 "session-1",
@@ -107,12 +80,12 @@ class AgentRunTaskPayloadTest {
                 resolution,
                 "年假 申请 流程",
                 "user-1",
-                AgentExecutionMode.DEEPTHINK,
                 contract
         );
 
         AgentRunTaskPayload payload = AgentRunTaskPayload.fromChatEvent(event);
         String json = objectMapper.writeValueAsString(payload);
+        assertThat(json).doesNotContain("executionMode");
         AgentRunTaskPayload restoredPayload = objectMapper.readValue(json, AgentRunTaskPayload.class);
 
         assertThat(restoredPayload.executionContract()).isNotNull();
@@ -123,7 +96,6 @@ class AgentRunTaskPayloadTest {
         assertThat(restored.retrieval().mode()).isEqualTo(RetrievalMode.REQUIRED_BEFORE_ANSWER);
         assertThat(restored.retrieval().source()).isEqualTo(RetrievalSource.INTENT_KB);
         assertThat(restored.intent().kind()).isEqualTo(IntentKind.KB);
-        assertThat(restored.executionMode()).isEqualTo(AgentExecutionMode.DEEPTHINK);
 
         // restored ChatEvent 也必须保留 contract（consumer 侧从 payload 恢复）。
         ChatEvent restoredEvent = restoredPayload.toChatEvent();
@@ -152,11 +124,10 @@ class AgentRunTaskPayloadTest {
                 List.of(), false, false);
         TurnExecutionContract contract = com.yulong.chatagent.agent.runtime.contract.ContractTestSupport
                 .contractBuilder().build(resolution, "annual leave process", "annual leave process",
-                        AgentExecutionMode.REACT, understanding);
+                        understanding);
         ChatEvent event = new ChatEvent(
                 "agent-1", "session-1", "turn-1", 8L, "msg-1",
-                "annual leave process", 3, resolution, "annual leave process", "user-1",
-                AgentExecutionMode.REACT, contract);
+                "annual leave process", 3, resolution, "annual leave process", "user-1", contract);
 
         AgentRunTaskPayload restored = objectMapper.readValue(
                 objectMapper.writeValueAsString(AgentRunTaskPayload.fromChatEvent(event)),

@@ -17,7 +17,6 @@ import type {
 } from "../../../types";
 import CitationInlineTag from "./CitationInlineTag.tsx";
 import CitationSourcePanel from "./CitationSourcePanel.tsx";
-import DeepThinkTracePanel from "./DeepThinkTracePanel.tsx";
 
 interface AgentChatHistoryProps {
   messages: ChatMessageVO[];
@@ -273,8 +272,7 @@ const isVisibleToolActivityMessage = (message: ChatMessageVO): boolean => {
     message.role === "assistant" &&
     Boolean(message.metadata?.toolCalls?.length) &&
     !message.content.trim() &&
-    !message.metadata?.citations?.length &&
-    !message.metadata?.agentTrace
+    !message.metadata?.citations?.length
   );
 };
 
@@ -292,10 +290,6 @@ const buildVisibleChatItems = (messages: ChatMessageVO[]): VisibleChatItem[] => 
   };
 
   for (const message of messages) {
-    if (message.metadata?.internal) {
-      continue;
-    }
-
     if (isVisibleToolActivityMessage(message)) {
       toolGroup.push(message);
       continue;
@@ -482,8 +476,6 @@ const AgentChatHistory: React.FC<AgentChatHistoryProps> = ({
 
   const getStatusLabel = () => {
     switch (agentStatusType) {
-      case "AI_PLANNING":
-        return "Planning";
       case "AI_THINKING":
         return "Thinking";
       case "AI_EXECUTING":
@@ -553,9 +545,6 @@ const AgentChatHistory: React.FC<AgentChatHistoryProps> = ({
                       messageId={message.id}
                       citations={message.metadata.citations}
                     />
-                  ) : null}
-                  {message.metadata?.agentTrace ? (
-                    <DeepThinkTracePanel trace={message.metadata.agentTrace} />
                   ) : null}
                 </div>
               </div>

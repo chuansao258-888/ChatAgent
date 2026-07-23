@@ -2,7 +2,6 @@ package com.yulong.chatagent.mq.outbox.event;
 
 import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonProperty;
-import com.yulong.chatagent.agent.runtime.AgentExecutionMode;
 import com.yulong.chatagent.agent.runtime.contract.TurnExecutionContract;
 import com.yulong.chatagent.conversation.event.ChatEvent;
 import com.yulong.chatagent.intent.application.IntentResolution;
@@ -24,7 +23,6 @@ public record AgentRunTaskPayload(
         IntentResolution intentResolution,
         String rewrittenInput,
         String userId,
-        AgentExecutionMode executionMode,
         boolean forceRollback,
         TurnExecutionContract executionContract
 ) {
@@ -41,11 +39,10 @@ public record AgentRunTaskPayload(
             @JsonProperty("intentResolution") IntentResolution intentResolution,
             @JsonProperty("rewrittenInput") String rewrittenInput,
             @JsonProperty(value = "userId", defaultValue = "") String userId,
-            @JsonProperty("executionMode") AgentExecutionMode executionMode,
             @JsonProperty(value = "forceRollback", defaultValue = "false") boolean forceRollback,
             @JsonProperty("executionContract") TurnExecutionContract executionContract
     ) {
-        // JsonCreator 构造器保证老消息缺少 userId/executionMode/forceRollback/executionContract 字段时仍能兼容反序列化。
+        // JsonCreator 构造器保证老消息缺少 userId/forceRollback/executionContract 字段时仍能反序列化。
         this.agentId = agentId;
         this.sessionId = sessionId;
         this.turnId = turnId;
@@ -56,7 +53,6 @@ public record AgentRunTaskPayload(
         this.intentResolution = intentResolution;
         this.rewrittenInput = rewrittenInput;
         this.userId = userId == null ? "" : userId;
-        this.executionMode = executionMode == null ? AgentExecutionMode.REACT : executionMode;
         this.forceRollback = forceRollback;
         this.executionContract = executionContract;
     }
@@ -73,7 +69,7 @@ public record AgentRunTaskPayload(
                                String userId,
                                boolean forceRollback) {
         this(agentId, sessionId, turnId, turnSeq, chatMessageId, userInput, recentHistorySize,
-                intentResolution, rewrittenInput, userId, AgentExecutionMode.REACT, forceRollback, null);
+                intentResolution, rewrittenInput, userId, forceRollback, null);
     }
 
     public static AgentRunTaskPayload fromChatEvent(ChatEvent event) {
@@ -89,7 +85,6 @@ public record AgentRunTaskPayload(
                 event.getIntentResolution(),
                 event.getRewrittenInput(),
                 event.getUserId(),
-                event.getExecutionMode(),
                 false,
                 event.getExecutionContract()
         );
@@ -108,7 +103,6 @@ public record AgentRunTaskPayload(
                 intentResolution,
                 rewrittenInput,
                 userId,
-                executionMode,
                 forceRollback,
                 executionContract
         );
@@ -127,7 +121,6 @@ public record AgentRunTaskPayload(
                 intentResolution,
                 rewrittenInput,
                 userId,
-                executionMode,
                 executionContract
         );
     }

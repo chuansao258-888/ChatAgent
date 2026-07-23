@@ -2,13 +2,10 @@ package com.yulong.chatagent.agent;
 
 import com.yulong.chatagent.agent.prompt.PromptConstants;
 import com.yulong.chatagent.agent.prompt.PromptLoader;
-import com.yulong.chatagent.agent.runtime.AgentExecutionMode;
-import com.yulong.chatagent.agent.runtime.AgentExecutionModeResolver;
 import com.yulong.chatagent.agent.runtime.AgentRunContext;
 import com.yulong.chatagent.agent.runtime.AgentRunPolicy;
 import com.yulong.chatagent.agent.runtime.AgentRunPolicyProperties;
 import com.yulong.chatagent.agent.runtime.AgentRuntimeEngine;
-import com.yulong.chatagent.agent.deepthink.DeepThinkRuntimeEngine;
 import com.yulong.chatagent.agent.runtime.CurrentChatSessionHolder;
 import com.yulong.chatagent.agent.runtime.CurrentIntentResolutionHolder;
 import com.yulong.chatagent.agent.runtime.CurrentTurnKnowledgeHitHolder;
@@ -39,12 +36,11 @@ import java.util.Map;
  * 每次用户消息都会创建一个新的 {@code ChatAgent}，它负责：
  * <ul>
  *   <li>运行时上下文的绑定和清理（ThreadLocal、记忆窗口等）</li>
- *   <li>运行模式解析（ReAct / DeepThink）</li>
- *   <li>委托给具体的 {@link AgentRuntimeEngine} 执行循环</li>
+ *   <li>委托给唯一的 ReAct {@link AgentRuntimeEngine} 执行循环</li>
  *   <li>错误处理</li>
  * </ul>
  * <p>
- * 实际的 ReAct 或 DeepThink 循环逻辑在对应的 Engine 实现中，
+ * 实际的 ReAct 循环逻辑在 {@link ReactRuntimeEngine} 中，
  * ChatAgent 本身不包含循环逻辑。
  */
 public class ChatAgent {
@@ -57,7 +53,6 @@ public class ChatAgent {
     private final String turnId;
     private final AgentRuntimeEngine runtimeEngine;
     private final AgentRunContext runContext;
-    private final AgentExecutionMode executionMode;
     // ARRB Phase 1（F-1/F-2）：可选的 approval/ledger ports，由 ChatAgentFactory 注入。
     // null 时退回基线行为（向后兼容既有构造路径）。
     private final com.yulong.chatagent.agent.tools.ToolApprovalPort approvalPort;
@@ -71,7 +66,6 @@ public class ChatAgent {
         this.turnId = null;
         this.runtimeEngine = null;
         this.runContext = null;
-        this.executionMode = AgentExecutionMode.REACT;
         this.approvalPort = null;
         this.ledgerPort = null;
     }
@@ -96,58 +90,7 @@ public class ChatAgent {
         this(agentId, name, description, systemPrompt, promptLoader, llmService,
                 maxMessages, memory, availableTools, sessionFileSummary, sessionSummary,
                 relevantLongTermMemories, userId, turnId, chatSessionId, messageBridge,
-                policyProperties, AgentExecutionMode.REACT);
-    }
-
-    public ChatAgent(String agentId,
-                     String name,
-                     String description,
-                     String systemPrompt,
-                     PromptLoader promptLoader,
-                     LLMService llmService,
-                     Integer maxMessages,
-                     List<Message> memory,
-                     List<ToolCallback> availableTools,
-                     String sessionFileSummary,
-                     String sessionSummary,
-                     String relevantLongTermMemories,
-                     String userId,
-                     String turnId,
-                     String chatSessionId,
-                     AgentMessageBridge messageBridge,
-                     AgentRunPolicyProperties policyProperties,
-                     AgentExecutionMode executionMode) {
-        this(agentId, name, description, systemPrompt, promptLoader, llmService,
-                maxMessages, memory, availableTools, sessionFileSummary, sessionSummary,
-                relevantLongTermMemories, userId, turnId, chatSessionId, messageBridge,
-                policyProperties, executionMode, null, null, null);
-    }
-
-    public ChatAgent(String agentId,
-                     String name,
-                     String description,
-                     String systemPrompt,
-                     PromptLoader promptLoader,
-                     LLMService llmService,
-                     Integer maxMessages,
-                     List<Message> memory,
-                     List<ToolCallback> availableTools,
-                     String sessionFileSummary,
-                     String sessionSummary,
-                     String relevantLongTermMemories,
-                     String userId,
-                     String turnId,
-                     String chatSessionId,
-                     AgentMessageBridge messageBridge,
-                     AgentRunPolicyProperties policyProperties,
-                     AgentExecutionMode executionMode,
-                     com.yulong.chatagent.agent.runtime.contract.TurnExecutionContract executionContract,
-                     com.yulong.chatagent.agent.tools.ToolApprovalPort approvalPort,
-                     com.yulong.chatagent.agent.tools.ToolExecutionLedgerPort ledgerPort) {
-        this(agentId, name, description, systemPrompt, promptLoader, llmService, maxMessages, memory,
-                availableTools, sessionFileSummary, sessionSummary, relevantLongTermMemories, userId, turnId,
-                chatSessionId, messageBridge, policyProperties, executionMode, executionContract, approvalPort,
-                ledgerPort, null);
+                policyProperties, null, null, null, null);
     }
 
     public ChatAgent(String agentId, String name, String description, String systemPrompt,
@@ -155,7 +98,6 @@ public class ChatAgent {
                      List<Message> memory, List<ToolCallback> availableTools, String sessionFileSummary,
                      String sessionSummary, String relevantLongTermMemories, String userId, String turnId,
                      String chatSessionId, AgentMessageBridge messageBridge, AgentRunPolicyProperties policyProperties,
-                     AgentExecutionMode executionMode,
                      com.yulong.chatagent.agent.runtime.contract.TurnExecutionContract executionContract,
                      com.yulong.chatagent.agent.tools.ToolApprovalPort approvalPort,
                      com.yulong.chatagent.agent.tools.ToolExecutionLedgerPort ledgerPort,
@@ -164,7 +106,6 @@ public class ChatAgent {
         this.name = name;
         this.chatSessionId = chatSessionId;
         this.turnId = turnId;
-        this.executionMode = AgentExecutionModeResolver.resolve(executionMode, policyProperties);
         this.approvalPort = approvalPort;
         this.ledgerPort = ledgerPort;
 
@@ -197,17 +138,10 @@ public class ChatAgent {
         // Disable Spring AI auto tool execution
         ToolCallingChatOptions chatOptions = DefaultToolCallingChatOptions.builder()
                 .internalToolExecutionEnabled(false)
-                .toolContext(buildToolContext(userId, chatSessionId, turnId, this.executionMode, currentUserInput))
+                .toolContext(buildToolContext(userId, chatSessionId, turnId, currentUserInput))
                 .build();
 
-        // Build run policy
-        AgentRunPolicy policy;
-        if (this.executionMode == AgentExecutionMode.DEEPTHINK && policyProperties != null
-                && policyProperties.getDeepthink().isEnabled()) {
-            policy = AgentRunPolicy.deepthink(policyProperties);
-        } else {
-            policy = AgentRunPolicy.react(policyProperties);
-        }
+        AgentRunPolicy policy = AgentRunPolicy.react(policyProperties);
 
         // Build immutable run context（携带 ARRB Phase 1 的 approval/ledger ports）
         this.runContext = new AgentRunContext(
@@ -225,19 +159,12 @@ public class ChatAgent {
                 resolvedRelevantLongTermMemories,
                 messageBridge,
                 policy,
-                this.executionMode,
                 executionContract,
                 approvalPort,
                 ledgerPort
         );
 
-        // Select runtime engine based on execution mode
-        if (this.executionMode == AgentExecutionMode.DEEPTHINK && policyProperties != null
-                && policyProperties.getDeepthink().isEnabled()) {
-            this.runtimeEngine = new DeepThinkRuntimeEngine(this.runContext);
-        } else {
-            this.runtimeEngine = new ReactRuntimeEngine(this.runContext);
-        }
+        this.runtimeEngine = new ReactRuntimeEngine(this.runContext);
     }
 
     /**
@@ -269,7 +196,6 @@ public class ChatAgent {
     private Map<String, Object> buildToolContext(String userId,
                                                  String chatSessionId,
                                                  String turnId,
-                                                 AgentExecutionMode executionMode,
                                                  String currentUserInput) {
         Map<String, Object> context = new LinkedHashMap<>();
         if (StringUtils.hasText(userId)) {
@@ -281,7 +207,6 @@ public class ChatAgent {
         if (StringUtils.hasText(turnId)) {
             context.put("turnId", turnId);
         }
-        context.put("executionMode", executionMode == null ? AgentExecutionMode.REACT.name() : executionMode.name());
         if (StringUtils.hasText(currentUserInput)) context.put("currentUserInput", currentUserInput);
         return context;
     }
@@ -290,11 +215,11 @@ public class ChatAgent {
      * 运行 Agent，委托给具体的运行时引擎执行循环。
      * <p>
      * ChatAgent 本身只负责 ThreadLocal 绑定/清理和错误包装，
-     * 实际的 ReAct 或 DeepThink 循环由 engine.run() 完成。
+     * 实际的 ReAct 循环由 engine.run() 完成。
      */
     public AgentRunResult run() {
-        log.info("ChatAgent facade run started: traceId={}, agentId={}, sessionId={}, executionMode={}",
-                TraceContext.getTraceId(), agentId, chatSessionId, executionMode);
+        log.info("ChatAgent facade run started: traceId={}, agentId={}, sessionId={}",
+                TraceContext.getTraceId(), agentId, chatSessionId);
 
         try {
             if (this.runtimeEngine == null || this.runContext == null) {

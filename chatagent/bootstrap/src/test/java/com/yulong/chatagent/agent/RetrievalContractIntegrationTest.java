@@ -2,7 +2,6 @@ package com.yulong.chatagent.agent;
 
 import com.yulong.chatagent.TestPromptLoader;
 import com.yulong.chatagent.agent.port.AgentKnowledgeBaseRepository;
-import com.yulong.chatagent.agent.runtime.AgentExecutionMode;
 import com.yulong.chatagent.agent.runtime.CurrentChatSessionHolder;
 import com.yulong.chatagent.agent.runtime.CurrentIntentResolutionHolder;
 import com.yulong.chatagent.agent.runtime.CurrentTurnCitationHolder;
@@ -75,7 +74,7 @@ class RetrievalContractIntegrationTest {
                 List.of(),
                 null);
         TurnExecutionContract contract = ContractTestSupport.contractBuilder().build(
-                resolution, query, query, AgentExecutionMode.REACT);
+                resolution, query, query);
 
         ChatSessionRepository chatSessionRepository = mock(ChatSessionRepository.class);
         ChatSessionFileRepository chatSessionFileRepository = mock(ChatSessionFileRepository.class);
@@ -163,7 +162,7 @@ class RetrievalContractIntegrationTest {
                 List.of(IntentNodeDTO.builder().id("b").name("B").build()),
                 List.of("kb-b"), ScopePolicy.FALLBACK_ALLOWED, List.of(), null);
         TurnExecutionContract contract = ContractTestSupport.contractBuilder().buildForRoutes(
-                List.of(routeA, routeB), query, query, AgentExecutionMode.REACT,
+                List.of(routeA, routeB), query, query,
                 multiUnderstanding());
 
         ChatSessionRepository chatSessionRepository = mock(ChatSessionRepository.class);

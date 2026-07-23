@@ -81,7 +81,7 @@ public class AgentModelRoutingConfigurationValidator {
         }
         if (!capabilityResolver.supportsThinking(candidate)) {
             throw new IllegalStateException(
-                    propertyName + " candidate must support DeepThink routing: " + modelId);
+                    propertyName + " candidate must support provider reasoning: " + modelId);
         }
     }
 }

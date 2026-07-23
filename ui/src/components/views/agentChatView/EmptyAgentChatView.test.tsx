@@ -119,13 +119,7 @@ describe("EmptyAgentChatView", () => {
   });
 
   it("reuses the created session when the first message fails and the user retries", async () => {
-    render(
-      <EmptyAgentChatView
-        loading={false}
-        executionMode="REACT"
-        onExecutionModeChange={vi.fn()}
-      />,
-    );
+    render(<EmptyAgentChatView loading={false} />);
 
     fireEvent.change(screen.getByLabelText("empty-chat-input"), {
       target: { value: "Hello from first turn" },
@@ -157,7 +151,6 @@ describe("EmptyAgentChatView", () => {
       turnId: "turn-client",
       content: "Hello from first turn",
       role: "user",
-      executionMode: "REACT",
     });
     expect(hoisted.refreshChatSessionsMock).toHaveBeenCalledTimes(1);
     expect(hoisted.navigateMock).toHaveBeenCalledWith("/chat/session-1");
@@ -165,20 +158,14 @@ describe("EmptyAgentChatView", () => {
     expect(hoisted.antdMessage.error).toHaveBeenCalledTimes(1);
   });
 
-  it("stores and sends DEEPTHINK mode for the first message in a new chat", async () => {
+  it("sends the first message without a retired execution mode", async () => {
     vi.mocked(createChatMessage).mockReset();
     vi.mocked(createChatMessage).mockResolvedValue({
       chatMessageId: "user-1",
       turnId: "turn-server",
     });
 
-    render(
-      <EmptyAgentChatView
-        loading={false}
-        executionMode="DEEPTHINK"
-        onExecutionModeChange={vi.fn()}
-      />,
-    );
+    render(<EmptyAgentChatView loading={false} />);
 
     fireEvent.change(screen.getByLabelText("empty-chat-input"), {
       target: { value: "Plan this carefully" },
@@ -191,11 +178,7 @@ describe("EmptyAgentChatView", () => {
         turnId: "turn-client",
         content: "Plan this carefully",
         role: "user",
-        executionMode: "DEEPTHINK",
       });
     });
-    expect(localStorage.getItem("chatagent:execution-mode:session-1")).toBe(
-      "DEEPTHINK",
-    );
   });
 });

@@ -1,6 +1,8 @@
 package com.yulong.chatagent.mq.consumer;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.springframework.beans.factory.annotation.Autowired;
 import com.rabbitmq.client.Channel;
 import com.yulong.chatagent.conversation.event.ChatEvent;
@@ -23,6 +25,7 @@ import org.springframework.amqp.core.Message;
 import org.springframework.amqp.rabbit.annotation.RabbitListener;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
+import org.springframework.util.StringUtils;
 
 import java.io.IOException;
 
@@ -146,7 +149,31 @@ public class AgentRunTaskListener extends AbstractRetryingMqConsumer<AgentRunTas
 
     @Override
     protected AgentRunTaskPayload deserializePayload(Message message) throws Exception {
+        JsonNode root = objectMapper.readTree(message.getBody());
+        if (root != null && root.isObject() && root.has("executionMode")) {
+            AgentRunTaskPayload parsedPayload = parseRetiredPayload((ObjectNode) root);
+            throw new StaleAgentRunPayloadException(safeSettlementPayload(parsedPayload));
+        }
         return objectMapper.readValue(message.getBody(), AgentRunTaskPayload.class);
+    }
+
+    private AgentRunTaskPayload parseRetiredPayload(ObjectNode root) {
+        ObjectNode currentContractFields = root.deepCopy();
+        currentContractFields.remove("executionMode");
+        try {
+            return objectMapper.treeToValue(currentContractFields, AgentRunTaskPayload.class);
+        } catch (Exception exception) {
+            return null;
+        }
+    }
+
+    private AgentRunTaskPayload safeSettlementPayload(AgentRunTaskPayload payload) {
+        if (payload == null
+                || !StringUtils.hasText(payload.sessionId())
+                || !StringUtils.hasText(payload.turnId())) {
+            return null;
+        }
+        return payload;
     }
 
     @Override
@@ -252,6 +279,9 @@ public class AgentRunTaskListener extends AbstractRetryingMqConsumer<AgentRunTas
 
     @Override
     protected void onTerminalFailure(AgentRunTaskPayload payload, MqMessageIdentity identity, Exception exception) {
+        if (payload == null && exception instanceof StaleAgentRunPayloadException stalePayloadException) {
+            payload = stalePayloadException.payload();
+        }
         publishFailureIfPossible(payload, identity, exception);
     }
 
@@ -266,5 +296,18 @@ public class AgentRunTaskListener extends AbstractRetryingMqConsumer<AgentRunTas
         }
         // 重试耗尽后仍要通知前端结束 loading，并给用户一条明确失败消息。
         chatEventProcessor.publishFailure(payload.toChatEvent(), exception);
+    }
+
+    private static final class StaleAgentRunPayloadException extends IllegalArgumentException {
+        private final AgentRunTaskPayload payload;
+
+        private StaleAgentRunPayloadException(AgentRunTaskPayload payload) {
+            super("STALE_AGENT_RUN_PAYLOAD: payload field 'executionMode' is retired");
+            this.payload = payload;
+        }
+
+        private AgentRunTaskPayload payload() {
+            return payload;
+        }
     }
 }

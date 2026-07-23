@@ -17,7 +17,6 @@ import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.ToolResponseMessage;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.Generation;
-import org.springframework.ai.chat.prompt.ChatOptions;
 import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.ai.model.tool.ToolCallingManager;
 import org.springframework.ai.model.tool.ToolExecutionResult;
@@ -28,7 +27,7 @@ import org.springframework.util.StringUtils;
 import java.util.List;
 
 /**
- * One Spring-AI tool execution boundary shared by ReAct and DeepThink.
+ * One Spring-AI tool execution boundary for the agent runtime.
  * <p>
  * ARRB Phase 1：每次执行先用共享 {@link ToolCallPreflight} 对模型的一批 tool call 做
  * 规范化与边界检查（batch cap、稳定 server id、参数字节上限、name 校验），再用
@@ -93,26 +92,6 @@ public final class AgentToolExecutionCoordinator {
         return () -> appendPaired(prompt, preflightResult.assistantMessage(), paired);
     }
 
-    public ToolResponseMessage executeDirect(AssistantMessage assistantMessage,
-                                             ChatOptions chatOptions) {
-        if (assistantMessage == null || assistantMessage.getToolCalls() == null
-                || assistantMessage.getToolCalls().isEmpty()) {
-            throw new ToolExecutionException("Tool execution requires at least one tool call");
-        }
-
-        // DeepThink 直连路径同样走 preflight + per-call 隔离。
-        ToolCallPreflight preflight = new ToolCallPreflight(maxCallsPerStep);
-        ToolCallPreflight.ToolCallPreflightResult preflightResult = preflight.normalize(assistantMessage);
-        if (preflightResult.isEmpty()) {
-            throw new ToolExecutionException("Tool execution produced no retained tool calls after preflight");
-        }
-        Prompt prompt = Prompt.builder()
-                .messages(List.of(preflightResult.assistantMessage()))
-                .chatOptions(chatOptions)
-                .build();
-        return PerCallToolExecutor.executePerCall(toolCallingManager, preflightResult, chatOptions, prompt);
-    }
-
     /** 暴露给上层运行时：按 model-facing name 解析 {@link ToolExecutionDescriptor}。 */
     public List<ToolCallback> availableCallbacks() {
         return availableTools;
@@ -158,38 +137,6 @@ public final class AgentToolExecutionCoordinator {
         DispatchBatch batch = dispatchWithContext(preflightResult, prompt, context);
         ToolExecutionResult result = () -> appendPaired(
                 prompt, preflightResult.assistantMessage(), batch.response());
-        return new CoordinatedExecution(result, batch.response(), batch.terminalCommits());
-    }
-
-    /**
-     * ARRB Phase 1：DeepThink 直连路径的运行时上下文版本。语义与 {@link #execute} 的上下文版本一致。
-     */
-    public ToolResponseMessage executeDirect(AssistantMessage assistantMessage,
-                                             ChatOptions chatOptions,
-                                             ToolDispatchContext ctx) {
-        return executeDirectCoordinated(assistantMessage, chatOptions, ctx).response();
-    }
-
-    public CoordinatedExecution executeDirectCoordinated(AssistantMessage assistantMessage,
-                                                         ChatOptions chatOptions,
-                                                         ToolDispatchContext ctx) {
-        if (assistantMessage == null || assistantMessage.getToolCalls() == null
-                || assistantMessage.getToolCalls().isEmpty()) {
-            throw new ToolExecutionException("Tool execution requires at least one tool call");
-        }
-        ToolCallPreflight preflight = new ToolCallPreflight(maxCallsPerStep);
-        ToolCallPreflight.ToolCallPreflightResult preflightResult = preflight.normalize(assistantMessage);
-        if (preflightResult.isEmpty()) {
-            throw new ToolExecutionException("Tool execution produced no retained tool calls after preflight");
-        }
-        ToolDispatchContext context = ctx == null ? ToolDispatchContext.empty() : ctx;
-        Prompt prompt = Prompt.builder()
-                .messages(List.of(preflightResult.assistantMessage()))
-                .chatOptions(chatOptions)
-                .build();
-        DispatchBatch batch = dispatchWithContext(preflightResult, prompt, context);
-        ToolExecutionResult result = () -> List.of(
-                preflightResult.assistantMessage(), batch.response());
         return new CoordinatedExecution(result, batch.response(), batch.terminalCommits());
     }
 
@@ -487,9 +434,8 @@ public final class AgentToolExecutionCoordinator {
     }
 
     /**
-     * 协调器层面的 per-step 上限兜底。ReAct 路径里 {@code AgentThinkingEngine} 已经用自己的
-     * {@code maxToolCallsPerStep} 做了更紧的截断；这里给 DeepThink 直连路径一个保守的默认，
-     * 避免没有任何上限。上层运行时仍可在调用协调器前自行截断。
+     * 协调器层面的 per-step 上限兜底。{@code AgentThinkingEngine} 会使用运行策略中更紧的
+     * 上限；这里避免独立调用协调器时没有任何边界。
      */
     static final int DEFAULT_MAX_CALLS_PER_STEP = 32;
 

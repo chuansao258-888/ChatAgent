@@ -2,6 +2,7 @@ package com.yulong.chatagent.mq.consumer;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.rabbitmq.client.Channel;
+import com.yulong.chatagent.conversation.event.ChatEvent;
 import com.yulong.chatagent.conversation.event.ChatEventProcessor;
 import com.yulong.chatagent.conversation.application.SessionRunCoordinator;
 import com.yulong.chatagent.conversation.application.SessionRunProperties;
@@ -43,6 +44,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -88,6 +90,76 @@ class AgentRunTaskListenerTest {
         verify(distributedLockManager).markCompleted(any());
         verify(channel).basicAck(7L, false);
         verify(rabbitMqMessagePublisher, never()).publish(anyString(), anyString(), any(), anyString());
+    }
+
+    @Test
+    void shouldTerminallyRejectRetiredExecutionModeWithoutProcessingOrRetry() throws Exception {
+        AgentRunTaskListener listener = newListener();
+        when(distributedLockManager.tryAcquire(any(), anyString())).thenReturn(acquiredLock());
+        when(distributedLockManager.acquireSessionExecLock(eq("session-1"), anyString()))
+                .thenReturn(acquiredSessionLock());
+        when(lockWatchdog.watch(any(), any())).thenReturn(() -> {
+        });
+        Message retiredPayload = withRetiredExecutionMode(buildMessage(0, false));
+
+        listener.handle(retiredPayload, channel);
+
+        ArgumentCaptor<ChatEvent> failureEvent = ArgumentCaptor.forClass(ChatEvent.class);
+        verify(chatEventProcessor, never()).process(any());
+        verify(chatEventProcessor, never()).rollbackTurn(anyString(), anyString());
+        verify(chatEventProcessor).publishFailure(failureEvent.capture(), any(IllegalArgumentException.class));
+        assertThat(failureEvent.getValue().getSessionId()).isEqualTo("session-1");
+        assertThat(failureEvent.getValue().getTurnId()).isEqualTo("turn-1");
+        verify(rabbitMqMessagePublisher, never()).publish(anyString(), anyString(), any(), anyString());
+        verify(channel).basicReject(7L, false);
+    }
+
+    @Test
+    void shouldSettleRetiredExecutionModeOnlyOnceAcrossDuplicateDelivery() throws Exception {
+        AgentRunTaskListener listener = newListener();
+        when(distributedLockManager.tryAcquire(any(), anyString())).thenReturn(
+                acquiredLock(),
+                new MqTaskLockAcquisition(
+                        MqTaskLockAcquireOutcome.DUPLICATE, null, MqTaskLockState.FAILED));
+        when(distributedLockManager.acquireSessionExecLock(eq("session-1"), anyString()))
+                .thenReturn(acquiredSessionLock());
+        when(lockWatchdog.watch(any(), any())).thenReturn(() -> {
+        });
+        Message retiredPayload = withRetiredExecutionMode(buildMessage(0, false));
+
+        listener.handle(retiredPayload, channel);
+        listener.handle(retiredPayload, channel);
+
+        verify(chatEventProcessor, never()).process(any());
+        verify(chatEventProcessor, times(1)).publishFailure(any(), any(IllegalArgumentException.class));
+        verify(rabbitMqMessagePublisher, never()).publish(anyString(), anyString(), any(), anyString());
+        verify(channel, times(1)).basicReject(7L, false);
+        verify(channel, times(1)).basicAck(7L, false);
+    }
+
+    @Test
+    void shouldRejectRetiredExecutionModeWithoutSettlementWhenTurnIdentityIsMissing() throws Exception {
+        AgentRunTaskListener listener = newListener();
+        when(distributedLockManager.tryAcquire(any(), anyString())).thenReturn(acquiredLock());
+        when(distributedLockManager.acquireSessionExecLock(eq("session-1"), anyString()))
+                .thenReturn(acquiredSessionLock());
+        when(lockWatchdog.watch(any(), any())).thenReturn(() -> {
+        });
+        Message currentPayload = buildMessage(0, false);
+        com.fasterxml.jackson.databind.node.ObjectNode raw =
+                (com.fasterxml.jackson.databind.node.ObjectNode) objectMapper.readTree(currentPayload.getBody());
+        raw.remove("turnId");
+        raw.put("executionMode", "DEEPTHINK");
+        Message retiredPayload = MessageBuilder.withBody(objectMapper.writeValueAsBytes(raw))
+                .andProperties(currentPayload.getMessageProperties())
+                .build();
+
+        listener.handle(retiredPayload, channel);
+
+        verify(chatEventProcessor, never()).process(any());
+        verify(chatEventProcessor, never()).publishFailure(any(), any());
+        verify(rabbitMqMessagePublisher, never()).publish(anyString(), anyString(), any(), anyString());
+        verify(channel).basicReject(7L, false);
     }
 
     @Test
@@ -456,6 +528,15 @@ class AgentRunTaskListenerTest {
         MqMessageHeaders.apply(properties, identity);
         return MessageBuilder.withBody(objectMapper.writeValueAsBytes(payload))
                 .andProperties(properties)
+                .build();
+    }
+
+    private Message withRetiredExecutionMode(Message currentPayload) throws Exception {
+        com.fasterxml.jackson.databind.node.ObjectNode raw =
+                (com.fasterxml.jackson.databind.node.ObjectNode) objectMapper.readTree(currentPayload.getBody());
+        raw.put("executionMode", "DEEPTHINK");
+        return MessageBuilder.withBody(objectMapper.writeValueAsBytes(raw))
+                .andProperties(currentPayload.getMessageProperties())
                 .build();
     }
 

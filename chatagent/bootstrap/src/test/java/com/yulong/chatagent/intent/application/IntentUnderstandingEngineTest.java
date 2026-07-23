@@ -1,6 +1,5 @@
 package com.yulong.chatagent.intent.application;
 
-import com.yulong.chatagent.agent.runtime.AgentExecutionMode;
 import com.yulong.chatagent.agent.runtime.contract.ActionRisk;
 import com.yulong.chatagent.intent.model.IntentKind;
 import com.yulong.chatagent.support.dto.IntentNodeDTO;
@@ -147,7 +146,7 @@ class IntentUnderstandingEngineTest {
                                                IntentTreeSnapshot snapshot) {
         return new IntentUnderstandingRequest(
                 "agent", "session", text, context, true, false,
-                null, snapshot, null, AgentExecutionMode.REACT);
+                null, snapshot, null);
     }
 
     private IntentTreeSnapshot snapshot(IntentNodeDTO... nodes) {

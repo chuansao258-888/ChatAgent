@@ -1,6 +1,5 @@
 package com.yulong.chatagent.intent.application;
 
-import com.yulong.chatagent.agent.runtime.AgentExecutionMode;
 import com.yulong.chatagent.agent.runtime.contract.ActionRisk;
 import com.yulong.chatagent.agent.runtime.contract.ClarificationKind;
 import com.yulong.chatagent.agent.runtime.contract.IntentLabel;
@@ -72,7 +71,7 @@ public class ConversationTurnPreparationService {
     public TurnPreparationResult prepare(String agentId, String sessionId, String userInput) {
         return prepare(new TurnPreparationContext(
                 agentId, sessionId, userInput, List.of(), false, false,
-                null, AgentExecutionMode.REACT));
+                null));
     }
 
     public TurnPreparationResult prepare(TurnPreparationContext context) {
@@ -111,8 +110,7 @@ public class ConversationTurnPreparationService {
                 yield prepare(new TurnPreparationContext(
                         context.agentId(), context.sessionId(), topic,
                         context.recentVisibleTurns(), context.contextAvailable(),
-                        context.contextTruncated(), context.sessionAssetSummary(),
-                        context.executionMode()));
+                        context.contextTruncated(), context.sessionAssetSummary()));
             }
             case SELECT_ONE -> approvePendingTool(context, pending);
             case SELECT_MANY, UNRESOLVED -> {
@@ -151,7 +149,7 @@ public class ConversationTurnPreparationService {
         TurnExecutionContract approvedContract = new TurnExecutionContract(
                 contract.version(), contract.analysis(), contract.queryPlan(), contract.intent(),
                 contract.clarification(), contract.retrieval(), tools, contract.memory(),
-                contract.answer(), contract.executionMode(), contract.ordering());
+                contract.answer(), contract.ordering());
         pendingIntentResolutionStore.delete(context.sessionId());
         return TurnPreparationResult.dispatch(base.intentResolution(), base.rewrittenInput(), approvedContract);
     }
@@ -551,7 +549,7 @@ public class ConversationTurnPreparationService {
         return new IntentUnderstandingRequest(
                 context.agentId(), context.sessionId(), userInput,
                 context.recentVisibleTurns(), context.contextAvailable(), context.contextTruncated(),
-                pending, snapshot, context.sessionAssetSummary(), context.executionMode());
+                pending, snapshot, context.sessionAssetSummary());
     }
 
     private TurnPreparationResult dispatchWithContract(IntentResolution resolution,
@@ -573,11 +571,10 @@ public class ConversationTurnPreparationService {
         if (!contractProperties.isEnabled()) {
             return TurnPreparationResult.dispatch(primaryResolution, dispatchedInput);
         }
-        AgentExecutionMode mode = context == null ? AgentExecutionMode.REACT : context.executionMode();
         TurnExecutionContract contract;
         try {
             contract = contractBuilder.buildForRoutes(
-                    resolutions, originalUserInput, dispatchedInput, mode, understanding);
+                    resolutions, originalUserInput, dispatchedInput, understanding);
         } catch (RuntimeException exception) {
             if (contractProperties.isRetrievalEnforced()) {
                 throw new TurnContractEnforcementException(

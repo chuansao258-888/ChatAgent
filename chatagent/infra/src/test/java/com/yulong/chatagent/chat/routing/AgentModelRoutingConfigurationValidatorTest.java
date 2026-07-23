@@ -76,7 +76,7 @@ class AgentModelRoutingConfigurationValidatorTest {
     }
 
     @Test
-    void shouldRejectCandidateThatCannotServeDeepThink() {
+    void shouldRejectCandidateThatCannotServeProviderReasoning() {
         ChatRoutingProperties properties = validProperties();
 
         assertThatThrownBy(new AgentModelRoutingConfigurationValidator(
@@ -84,7 +84,7 @@ class AgentModelRoutingConfigurationValidatorTest {
                 registrySupporting("glm-5.1", "deepseek-v4-flash"),
                 capabilityResolver(false))::validate)
                 .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("must support DeepThink routing");
+                .hasMessageContaining("must support provider reasoning");
     }
 
     private static AgentModelRoutingConfigurationValidator validator(ChatRoutingProperties properties) {

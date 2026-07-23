@@ -16,7 +16,7 @@ import java.util.List;
  * Agent 运行时上下文——传递给 AgentRuntimeEngine 的不可变快照。
  * <p>
  * 包含一次 Agent run 所需的全部依赖：记忆、工具、模型服务、消息桥接器、策略、执行契约等。
- * 引擎通过此上下文执行 ReAct 或 DeepThink 循环，不依赖外部 mutable 状态。
+ * ReAct 引擎通过此上下文执行循环，不依赖外部 mutable 状态。
  * <p>
  * ARRB Phase 1（cross-review F-1/F-2/F-4/F-5）：可选的 approvalPort/ledgerPort 让运行时
  * 在装配 coordinator 时启用确认门、journal CAS、预算与重试。null 表示该 run 不启用
@@ -37,12 +37,11 @@ public record AgentRunContext(
         String relevantLongTermMemories,
         AgentMessageBridge messageBridge,
         AgentRunPolicy policy,
-        AgentExecutionMode executionMode,
         TurnExecutionContract executionContract,
         ToolApprovalPort approvalPort,
         ToolExecutionLedgerPort ledgerPort
 ) {
-    /** 向后兼容的 16 参构造：approval/ledger 默认 null。 */
+    /** Convenience constructor: approval/ledger default to null. */
     public AgentRunContext(
             String agentId,
             String name,
@@ -58,10 +57,9 @@ public record AgentRunContext(
             String relevantLongTermMemories,
             AgentMessageBridge messageBridge,
             AgentRunPolicy policy,
-            AgentExecutionMode executionMode,
             TurnExecutionContract executionContract) {
         this(agentId, name, chatSessionId, turnId, systemPrompt, promptLoader, llmService,
                 chatMemory, chatOptions, availableTools, sessionFileSummary, relevantLongTermMemories,
-                messageBridge, policy, executionMode, executionContract, null, null);
+                messageBridge, policy, executionContract, null, null);
     }
 }

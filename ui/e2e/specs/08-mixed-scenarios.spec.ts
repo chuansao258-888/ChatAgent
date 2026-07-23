@@ -840,7 +840,6 @@ function createMixedDriver(
       const evidence = this.sessionId
         ? await continueConversation(page, this.sessionId, renderedPrompt)
         : await startChatAndWaitForAssistant(page, renderedPrompt, {
-            mode: "REACT",
             timeoutMs: TURN_TIMEOUT_MS,
           });
       this.sessionId = evidence.sessionId;
@@ -849,7 +848,6 @@ function createMixedDriver(
         throw new Error(`${label} turn ${this.turnCount} has no persisted turnId.`);
       }
       await waitForTurnCompletion(evidence.sessionId, evidence.user.turnId);
-      expect(evidence.user.metadata?.executionMode).toBe("REACT");
       for (const required of expected) {
         expectContentMatch(evidence.assistant.content, required);
       }

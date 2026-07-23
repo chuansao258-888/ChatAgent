@@ -1,7 +1,5 @@
 package com.yulong.chatagent.conversation.application;
 
-import com.yulong.chatagent.agent.runtime.AgentExecutionMode;
-import com.yulong.chatagent.agent.runtime.AgentExecutionModeResolver;
 import com.yulong.chatagent.agent.runtime.AgentSessionFileSummaryResolver;
 import com.yulong.chatagent.conversation.application.model.ConversationTurnContext;
 import com.yulong.chatagent.conversation.event.ChatEvent;
@@ -58,7 +56,6 @@ public class ConversationOrchestratorService {
     private final ChatEventDispatcher chatEventDispatcher;
     private final ConversationTurnCompletionPublisher conversationTurnCompletionPublisher;
     private final SseService sseService;
-    private final AgentExecutionModeResolver executionModeResolver;
     private final AgentSessionFileSummaryResolver sessionAssetSummaryResolver;
     private final TurnPreparationContextAssembler turnPreparationContextAssembler;
 
@@ -69,7 +66,6 @@ public class ConversationOrchestratorService {
                                            ChatEventDispatcher chatEventDispatcher,
                                            ConversationTurnCompletionPublisher conversationTurnCompletionPublisher,
                                            SseService sseService,
-                                           AgentExecutionModeResolver executionModeResolver,
                                            AgentSessionFileSummaryResolver sessionAssetSummaryResolver,
                                            TurnPreparationContextAssembler turnPreparationContextAssembler) {
         this.chatSessionFacadeService = chatSessionFacadeService;
@@ -79,7 +75,6 @@ public class ConversationOrchestratorService {
         this.chatEventDispatcher = chatEventDispatcher;
         this.conversationTurnCompletionPublisher = conversationTurnCompletionPublisher;
         this.sseService = sseService;
-        this.executionModeResolver = executionModeResolver;
         this.sessionAssetSummaryResolver = sessionAssetSummaryResolver;
         this.turnPreparationContextAssembler = turnPreparationContextAssembler;
     }
@@ -105,6 +100,7 @@ public class ConversationOrchestratorService {
     private void validateRequest(CreateChatMessageRequest request) {
         // 对话入口只接受 USER 消息；assistant/tool/system 消息只能由后端运行时创建。
         Assert.notNull(request, "CreateChatMessageRequest must not be null");
+        request.rejectRetiredFields();
         Assert.hasText(request.getSessionId(), "SessionId must not be empty");
         Assert.hasText(request.getContent(), "Content must not be empty");
         Assert.notNull(request.getRole(), "Role must not be null");
@@ -123,13 +119,11 @@ public class ConversationOrchestratorService {
 
         ChatSessionVO chatSession = chatSessionFacadeService.getChatSession(normalizedRequest.getSessionId());
         String resolvedAgentId = requireAgentId(chatSession, normalizedRequest.getSessionId());
-        AgentExecutionMode resolvedExecutionMode = executionModeResolver.resolve(normalizedRequest.getExecutionMode());
         Long turnSeq = chatSessionRepository.allocateNextTurnSeq(normalizedRequest.getSessionId());
         if (turnSeq == null || turnSeq <= 0L) {
             throw new BizException("Failed to allocate turn sequence for session: " + normalizedRequest.getSessionId());
         }
-        CreateChatMessageRequest requestWithMode = withResolvedExecutionMode(normalizedRequest, resolvedExecutionMode);
-        CreateChatMessageRequest sequencedRequest = withTurnSeq(requestWithMode, turnSeq);
+        CreateChatMessageRequest sequencedRequest = withTurnSeq(normalizedRequest, turnSeq);
 
         // 先保存用户消息，再读取最近历史，确保当前输入也进入 Agent 的 L1 记忆候选。
         CreateChatMessageResponse createdMessage = chatMessageFacadeService.createChatMessage(sequencedRequest);
@@ -148,8 +142,7 @@ public class ConversationOrchestratorService {
                 chatSession,
                 createdMessage,
                 recentHistory,
-                sessionAssetSummary,
-                resolvedExecutionMode
+                sessionAssetSummary
         );
     }
 
@@ -171,8 +164,7 @@ public class ConversationOrchestratorService {
                 turnContext.request().getContent(),
                 turnContext.createdUserMessage().getChatMessageId(),
                 turnContext.recentHistory(),
-                turnContext.sessionAssetSummary(),
-                turnContext.executionMode()
+                turnContext.sessionAssetSummary()
         );
         TurnPreparationResult preparationResult = conversationTurnPreparationService.prepare(preparationContext);
         if (preparationResult.isDirectReply()) {
@@ -205,7 +197,6 @@ public class ConversationOrchestratorService {
                         preparationResult.intentResolution(),
                         preparationResult.rewrittenInput(),
                         resolveSessionUserId(turnContext.request().getSessionId()),
-                        turnContext.executionMode(),
                         preparationResult.executionContract()
                 )
         );
@@ -271,7 +262,6 @@ public class ConversationOrchestratorService {
                 .turnSeq(null)
                 .role(request.getRole())
                 .content(request.getContent().trim())
-                .executionMode(request.getExecutionMode())
                 .metadata(request.getMetadata())
                 .build();
     }
@@ -283,39 +273,8 @@ public class ConversationOrchestratorService {
                 .turnSeq(turnSeq)
                 .role(request.getRole())
                 .content(request.getContent())
-                .executionMode(request.getExecutionMode())
                 .metadata(request.getMetadata())
                 .build();
-    }
-
-    private CreateChatMessageRequest withResolvedExecutionMode(CreateChatMessageRequest request,
-                                                               AgentExecutionMode executionMode) {
-        return CreateChatMessageRequest.builder()
-                .sessionId(request.getSessionId())
-                .turnId(request.getTurnId())
-                .turnSeq(request.getTurnSeq())
-                .role(request.getRole())
-                .content(request.getContent())
-                .executionMode(executionMode)
-                .metadata(withExecutionMode(request.getMetadata(), executionMode))
-                .build();
-    }
-
-    private ChatMessageDTO.MetaData withExecutionMode(ChatMessageDTO.MetaData metadata,
-                                                      AgentExecutionMode executionMode) {
-        ChatMessageDTO.MetaData.MetaDataBuilder builder = ChatMessageDTO.MetaData.builder()
-                .executionMode(executionMode);
-        if (metadata != null) {
-            builder.toolResponse(metadata.getToolResponse())
-                    .toolCalls(metadata.getToolCalls())
-                    .citations(metadata.getCitations())
-                    .internal(metadata.getInternal())
-                    .deepThinkPhase(metadata.getDeepThinkPhase())
-                    .planStepId(metadata.getPlanStepId())
-                    .agentTrace(metadata.getAgentTrace())
-                    .retrieval(metadata.getRetrieval());
-        }
-        return builder.build();
     }
 
     private String requireAgentId(ChatSessionVO chatSession, String sessionId) {

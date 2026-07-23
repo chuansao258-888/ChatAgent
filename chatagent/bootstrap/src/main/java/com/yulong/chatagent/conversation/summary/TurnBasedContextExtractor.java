@@ -1,7 +1,6 @@
 package com.yulong.chatagent.conversation.summary;
 
 import com.yulong.chatagent.conversation.port.ChatMessageRepository;
-import com.yulong.chatagent.conversation.model.ChatMessageVisibility;
 import com.yulong.chatagent.support.dto.ChatMessageDTO;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
@@ -67,9 +66,6 @@ public class TurnBasedContextExtractor {
 
         Map<String, List<ChatMessageDTO>> grouped = new LinkedHashMap<>();
         for (ChatMessageDTO message : messages) {
-            if (ChatMessageVisibility.isInternal(message)) {
-                continue;
-            }
             if (!StringUtils.hasText(message.getTurnId())) {
                 continue;
             }

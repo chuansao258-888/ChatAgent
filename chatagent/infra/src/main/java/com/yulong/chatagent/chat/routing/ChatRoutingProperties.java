@@ -16,11 +16,11 @@ public class ChatRoutingProperties {
 
     /** 兼容属性：旧普通路由请求优先提升的模型 id。Agent 路由使用 agentPrimaryModel。 */
     private String defaultModel = "glm-5.1";
-    /** 兼容属性：旧 deepThinking 首选模型。Agent DeepThink 使用 agentPrimaryModel/agentFallbackModel。 */
+    /** 兼容属性：provider reasoning 请求的旧首选模型；Agent runtime 始终为 ReAct。 */
     private String deepThinkingModel;
-    /** Agent ReAct/DeepThink 首个尝试的模型 id。 */
+    /** ReAct 首个尝试的模型 id，与 provider reasoning 开关无关。 */
     private String agentPrimaryModel = "glm-5.1";
-    /** Agent ReAct/DeepThink 首包失败后尝试的备用模型 id。 */
+    /** ReAct 首包失败后尝试的备用模型 id，与 provider reasoning 开关无关。 */
     private String agentFallbackModel = "deepseek-v4-flash";
     /** 首包探测等待时间，超过后取消当前候选并尝试下一个模型。 */
     private int firstPacketTimeoutSeconds = 60;

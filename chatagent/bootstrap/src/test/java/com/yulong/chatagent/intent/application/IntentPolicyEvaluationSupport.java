@@ -1,7 +1,6 @@
 package com.yulong.chatagent.intent.application;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.yulong.chatagent.agent.runtime.AgentExecutionMode;
 import com.yulong.chatagent.agent.runtime.contract.ActionRisk;
 import com.yulong.chatagent.agent.runtime.contract.ClarificationKind;
 import com.yulong.chatagent.agent.runtime.contract.SourceNeed;
@@ -101,7 +100,7 @@ final class IntentPolicyEvaluationSupport {
             IntentUnderstandingResult actual = engine.understand(new IntentUnderstandingRequest(
                     "intent-eval", "eval-session", evalCase.currentUserText(),
                     evalCase.recentVisibleTurns(), true, false, null, snapshot,
-                    String.join(",", evalCase.sessionAssetKinds()), AgentExecutionMode.REACT));
+                    String.join(",", evalCase.sessionAssetKinds())));
             ClarificationResult clarification = evaluateClarification(
                     evalCase, snapshot, clarificationResolver);
             predictions.add(new Prediction(evalCase, actual, clarification));

@@ -1,6 +1,5 @@
 package com.yulong.chatagent.conversation.application.model;
 
-import com.yulong.chatagent.agent.runtime.AgentExecutionMode;
 import com.yulong.chatagent.conversation.model.request.CreateChatMessageRequest;
 import com.yulong.chatagent.conversation.model.response.CreateChatMessageResponse;
 import com.yulong.chatagent.conversation.model.vo.ChatSessionVO;
@@ -18,8 +17,7 @@ public record ConversationTurnContext(
         ChatSessionVO session,
         CreateChatMessageResponse createdUserMessage,
         List<ChatMessageDTO> recentHistory,
-        String sessionAssetSummary,
-        AgentExecutionMode executionMode
+        String sessionAssetSummary
 ) {
 
     public int historySize() {

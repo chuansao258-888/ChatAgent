@@ -1,8 +1,5 @@
 package com.yulong.chatagent.conversation.application;
 
-import com.yulong.chatagent.agent.runtime.AgentExecutionMode;
-import com.yulong.chatagent.agent.runtime.AgentExecutionModeResolver;
-import com.yulong.chatagent.agent.runtime.AgentRunPolicyProperties;
 import com.yulong.chatagent.agent.runtime.AgentSessionFileSummaryResolver;
 import com.yulong.chatagent.conversation.event.ChatEventDispatcher;
 import com.yulong.chatagent.conversation.port.ChatSessionRepository;
@@ -43,7 +40,6 @@ class ConversationOrchestratorServiceTest {
             mock(ChatEventDispatcher.class),
             mock(ConversationTurnCompletionPublisher.class),
             mock(SseService.class),
-            new AgentExecutionModeResolver(new AgentRunPolicyProperties()),
             mock(AgentSessionFileSummaryResolver.class),
             mock(TurnPreparationContextAssembler.class)
     );
@@ -74,7 +70,7 @@ class ConversationOrchestratorServiceTest {
         ConversationOrchestratorService service = new ConversationOrchestratorService(
                 sessionService, sessionRepository, messageService, preparationService, dispatcher,
                 mock(ConversationTurnCompletionPublisher.class), mock(SseService.class),
-                new AgentExecutionModeResolver(new AgentRunPolicyProperties()), assetResolver, assembler);
+                assetResolver, assembler);
         String turnId = "11111111-1111-1111-1111-111111111111";
         when(sessionService.getChatSession("session-1")).thenReturn(
                 ChatSessionVO.builder().id("session-1").agentId("agent-1").build());
@@ -83,13 +79,11 @@ class ConversationOrchestratorServiceTest {
                 CreateChatMessageResponse.builder().chatMessageId("current").turnId(turnId).turnSeq(2L).build());
         when(messageService.getChatMessagesBySessionIdRecently("session-1", 12)).thenReturn(List.of(
                 message("u1", "old-turn", 1L, ChatMessageDTO.RoleType.USER,
-                        "visible question", false, true),
+                        "visible question", true),
                 message("a1", "old-turn", 2L, ChatMessageDTO.RoleType.ASSISTANT,
-                        "visible answer", false, true),
-                message("trace", "old-turn", 3L, ChatMessageDTO.RoleType.ASSISTANT,
-                        "private trace", true, true),
+                        "visible answer", true),
                 message("current", turnId, 4L, ChatMessageDTO.RoleType.USER,
-                        "what about it?", false, false)));
+                        "what about it?", false)));
         when(assetResolver.resolveForSession("session-1")).thenReturn("PDF");
         when(preparationService.prepare(any(TurnPreparationContext.class)))
                 .thenReturn(TurnPreparationResult.passthrough());
@@ -98,7 +92,7 @@ class ConversationOrchestratorServiceTest {
 
         service.handleUserTurn(CreateChatMessageRequest.builder()
                 .sessionId("session-1").turnId(turnId).role(ChatMessageDTO.RoleType.USER)
-                .content("what about it?").executionMode(AgentExecutionMode.REACT).build());
+                .content("what about it?").build());
 
         ArgumentCaptor<TurnPreparationContext> contextCaptor =
                 ArgumentCaptor.forClass(TurnPreparationContext.class);
@@ -106,7 +100,7 @@ class ConversationOrchestratorServiceTest {
         assertThat(contextCaptor.getValue().recentVisibleTurns())
                 .extracting(IntentUnderstandingRequest.RecentTurn::text)
                 .containsExactly("visible question", "visible answer")
-                .doesNotContain("private trace", "what about it?");
+                .doesNotContain("what about it?");
         assertThat(contextCaptor.getValue().sessionAssetSummary()).isEqualTo("PDF");
         verify(messageService, times(1)).getChatMessagesBySessionIdRecently("session-1", 12);
         verify(assetResolver, times(1)).resolveForSession("session-1");
@@ -114,11 +108,10 @@ class ConversationOrchestratorServiceTest {
 
     private ChatMessageDTO message(String id, String turnId, Long seq,
                                    ChatMessageDTO.RoleType role, String content,
-                                   boolean internal, boolean completed) {
+                                   boolean completed) {
         return ChatMessageDTO.builder()
                 .id(id).turnId(turnId).seqNo(seq).role(role).content(content)
                 .turnCompleted(completed)
-                .metadata(ChatMessageDTO.MetaData.builder().internal(internal).build())
                 .build();
     }
 }

@@ -22,7 +22,7 @@ import java.util.List;
  *
  * <p>Because this bean is {@code @Primary} under the profile, the agent runtime
  * ({@code AgentMessageBridgeImpl}, {@code AgentThinkingEngine},
- * {@code ReactRuntimeEngine}, DeepThink engines) injects it instead of
+ * runtime engine) injects it instead of
  * {@code RoutingLLMService}. The provider-direct SSE path and the
  * {@code ChatClient.stream()} fallback therefore never execute under capacity-test,
  * and no real provider HTTP call is made.</p>

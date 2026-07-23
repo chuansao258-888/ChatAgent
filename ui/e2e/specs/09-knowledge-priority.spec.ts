@@ -374,7 +374,6 @@ test.describe("@priority @web-search RAG/web/model source order", () => {
       const kbPrompt =
         "Check the internal release desk before anything else. What is the private rollout marker? Cite the local source.";
       const kbTurn = await startChatAndWaitForAssistant(page, kbPrompt, {
-        mode: "REACT",
         timeoutMs: TURN_TIMEOUT_MS,
       });
       expect(kbTurn.user.turnId).toBeTruthy();
@@ -577,7 +576,6 @@ test.describe("@priority @web-search RAG/web/model source order", () => {
       ]);
       prompts.push(turn1Prompt);
       const turn1 = await startChatAndWaitForAssistant(page, turn1Prompt, {
-        mode: "REACT",
         timeoutMs: TURN_TIMEOUT_MS,
       });
       expect(turn1.user.turnId).toBeTruthy();

@@ -1,6 +1,5 @@
 package com.yulong.chatagent.agent;
 
-import com.yulong.chatagent.agent.runtime.AgentExecutionMode;
 import com.yulong.chatagent.agent.runtime.contract.TurnExecutionContract;
 import com.yulong.chatagent.intent.application.IntentResolution;
 
@@ -28,7 +27,7 @@ public interface AgentRuntimeContextLoader {
                                      String chatSessionId,
                                      IntentResolution intentResolution,
                                      String rewrittenInput,
-                                     AgentExecutionMode executionMode) {
+                                     String currentUserInput) {
         return load(agentId, chatSessionId, intentResolution, rewrittenInput);
     }
 
@@ -36,22 +35,12 @@ public interface AgentRuntimeContextLoader {
                                      String chatSessionId,
                                      IntentResolution intentResolution,
                                      String rewrittenInput,
-                                     AgentExecutionMode executionMode,
-                                     String currentUserInput) {
-        return load(agentId, chatSessionId, intentResolution, rewrittenInput, executionMode);
-    }
-
-    default AgentRuntimeContext load(String agentId,
-                                     String chatSessionId,
-                                     IntentResolution intentResolution,
-                                     String rewrittenInput,
-                                     AgentExecutionMode executionMode,
                                      String currentUserInput,
                                      TurnExecutionContract executionContract) {
         if (executionContract != null) {
             throw new UnsupportedOperationException(
                     "Runtime context loader must explicitly preserve an enforced turn contract");
         }
-        return load(agentId, chatSessionId, intentResolution, rewrittenInput, executionMode, currentUserInput);
+        return load(agentId, chatSessionId, intentResolution, rewrittenInput, currentUserInput);
     }
 }

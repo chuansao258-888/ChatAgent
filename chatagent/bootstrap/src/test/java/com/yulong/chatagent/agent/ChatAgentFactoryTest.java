@@ -1,8 +1,6 @@
 package com.yulong.chatagent.agent;
 
 import com.yulong.chatagent.TestPromptLoader;
-import com.yulong.chatagent.agent.deepthink.DeepThinkRuntimeEngine;
-import com.yulong.chatagent.agent.runtime.AgentExecutionMode;
 import com.yulong.chatagent.agent.runtime.AgentRunContext;
 import com.yulong.chatagent.agent.runtime.AgentRunPolicyProperties;
 import com.yulong.chatagent.agent.runtime.AgentRuntimeEngine;
@@ -34,10 +32,10 @@ class ChatAgentFactoryTest {
         AgentRuntimeContextLoader contextLoader = mock(AgentRuntimeContextLoader.class);
         AgentMessageBridge messageBridge = mock(AgentMessageBridge.class);
         TurnExecutionContract contract = ContractTestSupport.contractBuilder()
-                .build(null, "use the uploaded report.xlsx", null, AgentExecutionMode.REACT);
+                .build(null, "use the uploaded report.xlsx", null);
         AgentRuntimeContext context = runtimeContext(contract);
         when(contextLoader.load("agent-1", "session-1", null, null,
-                AgentExecutionMode.REACT, "use the uploaded report.xlsx", contract))
+                "use the uploaded report.xlsx", contract))
                 .thenReturn(context);
 
         TurnContractProperties properties = new TurnContractProperties();
@@ -47,11 +45,10 @@ class ChatAgentFactoryTest {
                 new AgentRunPolicyProperties(), properties);
 
         ChatAgent agent = factory.create("agent-1", "session-1", "turn-1", null,
-                null, "user-1", AgentExecutionMode.REACT,
-                "use the uploaded report.xlsx", contract);
+                null, "user-1", "use the uploaded report.xlsx", contract);
 
         verify(contextLoader).load("agent-1", "session-1", null, null,
-                AgentExecutionMode.REACT, "use the uploaded report.xlsx", contract);
+                "use the uploaded report.xlsx", contract);
         AgentRunContext runContext = (AgentRunContext) ReflectionTestUtils.getField(agent, "runContext");
         assertThat(runContext.executionContract()).isSameAs(contract);
     }
@@ -62,9 +59,9 @@ class ChatAgentFactoryTest {
         AgentRuntimeContextLoader contextLoader = mock(AgentRuntimeContextLoader.class);
         AgentMessageBridge messageBridge = mock(AgentMessageBridge.class);
         TurnExecutionContract contract = ContractTestSupport.contractBuilder()
-                .build(null, "use the uploaded report.xlsx", null, AgentExecutionMode.REACT);
+                .build(null, "use the uploaded report.xlsx", null);
         when(contextLoader.load("agent-1", "session-1", null, null,
-                AgentExecutionMode.REACT, "use the uploaded report.xlsx"))
+                "use the uploaded report.xlsx"))
                 .thenReturn(runtimeContext(null));
 
         TurnContractProperties properties = new TurnContractProperties();
@@ -74,11 +71,10 @@ class ChatAgentFactoryTest {
                 new AgentRunPolicyProperties(), properties);
 
         ChatAgent agent = factory.create("agent-1", "session-1", "turn-1", null,
-                null, "user-1", AgentExecutionMode.REACT,
-                "use the uploaded report.xlsx", contract);
+                null, "user-1", "use the uploaded report.xlsx", contract);
 
         verify(contextLoader).load("agent-1", "session-1", null, null,
-                AgentExecutionMode.REACT, "use the uploaded report.xlsx");
+                "use the uploaded report.xlsx");
         AgentRunContext runContext = (AgentRunContext) ReflectionTestUtils.getField(agent, "runContext");
         assertThat(runContext.executionContract()).isNull();
     }
@@ -93,7 +89,7 @@ class ChatAgentFactoryTest {
 
         assertThatThrownBy(() -> factory.create(
                 "agent-1", "session-1", "turn-1", null, null, "user-1",
-                AgentExecutionMode.REACT, "hello", null))
+                "hello", null))
                 .isInstanceOf(TurnContractEnforcementException.class)
                 .hasMessageContaining("requires a turn execution contract");
 
@@ -104,10 +100,10 @@ class ChatAgentFactoryTest {
     void shouldRejectLoaderThatDropsEnforcedContract() {
         AgentRuntimeContextLoader contextLoader = mock(AgentRuntimeContextLoader.class);
         TurnExecutionContract contract = ContractTestSupport.contractBuilder()
-                .build(null, "use uploaded report.pdf", null, AgentExecutionMode.REACT);
+                .build(null, "use uploaded report.pdf", null);
         when(contextLoader.load(
                 "agent-1", "session-1", null, null,
-                AgentExecutionMode.REACT, "use uploaded report.pdf", contract))
+                "use uploaded report.pdf", contract))
                 .thenReturn(runtimeContext(null));
         ChatAgentFactory factory = new ChatAgentFactory(
                 TestPromptLoader.create(), mock(LLMService.class), contextLoader,
@@ -116,7 +112,7 @@ class ChatAgentFactoryTest {
 
         assertThatThrownBy(() -> factory.create(
                 "agent-1", "session-1", "turn-1", null, null, "user-1",
-                AgentExecutionMode.REACT, "use uploaded report.pdf", contract))
+                "use uploaded report.pdf", contract))
                 .isInstanceOf(TurnContractEnforcementException.class)
                 .hasMessageContaining("did not preserve");
     }
@@ -125,10 +121,10 @@ class ChatAgentFactoryTest {
     void shouldKeepMasterDisabledModeOnLegacyRuntimePath() {
         AgentRuntimeContextLoader contextLoader = mock(AgentRuntimeContextLoader.class);
         TurnExecutionContract contract = ContractTestSupport.contractBuilder()
-                .build(null, "hello", null, AgentExecutionMode.REACT);
+                .build(null, "hello", null);
         when(contextLoader.load(
                 "agent-1", "session-1", null, null,
-                AgentExecutionMode.REACT, "hello"))
+                "hello"))
                 .thenReturn(runtimeContext(null));
         TurnContractProperties properties = new TurnContractProperties();
         properties.setEnabled(false);
@@ -138,7 +134,7 @@ class ChatAgentFactoryTest {
 
         ChatAgent agent = factory.create(
                 "agent-1", "session-1", "turn-1", null, null, "user-1",
-                AgentExecutionMode.REACT, "hello", contract);
+                "hello", contract);
 
         AgentRunContext runContext = (AgentRunContext) ReflectionTestUtils.getField(agent, "runContext");
         assertThat(runContext.executionContract()).isNull();
@@ -164,11 +160,10 @@ class ChatAgentFactoryTest {
                 "session file summary",
                 "session summary",
                 "relevant long-term memory",
-                AgentExecutionMode.REACT,
                 null
         );
 
-        when(contextLoader.load("agent-1", "session-1", null, null, null, null)).thenReturn(context);
+        when(contextLoader.load("agent-1", "session-1", null, null, null)).thenReturn(context);
 
         ChatAgentFactory factory = new ChatAgentFactory(
                 TestPromptLoader.create(), llmService, contextLoader, messageBridge,
@@ -185,61 +180,9 @@ class ChatAgentFactoryTest {
         assertThat(runContext).isNotNull();
         assertThat(runContext.sessionFileSummary()).isEqualTo("session file summary");
         assertThat(runContext.relevantLongTermMemories()).isEqualTo("relevant long-term memory");
-        assertThat(runContext.executionMode()).isEqualTo(AgentExecutionMode.REACT);
-
-        // REACT mode should select ReactRuntimeEngine
+        // ReAct is the only runtime engine.
         AgentRuntimeEngine engine = (AgentRuntimeEngine) ReflectionTestUtils.getField(chatAgent, "runtimeEngine");
         assertThat(engine).isInstanceOf(ReactRuntimeEngine.class);
-    }
-
-    @Test
-    void shouldCreateAgentWithExplicitDeepThinkMode() {
-        LLMService llmService = mock(LLMService.class);
-        AgentRuntimeContextLoader contextLoader = mock(AgentRuntimeContextLoader.class);
-        AgentMessageBridge messageBridge = mock(AgentMessageBridge.class);
-
-        AgentRuntimeContext context = new AgentRuntimeContext(
-                "agent-1",
-                "Support",
-                "support agent",
-                "system prompt",
-                "glm-4.6",
-                12,
-                List.of(),
-                List.of(),
-                "session file summary",
-                "session summary",
-                "relevant long-term memory",
-                AgentExecutionMode.DEEPTHINK,
-                null
-        );
-
-        when(contextLoader.load("agent-1", "session-1", null, null, AgentExecutionMode.DEEPTHINK, null))
-                .thenReturn(context);
-
-        ChatAgentFactory factory = new ChatAgentFactory(
-                TestPromptLoader.create(), llmService, contextLoader, messageBridge,
-                new AgentRunPolicyProperties(),
-                legacyProperties()
-        );
-
-        ChatAgent chatAgent = factory.create(
-                "agent-1",
-                "session-1",
-                null,
-                null,
-                null,
-                "user-1",
-                AgentExecutionMode.DEEPTHINK
-        );
-
-        AgentRunContext runContext = (AgentRunContext) ReflectionTestUtils.getField(chatAgent, "runContext");
-        assertThat(runContext.executionMode()).isEqualTo(AgentExecutionMode.DEEPTHINK);
-        verify(contextLoader).load("agent-1", "session-1", null, null, AgentExecutionMode.DEEPTHINK, null);
-
-        // DEEPTHINK mode should select DeepThinkRuntimeEngine
-        AgentRuntimeEngine deepEngine = (AgentRuntimeEngine) ReflectionTestUtils.getField(chatAgent, "runtimeEngine");
-        assertThat(deepEngine).isInstanceOf(DeepThinkRuntimeEngine.class);
     }
 
     @Test
@@ -260,11 +203,10 @@ class ChatAgentFactoryTest {
                 "session file summary",
                 "session summary",
                 "",
-                AgentExecutionMode.REACT,
                 null
         );
 
-        when(contextLoader.load("agent-1", "session-1", null, null, null, null)).thenReturn(context);
+        when(contextLoader.load("agent-1", "session-1", null, null, null)).thenReturn(context);
 
         ChatAgentFactory factory = new ChatAgentFactory(
                 TestPromptLoader.create(), llmService, contextLoader, messageBridge,
@@ -282,7 +224,7 @@ class ChatAgentFactoryTest {
         return new AgentRuntimeContext(
                 "agent-1", "Support", "support agent", "system prompt", "glm-4.6", 12,
                 List.of(), List.of(), "session file summary", "session summary", "",
-                AgentExecutionMode.REACT, contract);
+                contract);
     }
 
     private TurnContractProperties legacyProperties() {

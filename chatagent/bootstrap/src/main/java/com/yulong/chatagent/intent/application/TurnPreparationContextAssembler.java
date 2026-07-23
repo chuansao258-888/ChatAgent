@@ -1,6 +1,5 @@
 package com.yulong.chatagent.intent.application;
 
-import com.yulong.chatagent.agent.runtime.AgentExecutionMode;
 import com.yulong.chatagent.support.dto.ChatMessageDTO;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
@@ -29,8 +28,7 @@ public class TurnPreparationContextAssembler {
                                            String userInput,
                                            String currentUserMessageId,
                                            List<ChatMessageDTO> recentHistory,
-                                           String sessionAssetSummary,
-                                           AgentExecutionMode executionMode) {
+                                           String sessionAssetSummary) {
         boolean available = recentHistory != null;
         List<ChatMessageDTO> visible = visibleCompletedHistory(recentHistory, currentUserMessageId);
         int maximumTurns = properties.boundedRecentContextTurns();
@@ -46,7 +44,7 @@ public class TurnPreparationContextAssembler {
         boolean truncated = bounded.truncated() || retainedTurnKeys.size() < distinctTurnCount(visible);
         return new TurnPreparationContext(
                 agentId, sessionId, userInput, bounded.turns(), available, truncated,
-                sessionAssetSummary, executionMode);
+                sessionAssetSummary);
     }
 
     private List<ChatMessageDTO> visibleCompletedHistory(List<ChatMessageDTO> history,
@@ -58,7 +56,6 @@ public class TurnPreparationContextAssembler {
                 .filter(message -> message != null && message.getRole() != null)
                 .filter(message -> message.getRole() == ChatMessageDTO.RoleType.USER
                         || message.getRole() == ChatMessageDTO.RoleType.ASSISTANT)
-                .filter(message -> !isInternal(message))
                 .filter(message -> !Objects.equals(message.getId(), currentUserMessageId))
                 .filter(message -> StringUtils.hasText(message.getContent()))
                 .sorted(Comparator
@@ -127,10 +124,6 @@ public class TurnPreparationContextAssembler {
             return "seq:" + message.getTurnSeq();
         }
         return "message:" + message.getId();
-    }
-
-    private boolean isInternal(ChatMessageDTO message) {
-        return message.getMetadata() != null && Boolean.TRUE.equals(message.getMetadata().getInternal());
     }
 
     private record BoundedTurns(List<IntentUnderstandingRequest.RecentTurn> turns, boolean truncated) {

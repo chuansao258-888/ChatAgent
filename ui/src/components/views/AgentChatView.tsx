@@ -16,7 +16,6 @@ import {
 import { useAuth } from "../../hooks/useAuth.ts";
 import { useChatSessions } from "../../hooks/useChatSessions.ts";
 import type {
-  AgentExecutionMode,
   ChatMessageVO,
   SseMessage,
   SseMessageType,
@@ -24,10 +23,6 @@ import type {
 import AgentChatHistory from "./agentChatView/AgentChatHistory.tsx";
 import AgentChatInput from "./agentChatView/AgentChatInput.tsx";
 import EmptyAgentChatView from "./agentChatView/EmptyAgentChatView.tsx";
-import {
-  getStoredExecutionMode,
-  setStoredExecutionMode,
-} from "./agentChatView/executionModeStorage.ts";
 import {
   clearPendingTurnId,
   getPendingTurnId,
@@ -85,8 +80,6 @@ const AgentChatView: React.FC = () => {
   >(undefined);
   const [persistentErrorText, setPersistentErrorText] = useState("");
   const [retryMessage, setRetryMessage] = useState<string | null>(null);
-  const [executionMode, setExecutionMode] =
-    useState<AgentExecutionMode>("REACT");
   const [activePendingTurnId, setActivePendingTurnId] = useState<string | null>(
     null,
   );
@@ -280,9 +273,7 @@ const AgentChatView: React.FC = () => {
           (msg.role === "assistant" || msg.role === "tool"),
       );
       const hasFinalAssistant = sameTurnMessages.some(
-        (msg) =>
-          msg.role === "assistant" &&
-          (executionMode !== "DEEPTHINK" || Boolean(msg.metadata?.agentTrace)),
+        (msg) => msg.role === "assistant",
       );
       if (hasFinalAssistant) {
         clearPendingState(sessionId);
@@ -296,7 +287,6 @@ const AgentChatView: React.FC = () => {
     },
     [
       clearPendingState,
-      executionMode,
       markPendingActivity,
       reconcileFinalMessages,
     ],
@@ -368,21 +358,7 @@ const AgentChatView: React.FC = () => {
     setSessionFiles([]);
     setPersistentErrorText("");
     setRetryMessage(null);
-    setExecutionMode(chatSessionId ? getStoredExecutionMode(chatSessionId) : "REACT");
   }, [chatSessionId]);
-
-  const handleExecutionModeChange = useCallback(
-    (nextMode: AgentExecutionMode) => {
-      if (displayAgentStatus) {
-        return;
-      }
-      setExecutionMode(nextMode);
-      if (chatSessionId) {
-        setStoredExecutionMode(chatSessionId, nextMode);
-      }
-    },
-    [chatSessionId, displayAgentStatus],
-  );
 
   useEffect(() => {
     if (!chatSessionId || initializing) {
@@ -510,7 +486,6 @@ const AgentChatView: React.FC = () => {
           turnId,
           role: "user",
           content: state.initMessage ?? "",
-          executionMode,
         });
         setPendingTurnId(activeChatSessionId, response.turnId);
         setActivePendingTurnId(response.turnId);
@@ -520,7 +495,6 @@ const AgentChatView: React.FC = () => {
           turnId,
           role: "user",
           content: message,
-          executionMode,
         });
         setPendingTurnId(activeChatSessionId, response.turnId);
         setActivePendingTurnId(response.turnId);
@@ -627,13 +601,6 @@ const AgentChatView: React.FC = () => {
             observedTurnMessageCountRef.current += 1;
           }
         }
-      } else if (message.type === "AI_PLANNING") {
-        const pendingTurnId = activePendingTurnIdRef.current;
-        if (pendingTurnId && message.payload?.turnId === pendingTurnId) {
-          setDisplayAgentStatus(true);
-          setAgentStatusText(message.payload?.statusText ?? "Planning...");
-          setAgentStatusType("AI_PLANNING");
-        }
       } else if (message.type === "AI_THINKING") {
         const pendingTurnId = activePendingTurnIdRef.current;
         if (pendingTurnId && message.payload?.turnId === pendingTurnId) {
@@ -701,8 +668,6 @@ const AgentChatView: React.FC = () => {
     return (
       <EmptyAgentChatView
         loading={loading}
-        executionMode={executionMode}
-        onExecutionModeChange={handleExecutionModeChange}
       />
     );
   }
@@ -721,8 +686,6 @@ const AgentChatView: React.FC = () => {
       <div className="bg-[#212121] px-5 pb-6 pt-2 md:px-8">
         <AgentChatInput
           onSend={handleSendMessage}
-          executionMode={executionMode}
-          onExecutionModeChange={handleExecutionModeChange}
           onUploadFile={handleUploadFile}
           onRemoveFile={handleRemoveFile}
           attachments={sessionFiles}

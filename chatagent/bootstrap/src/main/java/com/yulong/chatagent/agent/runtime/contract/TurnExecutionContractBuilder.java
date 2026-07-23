@@ -1,6 +1,5 @@
 package com.yulong.chatagent.agent.runtime.contract;
 
-import com.yulong.chatagent.agent.runtime.AgentExecutionMode;
 import com.yulong.chatagent.intent.application.IntentResolution;
 import com.yulong.chatagent.intent.application.ConfidenceStatus;
 import com.yulong.chatagent.intent.application.IntentRouteOutcome;
@@ -46,26 +45,22 @@ public class TurnExecutionContractBuilder {
      * @param resolution     resolved intent, or {@code null} for passthrough/general turns
      * @param userInput      the original user text
      * @param rewrittenInput the rewritten input (may be {@code null})
-     * @param executionMode  requested runtime mode (may be {@code null}, defaults to REACT)
      * @return a non-null contract
      */
     public TurnExecutionContract build(IntentResolution resolution,
                                        String userInput,
-                                       String rewrittenInput,
-                                       AgentExecutionMode executionMode) {
-        return build(resolution, userInput, rewrittenInput, executionMode, null);
+                                       String rewrittenInput) {
+        return build(resolution, userInput, rewrittenInput, null);
     }
 
     public TurnExecutionContract build(IntentResolution resolution,
                                        String userInput,
                                        String rewrittenInput,
-                                       AgentExecutionMode executionMode,
                                        IntentUnderstandingResult understandingResult) {
         return buildForRoutes(
                 resolution == null ? List.of() : List.of(resolution),
                 userInput,
                 rewrittenInput,
-                executionMode,
                 understandingResult
         );
     }
@@ -81,7 +76,6 @@ public class TurnExecutionContractBuilder {
     public TurnExecutionContract buildForRoutes(List<IntentResolution> orderedResolutions,
                                                 String userInput,
                                                 String rewrittenInput,
-                                                AgentExecutionMode executionMode,
                                                 IntentUnderstandingResult understandingResult) {
         List<IntentResolution> resolutions = orderedResolutions == null
                 ? List.of() : List.copyOf(orderedResolutions);
@@ -144,7 +138,6 @@ public class TurnExecutionContractBuilder {
                 tools,
                 MemoryPolicy.defaultRecall(),
                 buildAnswerContract(retrieval),
-                executionMode == null ? AgentExecutionMode.REACT : executionMode,
                 OrderingPolicy.SESSION_SERIAL
         );
     }

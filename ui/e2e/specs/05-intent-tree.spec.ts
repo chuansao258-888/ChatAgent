@@ -399,7 +399,6 @@ test.describe("@intent intent-tree lifecycle and runtime boundaries", () => {
         const normal = await openNormalChat(browser);
         try {
           const answer = await startChatAndWaitForAssistant(normal.page, systemQuery, {
-            mode: "REACT",
             timeoutMs: TURN_TIMEOUT_MS,
           });
           expect(answer.assistant.content).not.toContain(systemMarker);
@@ -454,7 +453,6 @@ test.describe("@intent intent-tree lifecycle and runtime boundaries", () => {
         const normal = await openNormalChat(browser);
         try {
           const answer = await startChatAndWaitForAssistant(normal.page, systemQuery, {
-            mode: "REACT",
             timeoutMs: TURN_TIMEOUT_MS,
           });
           expect(answer.assistant.content.trim()).toBe(systemMarker);
@@ -467,7 +465,6 @@ test.describe("@intent intent-tree lifecycle and runtime boundaries", () => {
         const normal = await openNormalChat(browser);
         try {
           const answer = await startChatAndWaitForAssistant(normal.page, scopedKbQuery, {
-            mode: "REACT",
             timeoutMs: TURN_TIMEOUT_MS,
           });
           expect(answer.assistant.content).toContain(targetMarker);
@@ -487,7 +484,6 @@ test.describe("@intent intent-tree lifecycle and runtime boundaries", () => {
         const normal = await openNormalChat(browser);
         try {
           const answer = await startChatAndWaitForAssistant(normal.page, unboundQuery, {
-            mode: "REACT",
             timeoutMs: TURN_TIMEOUT_MS,
           });
           expect(answer.assistant.content).toContain(unboundMarker);
@@ -553,7 +549,6 @@ test.describe("@intent intent-tree lifecycle and runtime boundaries", () => {
         const normal = await openNormalChat(browser);
         try {
           const first = await startChatAndWaitForAssistant(normal.page, ambiguousQuery, {
-            mode: "REACT",
             timeoutMs: TURN_TIMEOUT_MS,
           });
           expect(first.assistant.content).toContain(rootAName);
@@ -661,7 +656,6 @@ test.describe("@intent intent-tree lifecycle and runtime boundaries", () => {
         const normal = await openNormalChat(browser);
         try {
           const first = await startChatAndWaitForAssistant(normal.page, ambiguousQuery, {
-            mode: "REACT",
             timeoutMs: TURN_TIMEOUT_MS,
           });
           expect(first.assistant.content).toContain(rootAName);
@@ -709,7 +703,6 @@ test.describe("@intent intent-tree lifecycle and runtime boundaries", () => {
         const normal = await openNormalChat(browser);
         try {
           const first = await startChatAndWaitForAssistant(normal.page, ambiguousQuery, {
-            mode: "REACT",
             timeoutMs: TURN_TIMEOUT_MS,
           });
           expect(first.assistant.content).toContain(rootAName);

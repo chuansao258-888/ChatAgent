@@ -314,7 +314,7 @@ test.describe("@tools @mcp local weather tools", () => {
       const currentTimeAnswer = await startChatAndWaitForAssistant(
         page,
         currentTimePrompt,
-        { mode: "REACT", timeoutMs: TURN_TIMEOUT_MS },
+        { timeoutMs: TURN_TIMEOUT_MS },
       );
       expect(currentTimeAnswer.user.turnId).toBeTruthy();
       await waitForTurnCompletion(
@@ -339,7 +339,7 @@ test.describe("@tools @mcp local weather tools", () => {
       const conversionAnswer = await startChatAndWaitForAssistant(
         page,
         conversionPrompt,
-        { mode: "REACT", timeoutMs: TURN_TIMEOUT_MS },
+        { timeoutMs: TURN_TIMEOUT_MS },
       );
       expect(conversionAnswer.user.turnId).toBeTruthy();
       await waitForTurnCompletion(
@@ -480,7 +480,6 @@ test.describe("@tools @web-search native Brave web search", () => {
         : "What exact latest public status marker is reported for the Beacon Orchard release from Example Labs? " +
           "Please quote the marker exactly and include the source URL.";
       const answer = await startChatAndWaitForAssistant(page, prompt, {
-        mode: "REACT",
         timeoutMs: TURN_TIMEOUT_MS,
       });
       expect(answer.user.turnId).toBeTruthy();

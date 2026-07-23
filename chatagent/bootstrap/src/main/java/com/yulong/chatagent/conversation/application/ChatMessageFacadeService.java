@@ -18,10 +18,9 @@ public interface ChatMessageFacadeService {
 
     /**
      * Returns the full message history for a chat session.
-     * Internal trace messages (metadata.internal=true) are filtered out.
      *
      * @param sessionId chat session identifier
-     * @return ordered message list for the session, excluding internal trace messages
+     * @return ordered message list for the session
      */
     ChatMessageVO[] getChatMessagesBySessionId(String sessionId);
 

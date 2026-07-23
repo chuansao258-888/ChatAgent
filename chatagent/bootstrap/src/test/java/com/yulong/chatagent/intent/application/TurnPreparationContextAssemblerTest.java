@@ -1,6 +1,5 @@
 package com.yulong.chatagent.intent.application;
 
-import com.yulong.chatagent.agent.runtime.AgentExecutionMode;
 import com.yulong.chatagent.support.dto.ChatMessageDTO;
 import org.junit.jupiter.api.Test;
 
@@ -11,24 +10,23 @@ import static org.assertj.core.api.Assertions.assertThat;
 class TurnPreparationContextAssemblerTest {
 
     @Test
-    void shouldExcludeCurrentInternalSystemAndToolMessages() {
+    void shouldExcludeCurrentSystemAndToolMessages() {
         IntentPolicyProperties properties = new IntentPolicyProperties();
         TurnPreparationContextAssembler assembler = new TurnPreparationContextAssembler(properties);
         List<ChatMessageDTO> history = List.of(
-                message("u1", "t1", 1L, ChatMessageDTO.RoleType.USER, "visible question", false, true),
-                message("a1", "t1", 2L, ChatMessageDTO.RoleType.ASSISTANT, "visible answer", false, true),
-                message("i1", "t1", 3L, ChatMessageDTO.RoleType.ASSISTANT, "private trace", true, true),
-                message("s1", "t0", 4L, ChatMessageDTO.RoleType.SYSTEM, "system prompt", false, true),
-                message("tool", "t0", 5L, ChatMessageDTO.RoleType.TOOL, "raw tool result", false, true),
-                message("current", "t2", 6L, ChatMessageDTO.RoleType.USER, "current input", false, false)
+                message("u1", "t1", 1L, ChatMessageDTO.RoleType.USER, "visible question", true),
+                message("a1", "t1", 2L, ChatMessageDTO.RoleType.ASSISTANT, "visible answer", true),
+                message("s1", "t0", 4L, ChatMessageDTO.RoleType.SYSTEM, "system prompt", true),
+                message("tool", "t0", 5L, ChatMessageDTO.RoleType.TOOL, "raw tool result", true),
+                message("current", "t2", 6L, ChatMessageDTO.RoleType.USER, "current input", false)
         );
 
         TurnPreparationContext context = assembler.assemble(
-                "agent", "session", "current input", "current", history, "assets", AgentExecutionMode.REACT);
+                "agent", "session", "current input", "current", history, "assets");
 
         assertThat(context.recentVisibleTurns()).extracting(IntentUnderstandingRequest.RecentTurn::text)
                 .containsExactly("visible question", "visible answer")
-                .doesNotContain("private trace", "system prompt", "raw tool result", "current input");
+                .doesNotContain("system prompt", "raw tool result", "current input");
     }
 
     @Test
@@ -38,16 +36,16 @@ class TurnPreparationContextAssemblerTest {
         properties.setRecentContextMaxChars(12);
         TurnPreparationContextAssembler assembler = new TurnPreparationContextAssembler(properties);
         List<ChatMessageDTO> history = List.of(
-                message("u1", "t1", 1L, ChatMessageDTO.RoleType.USER, "old-old", false, true),
-                message("a1", "t1", 2L, ChatMessageDTO.RoleType.ASSISTANT, "old-answer", false, true),
-                message("u2", "t2", 3L, ChatMessageDTO.RoleType.USER, "middle", false, true),
-                message("a2", "t2", 4L, ChatMessageDTO.RoleType.ASSISTANT, "answer", false, true),
-                message("u3", "t3", 5L, ChatMessageDTO.RoleType.USER, "newest", false, true),
-                message("a3", "t3", 6L, ChatMessageDTO.RoleType.ASSISTANT, "reply", false, true)
+                message("u1", "t1", 1L, ChatMessageDTO.RoleType.USER, "old-old", true),
+                message("a1", "t1", 2L, ChatMessageDTO.RoleType.ASSISTANT, "old-answer", true),
+                message("u2", "t2", 3L, ChatMessageDTO.RoleType.USER, "middle", true),
+                message("a2", "t2", 4L, ChatMessageDTO.RoleType.ASSISTANT, "answer", true),
+                message("u3", "t3", 5L, ChatMessageDTO.RoleType.USER, "newest", true),
+                message("a3", "t3", 6L, ChatMessageDTO.RoleType.ASSISTANT, "reply", true)
         );
 
         TurnPreparationContext context = assembler.assemble(
-                "agent", "session", "next", "current", history, null, AgentExecutionMode.REACT);
+                "agent", "session", "next", "current", history, null);
 
         assertThat(context.contextTruncated()).isTrue();
         assertThat(context.recentVisibleTurns()).extracting(IntentUnderstandingRequest.RecentTurn::text)
@@ -58,11 +56,10 @@ class TurnPreparationContextAssemblerTest {
 
     private ChatMessageDTO message(String id, String turnId, Long seq,
                                    ChatMessageDTO.RoleType role, String content,
-                                   boolean internal, boolean completed) {
+                                   boolean completed) {
         return ChatMessageDTO.builder()
                 .id(id).turnId(turnId).seqNo(seq).role(role).content(content)
                 .turnCompleted(completed)
-                .metadata(ChatMessageDTO.MetaData.builder().internal(internal).build())
                 .build();
     }
 }

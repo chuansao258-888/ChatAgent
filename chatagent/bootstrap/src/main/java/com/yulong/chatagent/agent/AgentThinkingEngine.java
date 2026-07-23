@@ -212,11 +212,7 @@ public class AgentThinkingEngine {
                 prompt,
                 decisionPrompt,
                 this.availableTools,
-                this.llmService,
-                DecisionVisibility.INTERNAL_TRACE_ONLY,
-                false,
-                null,
-                null);
+                this.llmService);
         ChatResponse chatResponse = decision.response();
 
         Assert.notNull(chatResponse, "Last chat client response cannot be null");
@@ -226,7 +222,7 @@ public class AgentThinkingEngine {
 
         // 在持久化之前用共享 ToolCallPreflight 做 batch 截断、id 规范化和参数字节上限：
         // 保证 DB 中 assistant tool_calls 与后续 tool_response 数量严格配对，并拦截 raw 溢出参数。
-        // 这替换了原本内联的、与 DeepThink 重复的 per-step 截断分支（ARRB-CLN-001）。
+        // 共享预检避免不同工具入口形成不一致的截断分支。
         if (toolCalls != null && !toolCalls.isEmpty()) {
             ToolCallPreflight.ToolCallPreflightResult preflight =
                     toolCallPreflight.normalize(output);

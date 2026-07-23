@@ -29,7 +29,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  * permit expiry epoch-millis. An atomic Lua script cleans expired permits,
  * checks the active count against {@code max-concurrency}, and admits only
  * when below the limit. A scheduled watchdog refreshes the score before
- * {@code permit-ttl-ms} elapses so long DeepThink runs remain counted.</p>
+ * {@code permit-ttl-ms} elapses so long-running agent turns remain counted.</p>
  *
  * <p>On Redis failure, the configured {@link RateLimitFailurePolicy} applies:
  * {@code LOCAL_CAP} (default) acquires a bounded JVM {@link Semaphore};

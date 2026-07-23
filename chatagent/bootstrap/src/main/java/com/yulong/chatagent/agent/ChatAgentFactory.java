@@ -1,7 +1,6 @@
 package com.yulong.chatagent.agent;
 
 import com.yulong.chatagent.agent.runtime.AgentRunPolicyProperties;
-import com.yulong.chatagent.agent.runtime.AgentExecutionMode;
 import com.yulong.chatagent.agent.runtime.contract.TurnContractProperties;
 import com.yulong.chatagent.agent.runtime.contract.TurnContractEnforcementException;
 import com.yulong.chatagent.agent.runtime.contract.TurnExecutionContract;
@@ -74,7 +73,7 @@ public class ChatAgentFactory {
      * @return 已装配完成、可以直接 run 的 ChatAgent
      */
     public ChatAgent create(String agentId, String chatSessionId) {
-        return create(agentId, chatSessionId, null, null, null, null, null);
+        return create(agentId, chatSessionId, null, null, null, null);
     }
 
     public ChatAgent create(String agentId,
@@ -82,7 +81,7 @@ public class ChatAgentFactory {
                             String turnId,
                             IntentResolution intentResolution,
                             String rewrittenInput) {
-        return create(agentId, chatSessionId, turnId, intentResolution, rewrittenInput, null, null);
+        return create(agentId, chatSessionId, turnId, intentResolution, rewrittenInput, null);
     }
 
     public ChatAgent create(String agentId,
@@ -91,7 +90,7 @@ public class ChatAgentFactory {
                             IntentResolution intentResolution,
                             String rewrittenInput,
                             String userId) {
-        return create(agentId, chatSessionId, turnId, intentResolution, rewrittenInput, userId, null);
+        return create(agentId, chatSessionId, turnId, intentResolution, rewrittenInput, userId, null, null);
     }
 
     public ChatAgent create(String agentId,
@@ -100,19 +99,8 @@ public class ChatAgentFactory {
                             IntentResolution intentResolution,
                             String rewrittenInput,
                             String userId,
-                            AgentExecutionMode executionMode) {
-        return create(agentId, chatSessionId, turnId, intentResolution, rewrittenInput, userId, executionMode, null);
-    }
-
-    public ChatAgent create(String agentId,
-                            String chatSessionId,
-                            String turnId,
-                            IntentResolution intentResolution,
-                            String rewrittenInput,
-                            String userId,
-                            AgentExecutionMode executionMode,
                             String currentUserInput) {
-        return create(agentId, chatSessionId, turnId, intentResolution, rewrittenInput, userId, executionMode, currentUserInput, null);
+        return create(agentId, chatSessionId, turnId, intentResolution, rewrittenInput, userId, currentUserInput, null);
     }
 
     public ChatAgent create(String agentId,
@@ -121,7 +109,6 @@ public class ChatAgentFactory {
                             IntentResolution intentResolution,
                             String rewrittenInput,
                             String userId,
-                            AgentExecutionMode executionMode,
                             String currentUserInput,
                             TurnExecutionContract executionContract) {
         boolean retrievalEnforced = contractProperties.isRetrievalEnforced();
@@ -134,10 +121,10 @@ public class ChatAgentFactory {
         AgentRuntimeContext context = enforcedContract == null
                 ? agentRuntimeContextLoader.load(
                         agentId, chatSessionId, intentResolution, rewrittenInput,
-                        executionMode, currentUserInput)
+                        currentUserInput)
                 : agentRuntimeContextLoader.load(
                         agentId, chatSessionId, intentResolution, rewrittenInput,
-                        executionMode, currentUserInput, enforcedContract);
+                        currentUserInput, enforcedContract);
         if (retrievalEnforced && !Objects.equals(enforcedContract, context.executionContract())) {
             throw new TurnContractEnforcementException(
                     "Retrieval runtime context loader did not preserve the enforced turn contract");
@@ -162,7 +149,6 @@ public class ChatAgentFactory {
                 chatSessionId,
                 agentMessageBridge,
                 policyProperties,
-                context.executionMode(),
                 context.executionContract(),
                 approvalPort,
                 ledgerPort,

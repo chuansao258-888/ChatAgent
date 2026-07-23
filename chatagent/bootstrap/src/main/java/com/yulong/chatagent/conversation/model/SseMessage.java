@@ -46,7 +46,6 @@ public class SseMessage {
      */
     public enum Type {
         AI_GENERATED_CONTENT,
-        AI_PLANNING,
         AI_THINKING,
         AI_EXECUTING,
         AI_ERROR,

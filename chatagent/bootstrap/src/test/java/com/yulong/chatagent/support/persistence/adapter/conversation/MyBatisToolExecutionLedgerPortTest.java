@@ -29,7 +29,7 @@ class MyBatisToolExecutionLedgerPortTest {
                 "exec-1", "DISPATCHING",
                 new ToolExecutionLedgerPort.TerminalUpdate(
                         "SUCCEEDED", null, "response-hash", null, 2),
-                request(false));
+                request());
 
         assertThat(persisted.messageId()).isEqualTo("message-1");
         assertThat(persisted.turnSeq()).isEqualTo(7L);
@@ -51,14 +51,13 @@ class MyBatisToolExecutionLedgerPortTest {
                 "exec-1", "DISPATCHING",
                 new ToolExecutionLedgerPort.TerminalUpdate(
                         "SUCCEEDED", null, "response-hash", null, 1),
-                request(false)))
+                request()))
                 .isInstanceOf(MyBatisToolExecutionLedgerPort.ToolTerminalCommitConflictException.class);
     }
 
-    private static ToolExecutionLedgerPort.ToolResponseCommitRequest request(boolean internal) {
+    private static ToolExecutionLedgerPort.ToolResponseCommitRequest request() {
         return new ToolExecutionLedgerPort.ToolResponseCommitRequest(
                 "session-1", "turn-1",
-                new ToolResponseMessage.ToolResponse("call-1", "tool-1", "ok"),
-                internal, null, null);
+                new ToolResponseMessage.ToolResponse("call-1", "tool-1", "ok"));
     }
 }

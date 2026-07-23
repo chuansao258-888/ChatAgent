@@ -11,9 +11,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class AgentRunBudgetTest {
 
     private static AgentRunPolicy policy(int proposals, int dispatches, int llm, long elapsedMs) {
-        return new AgentRunPolicy(
-                10, 4, 0, 0, dispatches, llm, 0, 0,
-                true, false, true, true, proposals, elapsedMs);
+        return new AgentRunPolicy(10, 4, dispatches, llm, proposals, elapsedMs);
     }
 
     @Test

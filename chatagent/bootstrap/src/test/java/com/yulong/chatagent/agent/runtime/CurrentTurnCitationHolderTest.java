@@ -64,7 +64,7 @@ class CurrentTurnCitationHolderTest {
     @Test
     void shouldAggregateSanitizedRetrievalMetadataPerTurnAndConsumeOnce() {
         TurnExecutionContract contract = ContractTestSupport.contractBuilder().build(
-                null, "uploaded report", "uploaded report", AgentExecutionMode.REACT);
+                null, "uploaded report", "uploaded report");
         currentTurnCitationHolder.recordRetrievalResult(
                 "session-1", "turn-1",
                 RetrievalExecutionResult.noHit(

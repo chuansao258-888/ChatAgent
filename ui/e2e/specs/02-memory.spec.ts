@@ -62,7 +62,6 @@ function createConversationDriver(page: Page): ConversationDriver {
       const evidence = driver.sessionId
         ? await continueConversation(page, driver.sessionId, prompt)
         : await startChatAndWaitForAssistant(page, prompt, {
-            mode: "REACT",
             timeoutMs: TURN_TIMEOUT_MS,
           });
 
@@ -71,7 +70,6 @@ function createConversationDriver(page: Page): ConversationDriver {
         throw new Error("Persisted E2E user message has no turnId.");
       }
       await waitForTurnCompletion(evidence.sessionId, evidence.user.turnId);
-      expect(evidence.user.metadata?.executionMode).toBe("REACT");
       for (const requiredContent of expected) {
         expectContentMatch(evidence.assistant.content, requiredContent);
       }
@@ -178,7 +176,6 @@ test.describe("@memory three-layer memory and multi-turn relevance", () => {
     await drawer.getByLabel("Close").click();
 
     const initial = await startChatAndWaitForAssistant(page, "Say hello briefly.", {
-      mode: "REACT",
       timeoutMs: TURN_TIMEOUT_MS,
     });
     const before = await readUserMemoryItems(users.normal.username, [oldMarker, newMarker]);

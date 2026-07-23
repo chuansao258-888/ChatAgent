@@ -46,10 +46,9 @@ public class ChatEventProcessor {
     public void process(ChatEvent event) {
         try {
             // 这里开始已经脱离用户请求线程，必须从事件中恢复本轮运行所需的全部上下文。
-            log.info("Dispatching chat event: agentId={}, sessionId={}, userMessageId={}, recentHistorySize={}, intentKind={}, executionMode={}",
+            log.info("Dispatching chat event: agentId={}, sessionId={}, userMessageId={}, recentHistorySize={}, intentKind={}",
                     event.getAgentId(), event.getSessionId(), event.getChatMessageId(), event.getRecentHistorySize(),
-                    event.getIntentResolution() == null ? "DEFAULT" : event.getIntentResolution().kind(),
-                    event.getExecutionMode());
+                    event.getIntentResolution() == null ? "DEFAULT" : event.getIntentResolution().kind());
             // Enforcement is selected later by ChatAgentFactory; this log records transport only.
             if (event.getExecutionContract() != null) {
                 log.debug("Turn contract present: version={}, primaryIntent={}, sourceNeed={}, retrievalMode={}",
@@ -90,7 +89,6 @@ public class ChatEventProcessor {
                     event.getIntentResolution(),
                     event.getRewrittenInput(),
                     resolveUserId(event),
-                    event.getExecutionMode(),
                     event.getUserInput(),
                     event.getExecutionContract()
             );

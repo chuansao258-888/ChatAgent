@@ -10,7 +10,7 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * 在任何 ReAct/DeepThink assistant 工具调用消息被持久化或派发之前，对其进行规范化与边界的唯一共享预检。
+ * 在任何 assistant 工具调用消息被持久化或派发之前，对其进行规范化与边界的唯一共享预检。
  * <p>
  * 设计目标（ARRB Phase 1）：
  * <ul>
@@ -22,8 +22,7 @@ import java.util.Set;
  *       由 coordinator 落成一条修正性 observation；</li>
  *   <li>不直接落库、不发布 SSE、不依赖 Spring；它只是一个可被 bridge 与 coordinator 复用的纯函数。</li>
  * </ul>
- * 它替换了原本散落在 ReAct {@code AgentThinkingEngine} 与 DeepThink step 执行器里、
- * 持久化前各自截断 tool calls 的重复分支（ARRB-CLN-001）。
+ * 它集中原本散落在运行时中的截断与校验逻辑。
  */
 public final class ToolCallPreflight {
 

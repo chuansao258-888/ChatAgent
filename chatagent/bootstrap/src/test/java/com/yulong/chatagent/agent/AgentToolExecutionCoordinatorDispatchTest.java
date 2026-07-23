@@ -291,8 +291,7 @@ class AgentToolExecutionCoordinatorDispatchTest {
     }
 
     private static AgentRunPolicy policyWithTinyBudget() {
-        return new AgentRunPolicy(1, 1, 0, 0, 1, 1, 0, 0,
-                true, false, true, true, 1, 60_000L);
+        return new AgentRunPolicy(1, 1, 1, 1, 1, 60_000L);
     }
 
     private static String sha256(String text) {

@@ -120,68 +120,6 @@ class AgentToolExecutionEngineTest {
                 .containsEntry("turnId", "turn-1");
     }
 
-    @Test
-    void shouldPropagateTheSameToolContextThroughDirectDeepThinkExecution() {
-        AtomicReference<ToolContext> seenContext = new AtomicReference<>();
-        ToolCallback callback = new CapturingToolCallback(seenContext);
-        AgentToolExecutionEngine executionEngine = new AgentToolExecutionEngine(
-                List.of(callback),
-                DefaultToolCallingChatOptions.builder()
-                        .internalToolExecutionEnabled(false)
-                        .toolContext(Map.of(
-                                "userId", "user-1",
-                                "sessionId", "session-1",
-                                "turnId", "turn-1"))
-                        .build(),
-                "turn-1",
-                mock(AgentMessageBridge.class));
-        AssistantMessage assistant = AssistantMessage.builder()
-                .content("")
-                .toolCalls(List.of(new AssistantMessage.ToolCall(
-                        "call-1", "function", "mcp_google_search", "{\"query\":\"status\"}")))
-                .build();
-
-        ToolResponseMessage response = executionEngine.executeToolCallsDirect(assistant);
-
-        assertThat(response.getResponses()).singleElement()
-                .satisfies(item -> assertThat(item.name()).isEqualTo("mcp_google_search"));
-        assertThat(seenContext.get().getContext())
-                .containsEntry("userId", "user-1")
-                .containsEntry("sessionId", "session-1")
-                .containsEntry("turnId", "turn-1");
-    }
-
-    @Test
-    void shouldIsolateDirectToolFailureToPairedSafeResponseNotWholeBatchException() {
-        // ARRB Phase 1 (ARRB-AC-005/006): a failing callback no longer aborts the whole batch.
-        // Instead the coordinator produces one paired safe error observation per retained call,
-        // so the run can continue and the model can self-correct. The provider detail/exception
-        // class name is NOT echoed raw beyond a bounded safe hint.
-        ToolCallback failing = new CapturingToolCallback(new AtomicReference<>()) {
-            @Override
-            public String call(String toolInput, ToolContext toolContext) {
-                throw new IllegalStateException("provider detail");
-            }
-        };
-        AgentToolExecutionEngine executionEngine = new AgentToolExecutionEngine(
-                List.of(failing),
-                DefaultToolCallingChatOptions.builder().internalToolExecutionEnabled(false).build(),
-                "turn-1",
-                mock(AgentMessageBridge.class));
-        AssistantMessage assistant = AssistantMessage.builder()
-                .content("")
-                .toolCalls(List.of(new AssistantMessage.ToolCall(
-                        "call-1", "function", "mcp_google_search", "{\"query\":\"status\"}")))
-                .build();
-
-        ToolResponseMessage result = executionEngine.executeToolCallsDirect(assistant);
-
-        assertThat(result.getResponses()).hasSize(1);
-        assertThat(result.getResponses().get(0).responseData())
-                .isEqualTo("TOOL_CALLBACK_FAILURE")
-                .doesNotContain("provider detail");
-    }
-
     static final class TestDateTool {
 
         @org.springframework.ai.tool.annotation.Tool(name = "getDate", description = "Return the current date.")

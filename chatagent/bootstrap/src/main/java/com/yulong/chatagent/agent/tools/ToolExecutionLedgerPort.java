@@ -110,10 +110,7 @@ public interface ToolExecutionLedgerPort {
     record ToolResponseCommitRequest(
             String sessionId,
             String turnId,
-            org.springframework.ai.chat.messages.ToolResponseMessage.ToolResponse response,
-            boolean internal,
-            String deepThinkPhase,
-            String planStepId) {
+            org.springframework.ai.chat.messages.ToolResponseMessage.ToolResponse response) {
     }
 
     record PersistedToolResponse(

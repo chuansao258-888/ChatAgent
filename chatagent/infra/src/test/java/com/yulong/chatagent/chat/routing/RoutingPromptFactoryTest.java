@@ -38,7 +38,7 @@ class RoutingPromptFactoryTest {
     }
 
     @Test
-    void shouldEnableAnthropicThinkingForDeepThinkZaiRequest() {
+    void shouldEnableAnthropicThinkingForProviderReasoningRequest() {
         RoutingPromptFactory factory = new RoutingPromptFactory(capabilityResolver());
         ChatRoutingProperties.CandidateConfig candidate = candidate(
                 "glm-5.1", "glm-5.1", "ANTHROPIC_THINKING", null);
@@ -56,7 +56,7 @@ class RoutingPromptFactoryTest {
     }
 
     @Test
-    void shouldKeepDeepSeekFlashForNormalRequestAndUseProForDeepThink() {
+    void shouldKeepDeepSeekFlashForNormalRequestAndUseProForProviderReasoning() {
         RoutingPromptFactory factory = new RoutingPromptFactory(capabilityResolver());
         ChatRoutingProperties.CandidateConfig candidate = candidate(
                 "deepseek-v4-flash", "deepseek-v4-flash", "MODEL_OVERRIDE", "deepseek-v4-pro");
@@ -64,12 +64,12 @@ class RoutingPromptFactoryTest {
 
         Prompt normalPrompt = factory.create(
                 new Prompt(List.of(new UserMessage("hello"))), null, List.of(), target, false);
-        Prompt deepThinkPrompt = factory.create(
+        Prompt reasoningPrompt = factory.create(
                 new Prompt(List.of(new UserMessage("hello"))), null, List.of(), target, true);
 
         assertThat(normalPrompt.getOptions()).isInstanceOf(DeepSeekChatOptions.class);
         assertThat(((DeepSeekChatOptions) normalPrompt.getOptions()).getModel()).isNull();
-        assertThat(((DeepSeekChatOptions) deepThinkPrompt.getOptions()).getModel())
+        assertThat(((DeepSeekChatOptions) reasoningPrompt.getOptions()).getModel())
                 .isEqualTo("deepseek-v4-pro");
     }
 

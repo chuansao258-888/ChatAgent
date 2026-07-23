@@ -7,7 +7,6 @@ import com.yulong.chatagent.agent.runtime.AgentMemoryLoader;
 import com.yulong.chatagent.agent.runtime.AgentSessionFileSummaryResolver;
 import com.yulong.chatagent.agent.runtime.AgentSessionSummaryResolver;
 import com.yulong.chatagent.agent.runtime.AgentToolCallbackFactory;
-import com.yulong.chatagent.agent.runtime.AgentExecutionMode;
 import com.yulong.chatagent.agent.runtime.contract.ContractTestSupport;
 import com.yulong.chatagent.agent.runtime.contract.TurnExecutionContract;
 import com.yulong.chatagent.chat.routing.ChatRoutingProperties;
@@ -233,7 +232,6 @@ class DefaultAgentRuntimeContextLoaderTest {
                 "session-1",
                 null,
                 null,
-                null,
                 "Explain one Playwright visible-browser advantage.");
 
         assertThat(context.memory())
@@ -260,7 +258,6 @@ class DefaultAgentRuntimeContextLoaderTest {
         AgentRuntimeContext context = loader.load(
                 "agent-1",
                 "session-1",
-                null,
                 null,
                 null,
                 "Explain one Playwright visible-browser advantage.");
@@ -320,8 +317,7 @@ class DefaultAgentRuntimeContextLoaderTest {
                 IntentKind.KB, List.of(), List.of("kb-1"),
                 ScopePolicy.STRICT, List.of(), null);
         TurnExecutionContract contract = ContractTestSupport.contractBuilder().build(
-                resolution, "How do I request annual leave?", "annual leave request",
-                AgentExecutionMode.REACT);
+                resolution, "How do I request annual leave?", "annual leave request");
 
         when(agentDefinitionLoader.load("agent-1")).thenReturn(new AgentDefinition(agent));
         when(agentMemoryLoader.load("session-1", agent))
@@ -333,7 +329,7 @@ class DefaultAgentRuntimeContextLoaderTest {
 
         AgentRuntimeContext context = loader.load(
                 "agent-1", "session-1", resolution, "annual leave request",
-                AgentExecutionMode.REACT, "How do I request annual leave?", contract);
+                "How do I request annual leave?", contract);
 
         assertThat(context.toolCallbacks())
                 .extracting(callback -> callback.getToolDefinition().name())

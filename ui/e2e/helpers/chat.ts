@@ -1,9 +1,5 @@
 import type { Page } from "@playwright/test";
-import type {
-  AgentExecutionMode,
-  ChatMessageVO,
-  MessageType,
-} from "../../src/types";
+import type { ChatMessageVO, MessageType } from "../../src/types";
 import { apiBaseUrl, normalStorageStatePath } from "./env";
 
 interface ApiEnvelope<T> {
@@ -104,24 +100,6 @@ export function sessionIdFromUrl(url: string): string {
   return match[1];
 }
 
-export async function selectExecutionMode(
-  page: Page,
-  mode: AgentExecutionMode,
-): Promise<void> {
-  const targetLabel = mode === "DEEPTHINK" ? "DeepThink" : "ReAct";
-  const currentButton = page.getByRole("button", {
-    name: /^(ReAct|DeepThink)$/,
-  });
-  const currentLabel = (await currentButton.textContent())?.trim();
-  if (currentLabel !== targetLabel) {
-    await currentButton.click();
-  }
-  await page.getByRole("button", { name: targetLabel }).waitFor({
-    state: "visible",
-    timeout: 5_000,
-  });
-}
-
 export async function sendMessage(page: Page, message: string): Promise<void> {
   const input = page.getByPlaceholder("Ask anything").last();
   await input.fill(message);
@@ -157,7 +135,6 @@ function findAssistantForUser(
   const hasUsableContent = (message: ChatMessageVO) =>
     message.role === "assistant" &&
     Boolean(message.content?.trim()) &&
-    message.metadata?.internal !== true &&
     !(message.metadata?.toolCalls?.length);
 
   if (user.turnId) {
@@ -180,7 +157,7 @@ export async function waitForAssistantTurn(
   page: Page,
   sessionId: string,
   userContent: string,
-  options: { timeoutMs?: number; requireAgentTrace?: boolean } = {},
+  options: { timeoutMs?: number } = {},
 ): Promise<ChatTurnEvidence> {
   const timeoutMs = options.timeoutMs ?? 120_000;
   const deadline = Date.now() + timeoutMs;
@@ -193,14 +170,10 @@ export async function waitForAssistantTurn(
     const user = findUserMessage(lastMessages, userContent);
     if (user) {
       const assistant = findAssistantForUser(lastMessages, user);
-      if (
-        assistant &&
-        (!options.requireAgentTrace || assistant.metadata?.agentTrace)
-      ) {
+      if (assistant) {
         const fingerprint = [
           assistant.id,
           assistant.content ?? "",
-          JSON.stringify(assistant.metadata?.agentTrace ?? null),
           JSON.stringify(assistant.metadata?.citations ?? null),
         ].join("\n");
         if (fingerprint !== stableFingerprint) {
@@ -232,21 +205,15 @@ export async function waitForInputReady(page: Page): Promise<void> {
 export async function startChatAndWaitForAssistant(
   page: Page,
   message: string,
-  options: {
-    mode?: AgentExecutionMode;
-    timeoutMs?: number;
-    requireAgentTrace?: boolean;
-  } = {},
+  options: { timeoutMs?: number } = {},
 ): Promise<ChatTurnEvidence> {
   await page.goto("/chat");
   await browserRefreshAccessToken(page, normalStorageStatePath);
-  await selectExecutionMode(page, options.mode ?? "REACT");
   await sendMessage(page, message);
   await page.waitForURL(/\/chat\/[^/]+$/, { timeout: 30_000 });
   const sessionId = sessionIdFromUrl(page.url());
   const evidence = await waitForAssistantTurn(page, sessionId, message, {
     timeoutMs: options.timeoutMs,
-    requireAgentTrace: options.requireAgentTrace,
   });
   await waitForInputReady(page);
   return evidence;

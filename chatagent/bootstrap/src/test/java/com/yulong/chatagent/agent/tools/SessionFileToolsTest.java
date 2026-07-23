@@ -6,7 +6,6 @@ import com.yulong.chatagent.agent.runtime.CurrentTurnExecutionContractHolder;
 import com.yulong.chatagent.agent.runtime.CurrentTurnKnowledgeHitHolder;
 import com.yulong.chatagent.agent.runtime.CurrentTurnCitationHolder;
 import com.yulong.chatagent.agent.runtime.CurrentTurnHolder;
-import com.yulong.chatagent.agent.runtime.AgentExecutionMode;
 import com.yulong.chatagent.agent.runtime.contract.ContractTestSupport;
 import com.yulong.chatagent.agent.runtime.contract.RetrievalSource;
 import com.yulong.chatagent.agent.runtime.contract.TurnExecutionContract;
@@ -84,8 +83,7 @@ class SessionFileToolsTest {
         CurrentChatSessionHolder.set("session-1");
         CurrentTurnHolder.set("turn-1");
         TurnExecutionContract contract = ContractTestSupport.contractBuilder().build(
-                null, "summarize uploaded report.pdf", "summarize uploaded report.pdf",
-                AgentExecutionMode.REACT);
+                null, "summarize uploaded report.pdf", "summarize uploaded report.pdf");
         CurrentTurnExecutionContractHolder.set(contract);
         RetrievalExecutionResult executionResult = RetrievalExecutionResult.noHit(
                 RetrievalSource.SESSION_FILES,
@@ -193,7 +191,7 @@ class SessionFileToolsTest {
                 List.of(com.yulong.chatagent.agent.runtime.contract.IntentLabel.MULTI_INTENT),
                 false, false);
         return ContractTestSupport.contractBuilder().buildForRoutes(
-                resolutions, "compare policies", "compare policies", AgentExecutionMode.REACT,
+                resolutions, "compare policies", "compare policies",
                 understanding);
     }
 

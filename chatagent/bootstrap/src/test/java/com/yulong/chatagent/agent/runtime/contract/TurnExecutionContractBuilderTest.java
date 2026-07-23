@@ -1,7 +1,6 @@
 package com.yulong.chatagent.agent.runtime.contract;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.yulong.chatagent.agent.runtime.AgentExecutionMode;
 import com.yulong.chatagent.intent.application.IntentResolution;
 import com.yulong.chatagent.intent.application.ConfidenceStatus;
 import com.yulong.chatagent.intent.application.IntentCandidateEvidence;
@@ -41,7 +40,7 @@ class TurnExecutionContractBuilderTest {
                 null
         );
 
-        TurnExecutionContract contract = builder.build(resolution, "年假怎么申请？", "年假 申请 流程", AgentExecutionMode.REACT);
+        TurnExecutionContract contract = builder.build(resolution, "年假怎么申请？", "年假 申请 流程");
 
         assertThat(contract.version()).isEqualTo(TurnExecutionContract.VERSION);
         assertThat(contract.analysis().primaryIntent()).isEqualTo(IntentLabel.KB_QA);
@@ -58,7 +57,6 @@ class TurnExecutionContractBuilderTest {
         assertThat(contract.intent().kind()).isEqualTo(IntentKind.KB);
         assertThat(contract.intent().label()).isEqualTo(IntentLabel.KB_QA);
         assertThat(contract.ordering()).isEqualTo(OrderingPolicy.SESSION_SERIAL);
-        assertThat(contract.executionMode()).isEqualTo(AgentExecutionMode.REACT);
     }
 
     @Test
@@ -77,8 +75,6 @@ class TurnExecutionContractBuilderTest {
         // Empty scoped KBs with FALLBACK_ALLOWED points at agent default KBs with AGENT_DEFAULT_KB fallback.
         assertThat(contract.retrieval().source()).isEqualTo(RetrievalSource.AGENT_DEFAULT_KB);
         assertThat(contract.retrieval().fallbackPolicy()).isEqualTo(RetrievalFallbackPolicy.AGENT_DEFAULT_KB);
-        // executionMode null defaults to REACT.
-        assertThat(contract.executionMode()).isEqualTo(AgentExecutionMode.REACT);
     }
 
     @Test
@@ -92,7 +88,7 @@ class TurnExecutionContractBuilderTest {
                 null
         );
 
-        TurnExecutionContract contract = builder.build(resolution, "今天天气怎么样", "今天 天气", AgentExecutionMode.REACT);
+        TurnExecutionContract contract = builder.build(resolution, "今天天气怎么样", "今天 天气");
 
         assertThat(contract.analysis().primaryIntent()).isEqualTo(IntentLabel.ACTION_REQUEST);
         assertThat(contract.analysis().toolNeed()).isEqualTo(ToolNeed.REQUIRED);
@@ -103,7 +99,7 @@ class TurnExecutionContractBuilderTest {
 
     @Test
     void shouldProduceGeneralChatContractForPassthroughTurnWithoutResolution() {
-        TurnExecutionContract contract = builder.build(null, "你好", null, AgentExecutionMode.REACT);
+        TurnExecutionContract contract = builder.build(null, "你好", null);
 
         assertThat(contract.analysis().primaryIntent()).isEqualTo(IntentLabel.GENERAL_CHAT);
         assertThat(contract.analysis().sourceNeed()).isEqualTo(SourceNeed.NONE);
@@ -119,7 +115,7 @@ class TurnExecutionContractBuilderTest {
     void shouldPreserveOriginalUserTextForAuditingAndFuturePreservationChecks() {
         IntentResolution resolution = kbResolution();
 
-        TurnExecutionContract contract = builder.build(resolution, "年假怎么申请？", "年假 申请", AgentExecutionMode.REACT);
+        TurnExecutionContract contract = builder.build(resolution, "年假怎么申请？", "年假 申请");
 
         assertThat(contract.analysis().originalUserText()).isEqualTo("年假怎么申请？");
     }
@@ -130,7 +126,7 @@ class TurnExecutionContractBuilderTest {
         IntentResolution resolution = kbResolution();
         String original = "Compare the policy with my uploaded spreadsheet report.xlsx.";
 
-        TurnExecutionContract contract = builder.build(resolution, original, "policy comparison", AgentExecutionMode.REACT);
+        TurnExecutionContract contract = builder.build(resolution, original, "policy comparison");
 
         assertThat(contract.analysis().sourceNeed()).isEqualTo(SourceNeed.MIXED);
         // Phase 2 emits MULTI_QUERY (not DECOMPOSED) with distinct per-source query texts.
@@ -148,7 +144,7 @@ class TurnExecutionContractBuilderTest {
     void shouldDeriveWebSourceAndCurrentTimeSensitivityForLatestRequest() {
         // ATC-PLAN-F01: latest/current must reach WEB + CURRENT through the public builder entry.
         // WEB turns require the web-search tool, do NOT use RAG, and map to WEB_SEARCH source.
-        TurnExecutionContract contract = builder.build(null, "What is the latest news on the product?", null, AgentExecutionMode.REACT);
+        TurnExecutionContract contract = builder.build(null, "What is the latest news on the product?", null);
 
         assertThat(contract.analysis().sourceNeed()).isEqualTo(SourceNeed.WEB);
         assertThat(contract.analysis().timeSensitivity()).isEqualTo(TimeSensitivity.CURRENT);
@@ -163,7 +159,7 @@ class TurnExecutionContractBuilderTest {
     @Test
     void shouldDeriveWebSourceForChineseCurrentnessRequest() {
         // P2 regression: Chinese currentness through the public builder entry.
-        TurnExecutionContract contract = builder.build(null, "今天的价格是多少？", null, AgentExecutionMode.REACT);
+        TurnExecutionContract contract = builder.build(null, "今天的价格是多少？", null);
 
         assertThat(contract.analysis().sourceNeed()).isEqualTo(SourceNeed.WEB);
         assertThat(contract.analysis().timeSensitivity()).isEqualTo(TimeSensitivity.CURRENT);
@@ -172,7 +168,7 @@ class TurnExecutionContractBuilderTest {
     @Test
     void shouldNotMisclassifyBareFileWordAsSessionFile() {
         // P2 regression: "file a tax return" / "excel at Java" must NOT be FILE.
-        TurnExecutionContract contract = builder.build(null, "How do I file a tax return?", null, AgentExecutionMode.REACT);
+        TurnExecutionContract contract = builder.build(null, "How do I file a tax return?", null);
 
         assertThat(contract.analysis().sourceNeed()).isNotEqualTo(SourceNeed.FILE);
     }
@@ -186,7 +182,7 @@ class TurnExecutionContractBuilderTest {
 
         TurnExecutionContract contract = builder.buildForRoutes(
                 List.of(leave, expense), "leave and expense", "leave and expense",
-                AgentExecutionMode.REACT, understanding);
+                understanding);
 
         assertThat(contract.analysis().intentDecision()).isEqualTo(understanding.decision());
         assertThat(contract.analysis().primaryIntent()).isEqualTo(IntentLabel.MULTI_INTENT);
@@ -228,7 +224,6 @@ class TurnExecutionContractBuilderTest {
                 kbResolution("leave", "kb-leave", ScopePolicy.STRICT),
                 "leave and expense",
                 "leave and expense",
-                AgentExecutionMode.REACT,
                 multiIntentUnderstanding()))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("MULTI_INTENT resolutions");
@@ -261,7 +256,7 @@ class TurnExecutionContractBuilderTest {
                 List.of(),
                 null
         );
-        TurnExecutionContract contract = builder.build(strictEmpty, "policy question", "policy", AgentExecutionMode.REACT);
+        TurnExecutionContract contract = builder.build(strictEmpty, "policy question", "policy");
         assertThat(contract.retrieval().mode()).isEqualTo(RetrievalMode.REQUIRED_BEFORE_ANSWER);
         assertThat(contract.retrieval().source()).isEqualTo(RetrievalSource.INTENT_KB);
         assertThat(contract.retrieval().scopedKbIds()).isEmpty();
@@ -279,7 +274,7 @@ class TurnExecutionContractBuilderTest {
                 List.of(),
                 null
         );
-        TurnExecutionContract contract = builder.build(fallbackEmpty, "policy question", "policy", AgentExecutionMode.REACT);
+        TurnExecutionContract contract = builder.build(fallbackEmpty, "policy question", "policy");
         assertThat(contract.retrieval().source()).isEqualTo(RetrievalSource.AGENT_DEFAULT_KB);
         assertThat(contract.retrieval().fallbackPolicy()).isEqualTo(RetrievalFallbackPolicy.AGENT_DEFAULT_KB);
     }
@@ -291,7 +286,7 @@ class TurnExecutionContractBuilderTest {
 
         TurnExecutionContract contract = builder.build(
                 null, "What is a knowledge base?", "knowledge base",
-                AgentExecutionMode.REACT, understanding);
+                understanding);
 
         assertThat(contract.analysis().sourceNeed()).isEqualTo(SourceNeed.KB);
         assertThat(contract.queryPlan().mode()).isEqualTo(QueryPlanMode.NONE);
@@ -308,7 +303,6 @@ class TurnExecutionContractBuilderTest {
                 null,
                 "Compare the knowledge base with my uploaded report.pdf",
                 "uploaded report.pdf",
-                AgentExecutionMode.REACT,
                 understanding);
 
         assertThat(contract.queryPlan().queries())

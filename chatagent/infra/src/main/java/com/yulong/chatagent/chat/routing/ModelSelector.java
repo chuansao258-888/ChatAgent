@@ -17,7 +17,8 @@ import java.util.Map;
  *
  * <p>流程：应用运行时 override → 按 Agent 主/备模型 id 取候选 → 过滤 disabled / 能力不匹配 /
  * 未注册客户端的候选。断路器许可获取延迟到 RoutingLLMService 真正调用前执行，
- * 避免在选择阶段批量占用 HALF_OPEN 探针配额。</p>
+ * 避免在选择阶段批量占用 HALF_OPEN 探针配额。{@code deepThinking} 只表示 provider reasoning
+ * capability，不选择 Agent runtime。</p>
  */
 @Slf4j
 @Component
@@ -28,7 +29,7 @@ public class ModelSelector {
     private final ChatRoutingProperties properties;
     // 普通 ChatClient 注册表；select 最终必须拿到可调用的 ChatClient。
     private final ChatClientRegistry chatClientRegistry;
-    // 判断候选模型能否参与 deepThinking 路由。
+    // 判断候选模型能否承载 provider reasoning capability。
     private final ModelCapabilityResolver capabilityResolver;
     // 管理运行时临时开关/优先级覆盖，避免每次都改 YAML。
     private final RoutingRuntimeOverridesStore runtimeOverridesStore;
@@ -116,7 +117,7 @@ public class ModelSelector {
                     candidate.getId(), candidate.getSpringClientKey());
             return false;
         }
-        // deepThinking 请求不能选不支持 thinking 的模型。
+        // Provider reasoning 请求不能选择不支持 thinking 的模型。
         if (deepThinking && !capabilityResolver.supportsThinking(candidate)) {
             log.debug("Model [{}] skipped because supportsThinking resolved to false", candidate.getId());
             return false;

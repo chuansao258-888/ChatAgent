@@ -495,7 +495,7 @@ test.describe("@rag retrieval, citations, and session files", () => {
         const firstTurn = await startChatAndWaitForAssistant(
           normal.page,
           "I'm organizing reference notes for this chat. What's one simple way to keep a short note easy to find later?",
-          { mode: "REACT", timeoutMs: TURN_TIMEOUT_MS },
+          { timeoutMs: TURN_TIMEOUT_MS },
         );
         expect(firstTurn.assistant.content).toMatch(
           /note|reference|title|label|name|organize|search/i,
@@ -683,7 +683,7 @@ test.describe("@rag retrieval, citations, and session files", () => {
           normal.page,
           `For the internal launch review materials, what are the Atlas launch token and the compliance ceiling code? ` +
             `Give two short claims and cite the supporting sources.`,
-          { mode: "REACT", timeoutMs: TURN_TIMEOUT_MS },
+          { timeoutMs: TURN_TIMEOUT_MS },
         );
         expect(answer.assistant.content).toContain(kbPolicyMarker);
         expect(answer.assistant.content).toContain(kbHtmlMarker);
@@ -730,7 +730,7 @@ test.describe("@rag retrieval, citations, and session files", () => {
           normal.page,
           `I am checking the internal reference pack. What code is listed for North America, ` +
             `and which disability category has 3 participants and 3 completed ballots? Cite the supporting sources.`,
-          { mode: "REACT", timeoutMs: TURN_TIMEOUT_MS },
+          { timeoutMs: TURN_TIMEOUT_MS },
         );
         expect(answer.assistant.content).toMatch(/\bNA\b/);
         expect(answer.assistant.content).toContain("Mobility");

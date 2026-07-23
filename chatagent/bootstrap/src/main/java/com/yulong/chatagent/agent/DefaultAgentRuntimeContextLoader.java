@@ -5,7 +5,6 @@ import com.yulong.chatagent.agent.prompt.PromptLoader;
 import com.yulong.chatagent.intent.application.IntentResolution;
 import com.yulong.chatagent.agent.runtime.AgentDefinition;
 import com.yulong.chatagent.agent.runtime.AgentDefinitionLoader;
-import com.yulong.chatagent.agent.runtime.AgentExecutionMode;
 import com.yulong.chatagent.agent.runtime.AgentMemoryLoader;
 import com.yulong.chatagent.agent.runtime.AgentSessionFileSummaryResolver;
 import com.yulong.chatagent.agent.runtime.AgentSessionSummaryResolver;
@@ -77,7 +76,7 @@ public class DefaultAgentRuntimeContextLoader implements AgentRuntimeContextLoad
                                     String chatSessionId,
                                     IntentResolution intentResolution,
                                     String rewrittenInput) {
-        return load(agentId, chatSessionId, intentResolution, rewrittenInput, AgentExecutionMode.REACT);
+        return load(agentId, chatSessionId, intentResolution, rewrittenInput, null);
     }
 
     @Override
@@ -85,19 +84,9 @@ public class DefaultAgentRuntimeContextLoader implements AgentRuntimeContextLoad
                                     String chatSessionId,
                                     IntentResolution intentResolution,
                                     String rewrittenInput,
-                                    AgentExecutionMode executionMode) {
-        return load(agentId, chatSessionId, intentResolution, rewrittenInput, executionMode, null);
-    }
-
-    @Override
-    public AgentRuntimeContext load(String agentId,
-                                    String chatSessionId,
-                                    IntentResolution intentResolution,
-                                    String rewrittenInput,
-                                    AgentExecutionMode executionMode,
                                     String currentUserInput) {
         return load(agentId, chatSessionId, intentResolution, rewrittenInput,
-                executionMode, currentUserInput, null);
+                currentUserInput, null);
     }
 
     @Override
@@ -105,7 +94,6 @@ public class DefaultAgentRuntimeContextLoader implements AgentRuntimeContextLoad
                                     String chatSessionId,
                                     IntentResolution intentResolution,
                                     String rewrittenInput,
-                                    AgentExecutionMode executionMode,
                                     String currentUserInput,
                                     TurnExecutionContract executionContract) {
         // 1. 读取静态 Agent 配置，包括系统提示词、工具 allowlist 和 chatOptions。
@@ -152,7 +140,6 @@ public class DefaultAgentRuntimeContextLoader implements AgentRuntimeContextLoad
                 sessionFileSummary,
                 sessionSummary,
                 relevantLongTermMemories,
-                executionMode == null ? AgentExecutionMode.REACT : executionMode,
                 executionContract
         );
     }

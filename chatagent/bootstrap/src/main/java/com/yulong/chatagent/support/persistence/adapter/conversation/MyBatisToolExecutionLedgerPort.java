@@ -107,9 +107,6 @@ public class MyBatisToolExecutionLedgerPort implements ToolExecutionLedgerPort {
                 .turnId(response.turnId())
                 .metadata(ChatMessageDTO.MetaData.builder()
                         .toolResponse(response.response())
-                        .internal(response.internal() ? Boolean.TRUE : null)
-                        .deepThinkPhase(response.deepThinkPhase())
-                        .planStepId(response.planStepId())
                         .build())
                 .build();
         CreateChatMessageResponse created = chatMessageFacadeService.createChatMessage(dto);

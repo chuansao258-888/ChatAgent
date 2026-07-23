@@ -32,11 +32,11 @@ class ProviderDirectStreamSupportTest {
 
         Map<String, Object> normalBody = ProviderDirectStreamSupport.buildDeepSeekRequestBody(
                 requestWithProModel, candidate, false);
-        Map<String, Object> deepThinkBody = ProviderDirectStreamSupport.buildDeepSeekRequestBody(
+        Map<String, Object> reasoningBody = ProviderDirectStreamSupport.buildDeepSeekRequestBody(
                 requestWithProModel, candidate, true);
 
         assertThat(normalBody).containsEntry("thinking", Map.of("type", "disabled"));
-        assertThat(deepThinkBody).containsEntry("thinking", Map.of("type", "enabled"));
+        assertThat(reasoningBody).containsEntry("thinking", Map.of("type", "enabled"));
     }
 
     @Test

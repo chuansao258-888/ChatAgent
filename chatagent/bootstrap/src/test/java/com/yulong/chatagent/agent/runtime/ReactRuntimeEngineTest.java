@@ -3,7 +3,6 @@ package com.yulong.chatagent.agent.runtime;
 import com.yulong.chatagent.agent.AgentMessageBridge;
 import com.yulong.chatagent.agent.AgentRunException;
 import com.yulong.chatagent.agent.AgentRunResult;
-import com.yulong.chatagent.agent.DecisionVisibility;
 import com.yulong.chatagent.agent.prompt.PromptLoader;
 import com.yulong.chatagent.agent.runtime.contract.ContractTestSupport;
 import com.yulong.chatagent.agent.runtime.contract.TurnExecutionContract;
@@ -85,8 +84,7 @@ class ReactRuntimeEngineTest {
         BufferedStreamingResponse bufferedResponse = new BufferedStreamingResponse(directAnswer, List.of());
 
         when(messageBridge.collectDecisionResponse(
-                eq("session-1"), eq("turn-1"), any(), any(), any(), eq(llmService),
-                eq(DecisionVisibility.INTERNAL_TRACE_ONLY), eq(false), isNull(), isNull()
+                eq("session-1"), eq("turn-1"), any(), any(), any(), eq(llmService)
         )).thenReturn(bufferedResponse);
         when(messageBridge.streamFinalResponse(
                 eq("session-1"), eq("turn-1"), any(), eq(llmService), eq(false)
@@ -136,8 +134,7 @@ class ReactRuntimeEngineTest {
         BufferedStreamingResponse bufferedResponse = new BufferedStreamingResponse(toolCallResponse, List.of());
 
         when(messageBridge.collectDecisionResponse(
-                any(), any(), any(), any(), any(), eq(llmService),
-                eq(DecisionVisibility.INTERNAL_TRACE_ONLY), eq(false), isNull(), isNull()
+                any(), any(), any(), any(), any(), eq(llmService)
         )).thenReturn(bufferedResponse);
         when(messageBridge.streamFinalResponse(
                 any(), any(), any(), eq(llmService), anyBoolean()
@@ -159,8 +156,7 @@ class ReactRuntimeEngineTest {
     void exceptionDuringRun_shouldWrapInAgentRunException() {
         // 模型调用抛异常
         when(messageBridge.collectDecisionResponse(
-                any(), any(), any(), any(), any(), eq(llmService),
-                eq(DecisionVisibility.INTERNAL_TRACE_ONLY), eq(false), isNull(), isNull()
+                any(), any(), any(), any(), any(), eq(llmService)
         )).thenThrow(new RuntimeException("model failed"));
 
         AgentRunContext context = buildContext(List.of(mockToolCallback("tool1")));
@@ -185,7 +181,7 @@ class ReactRuntimeEngineTest {
                 null
         );
         TurnExecutionContract contract = ContractTestSupport.contractBuilder()
-                .build(resolution, "annual leave", "annual leave", AgentExecutionMode.REACT);
+                .build(resolution, "annual leave", "annual leave");
         AgentRunContext context = buildContext(
                 List.of(mockToolCallback("localTool")),
                 contract
@@ -200,8 +196,7 @@ class ReactRuntimeEngineTest {
         assertThat(exception.getResult().status()).isEqualTo(AgentRunResult.Status.ERROR);
         assertThat(exception.getResult().errorType()).isEqualTo("RETRIEVAL_FAIL");
         verify(messageBridge, never()).collectDecisionResponse(
-                any(), any(), any(), any(), any(), eq(llmService),
-                any(), anyBoolean(), any(), any());
+                any(), any(), any(), any(), any(), eq(llmService));
         verify(messageBridge, never()).streamFinalResponse(
                 any(), any(), any(), eq(llmService), anyBoolean());
         verify(messageBridge, never()).persistAndPublish(any(), any(), any());
@@ -217,8 +212,7 @@ class ReactRuntimeEngineTest {
         BufferedStreamingResponse bufferedResponse = new BufferedStreamingResponse(directAnswer, List.of());
 
         when(messageBridge.collectDecisionResponse(
-                any(), any(), any(), any(), any(), eq(llmService),
-                eq(DecisionVisibility.INTERNAL_TRACE_ONLY), eq(false), isNull(), isNull()
+                any(), any(), any(), any(), any(), eq(llmService)
         )).thenReturn(bufferedResponse);
         when(messageBridge.streamFinalResponse(
                 eq("session-1"), eq("turn-1"), any(), eq(llmService), eq(false)
@@ -262,8 +256,7 @@ class ReactRuntimeEngineTest {
         BufferedStreamingResponse directBuffered = new BufferedStreamingResponse(directAnswer, List.of());
 
         when(messageBridge.collectDecisionResponse(
-                any(), any(), any(), any(), any(), eq(llmService),
-                eq(DecisionVisibility.INTERNAL_TRACE_ONLY), eq(false), isNull(), isNull()
+                any(), any(), any(), any(), any(), eq(llmService)
         )).thenReturn(bufferedResponse).thenReturn(directBuffered);
         when(messageBridge.streamFinalResponse(
                 eq("session-1"), eq("turn-1"), any(), eq(llmService), eq(false)
@@ -278,8 +271,7 @@ class ReactRuntimeEngineTest {
         assertThat(result.status()).isEqualTo(AgentRunResult.Status.SUCCESS);
         // 应该执行了 2 步：第一步 5 个 tool call 被截断为 2，第二步直接回答
         verify(messageBridge, times(2)).collectDecisionResponse(
-                any(), any(), any(), any(), any(), eq(llmService),
-                eq(DecisionVisibility.INTERNAL_TRACE_ONLY), eq(false), isNull(), isNull()
+                any(), any(), any(), any(), any(), eq(llmService)
         );
         ArgumentCaptor<Message> messageCaptor = ArgumentCaptor.forClass(Message.class);
         verify(messageBridge, times(2)).persistAndPublish(
@@ -312,8 +304,7 @@ class ReactRuntimeEngineTest {
         BufferedStreamingResponse bufferedResponse = new BufferedStreamingResponse(toolCallResponse, List.of());
 
         when(messageBridge.collectDecisionResponse(
-                any(), any(), any(), any(), any(), eq(llmService),
-                eq(DecisionVisibility.INTERNAL_TRACE_ONLY), eq(false), isNull(), isNull()
+                any(), any(), any(), any(), any(), eq(llmService)
         )).thenReturn(bufferedResponse);
         // forceFinalSynthesis 调用 streamFinalResponse 时抛异常
         when(messageBridge.streamFinalResponse(
@@ -371,7 +362,7 @@ class ReactRuntimeEngineTest {
                 "relevant long-term memory",
                 messageBridge,
                 policy,
-                AgentExecutionMode.REACT, executionContract
+                executionContract
         );
     }
 
