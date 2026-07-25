@@ -1217,8 +1217,8 @@ public class AgentMessageBridgeImpl implements AgentMessageBridge {
                                                  int originalNumber,
                                                  List<CitationMetadata> availableCitations,
                                                  List<String> distinctiveTokens) {
-        RagSourceType preferredSourceType = preferredCitationSourceType(
-                citationContext(content, citationStart, citationEnd));
+        com.yulong.chatagent.rag.model.CitationSourceType preferredSourceType =
+                preferredCitationSourceType(citationContext(content, citationStart, citationEnd));
         if (preferredSourceType == null
                 || originalNumber < 1
                 || originalNumber > availableCitations.size()
@@ -1254,12 +1254,12 @@ public class AgentMessageBridgeImpl implements AgentMessageBridge {
         return originalNumber;
     }
 
-    private RagSourceType preferredCitationSourceType(String context) {
+    private com.yulong.chatagent.rag.model.CitationSourceType preferredCitationSourceType(String context) {
         if (!StringUtils.hasText(context)) {
             return null;
         }
         if (SESSION_FILE_CITATION_CONTEXT.matcher(context).find()) {
-            return RagSourceType.SESSION_FILE;
+            return com.yulong.chatagent.rag.model.CitationSourceType.SESSION_FILE;
         }
         return null;
     }

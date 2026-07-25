@@ -12,6 +12,7 @@ import com.yulong.chatagent.agent.tools.ToolDispatchContext;
 import com.yulong.chatagent.agent.tools.ToolExecutionDescriptorResolver;
 import com.yulong.chatagent.agent.runtime.contract.EvidenceRequest;
 import com.yulong.chatagent.agent.runtime.contract.EvidenceRequestStatus;
+import com.yulong.chatagent.agent.runtime.contract.EvidenceSource;
 import com.yulong.chatagent.agent.runtime.contract.TaskExecutionKind;
 import com.yulong.chatagent.agent.runtime.contract.TurnTask;
 import com.yulong.chatagent.agent.runtime.contract.TurnTaskStatus;
@@ -336,13 +337,30 @@ public class ReactRuntimeEngine implements AgentRuntimeEngine {
                         .orElse(null);
 
         if (matchedResponse == null || matchedResponse.responseData() == null) {
+            // F-1: a WEB evidence request with no matching planned response means the webSearch
+            // tool was unavailable (Web search disabled while the task planner still emitted a
+            // WEB request). Terminal it as FAILED instead of falling through to the aggregate
+            // retrievalStatus, which inspects every response in the batch and could mislabel a
+            // disabled Web request as SUCCESS by inheriting a KB hit. KB/session-file requests
+            // keep the established aggregate fallback.
+            if (request.source() == EvidenceSource.WEB) {
+                return EvidenceRequestStatus.FAILED;
+            }
             return retrievalStatus(outcome);
         }
 
         String value = matchedResponse.responseData().toLowerCase(java.util.Locale.ROOT);
         boolean noEvidence = value.contains("no relevant")
                 || value.contains("no evidence")
-                || value.contains("no authorized");
+                || value.contains("no authorized")
+                || value.contains("no web search results");
+        // F-2: the "error:" FAILED mapping is Web-only. Web tool text returns "Error: ..."
+        // prefixes; KB/session-file tool text never starts with "error:", so scoping this
+        // branch to WEB keeps KB/session-file matched-response semantics byte-for-byte
+        // unchanged (the aggregate retrievalStatus only distinguishes NO_EVIDENCE/SUCCESS).
+        if (request.source() == EvidenceSource.WEB && value.startsWith("error:")) {
+            return EvidenceRequestStatus.FAILED;
+        }
         return noEvidence ? EvidenceRequestStatus.NO_EVIDENCE : EvidenceRequestStatus.SUCCESS;
     }
 
@@ -411,9 +429,13 @@ public class ReactRuntimeEngine implements AgentRuntimeEngine {
             return List.of();
         }
         if (task.executionKind() == TaskExecutionKind.ANSWER) {
+            // ANSWER tasks may gather KB/session-file and Web evidence through the planned
+            // evidence path. Both tools are exposed; the runtime never widens to unrelated tools.
             return catalog.stream()
                     .filter(callback -> callback.getToolDefinition() != null
-                            && "SessionFileSearchTool".equals(callback.getToolDefinition().name()))
+                            && ("SessionFileSearchTool".equals(callback.getToolDefinition().name())
+                            || com.yulong.chatagent.agent.RetrievalToolCallPlanner.WEB_TOOL_NAME
+                                    .equals(callback.getToolDefinition().name())))
                     .toList();
         }
         if (task.executionKind() != TaskExecutionKind.TOOL_ACTION) {

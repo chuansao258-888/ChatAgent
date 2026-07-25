@@ -14,7 +14,7 @@ export interface ToolResponse {
 }
 
 export interface CitationMetadata {
-  sourceType: "SESSION_FILE" | "KNOWLEDGE_BASE";
+  sourceType: "SESSION_FILE" | "KNOWLEDGE_BASE" | "WEB";
   sourceId?: string;
   documentId?: string;
   documentName?: string;
@@ -22,7 +22,7 @@ export interface CitationMetadata {
   chunkIndex?: number;
   snippet?: string;
   score?: number | null;
-  scoreType?: "reranker" | "fallback" | "retrieval" | "filtered";
+  scoreType?: "reranker" | "fallback" | "retrieval" | "filtered" | "web";
   isFallback?: boolean;
   // Evidence-preserving Parent/Child citation fields (ADR 0009 / PHASE-01). Optional so
   // historical assistant messages that predate the refactor still render through
@@ -31,6 +31,11 @@ export interface CitationMetadata {
   childId?: string;
   parentId?: string;
   sourceLocator?: string;
+  // Web-only citation fields (ADR 0007 / PHASE-03). url is a backend-validated public
+  // HTTP(S) address; publishedAt/provider are optional Web metadata.
+  url?: string;
+  publishedAt?: string;
+  provider?: string;
 }
 
 export interface ChatMessageVOMetadata {

@@ -156,7 +156,7 @@ class AgentMessageBridgeImplTest {
                 .singleElement()
                 .satisfies(citation -> {
                     assertThat(citation.documentId()).isEqualTo("file-doc");
-                    assertThat(citation.sourceType()).isEqualTo(RagSourceType.SESSION_FILE);
+                    assertThat(citation.sourceType()).isEqualTo(com.yulong.chatagent.rag.model.CitationSourceType.SESSION_FILE);
                 });
         assertThat(currentTurnCitationHolder.peek("session-1", "turn-1")).isEmpty();
     }
@@ -1057,7 +1057,7 @@ class AgentMessageBridgeImplTest {
                 .singleElement()
                 .satisfies(citation -> {
                     assertThat(citation.documentId()).isEqualTo("kestrel-file");
-                    assertThat(citation.sourceType()).isEqualTo(RagSourceType.SESSION_FILE);
+                    assertThat(citation.sourceType()).isEqualTo(com.yulong.chatagent.rag.model.CitationSourceType.SESSION_FILE);
                     assertThat(citation.snippet()).doesNotContain("ADAPT-A-KB-20195957");
                 });
     }
@@ -1098,7 +1098,7 @@ class AgentMessageBridgeImplTest {
                 .singleElement()
                 .satisfies(citation -> {
                     assertThat(citation.documentId()).isEqualTo("priority-file");
-                    assertThat(citation.sourceType()).isEqualTo(RagSourceType.SESSION_FILE);
+                    assertThat(citation.sourceType()).isEqualTo(com.yulong.chatagent.rag.model.CitationSourceType.SESSION_FILE);
                     assertThat(citation.documentName()).isEqualTo("priority-10turn-session.txt");
                 });
     }
@@ -1148,7 +1148,7 @@ class AgentMessageBridgeImplTest {
                 .singleElement()
                 .satisfies(citation -> {
                     assertThat(citation.documentId()).isEqualTo("priority-file");
-                    assertThat(citation.sourceType()).isEqualTo(RagSourceType.SESSION_FILE);
+                    assertThat(citation.sourceType()).isEqualTo(com.yulong.chatagent.rag.model.CitationSourceType.SESSION_FILE);
                 });
     }
 

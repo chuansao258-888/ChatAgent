@@ -9,6 +9,11 @@ interface CitationInlineTagProps {
 }
 
 const buildLabel = (citation: CitationMetadata): string => {
+  // Match CitationSourcePanel: Web citations use title/url; KB/session-file use the
+  // Parent/Child sourceLocator-aware label.
+  if (citation.sourceType === "WEB") {
+    return citation.documentName || citation.url || "Web source";
+  }
   const documentLabel = citation.documentName || citation.documentId || "Unknown source";
   // Match CitationSourcePanel: prefer the parser-derived sourceLocator for new citations,
   // fall back to sectionPath for historical messages without a locator.

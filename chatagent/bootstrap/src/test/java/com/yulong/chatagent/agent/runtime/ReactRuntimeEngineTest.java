@@ -80,6 +80,68 @@ class ReactRuntimeEngineTest {
         assertThat(status).isEqualTo(EvidenceRequestStatus.NO_EVIDENCE);
     }
 
+    @Test
+    void shouldTerminalDisabledWebRequestAsFailedWithoutInheritingKbSuccess() throws Exception {
+        // F-1: in a mixed KB+WEB run with Web search disabled, the webSearch tool is absent,
+        // so the WEB request has no matching response. It must terminal as FAILED rather than
+        // fall through to the aggregate path, which would inspect the KB hit response and
+        // mislabel the disabled Web request as SUCCESS (SRMW-AC-014).
+        String turnId = "turn-1";
+        EvidenceRequest webRequest = new EvidenceRequest(
+                "T1:W1", EvidenceSource.WEB, "external rules", null,
+                EvidenceRequestStatus.PENDING, null);
+        EvidenceRequest kbRequest = new EvidenceRequest(
+                "T1:E1", EvidenceSource.KNOWLEDGE_BASE, "policy", null,
+                EvidenceRequestStatus.PENDING, null);
+        String kbCallId = RetrievalToolCallPlanner.deterministicId(turnId, "T1:E1");
+
+        // Only the KB response exists; the Web response is absent (tool disabled).
+        ToolResponseMessage response = ToolResponseMessage.builder().responses(List.of(
+                new ToolResponseMessage.ToolResponse(
+                        kbCallId, "SessionFileSearchTool", "Found 3 relevant facts in the knowledge base")
+        )).build();
+        AgentToolExecutionEngine.ExecutionOutcome outcome = new AgentToolExecutionEngine.ExecutionOutcome(
+                false, false, false, null, response);
+
+        assertThat(invokeReducer(outcome, turnId, webRequest))
+                .isEqualTo(EvidenceRequestStatus.FAILED);
+        // The KB request is unaffected and resolves SUCCESS via its own matched response.
+        assertThat(invokeReducer(outcome, turnId, kbRequest))
+                .isEqualTo(EvidenceRequestStatus.SUCCESS);
+    }
+
+    @Test
+    void shouldMapWebErrorResponseToFailedButKeepKbErrorPrefixUnchanged() throws Exception {
+        // F-2: the "error:" FAILED mapping is Web-only. A Web "Error: ..." resolves FAILED,
+        // while a KB/session-file response that happens to start with "error:" keeps the
+        // established aggregate-only semantics (NO_EVIDENCE/SUCCESS) — it must NOT be
+        // reclassified as FAILED by the per-request Web branch.
+        String turnId = "turn-1";
+        EvidenceRequest webRequest = new EvidenceRequest(
+                "T1:W1", EvidenceSource.WEB, "external", null,
+                EvidenceRequestStatus.PENDING, null);
+        EvidenceRequest kbRequest = new EvidenceRequest(
+                "T1:E1", EvidenceSource.KNOWLEDGE_BASE, "policy", null,
+                EvidenceRequestStatus.PENDING, null);
+        String webCallId = RetrievalToolCallPlanner.deterministicId(turnId, "T1:W1");
+        String kbCallId = RetrievalToolCallPlanner.deterministicId(turnId, "T1:E1");
+
+        ToolResponseMessage response = ToolResponseMessage.builder().responses(List.of(
+                new ToolResponseMessage.ToolResponse(
+                        webCallId, "webSearch", "Error: web search is temporarily unavailable."),
+                new ToolResponseMessage.ToolResponse(
+                        kbCallId, "SessionFileSearchTool", "error: something unexpected")
+        )).build();
+        AgentToolExecutionEngine.ExecutionOutcome outcome = new AgentToolExecutionEngine.ExecutionOutcome(
+                false, false, false, null, response);
+
+        assertThat(invokeReducer(outcome, turnId, webRequest))
+                .isEqualTo(EvidenceRequestStatus.FAILED);
+        // KB matched response keeps pre-PHASE-03 semantics: no "no evidence" phrase → SUCCESS.
+        assertThat(invokeReducer(outcome, turnId, kbRequest))
+                .isEqualTo(EvidenceRequestStatus.SUCCESS);
+    }
+
     private static EvidenceRequestStatus invokeReducer(
             AgentToolExecutionEngine.ExecutionOutcome outcome,
             String turnId,

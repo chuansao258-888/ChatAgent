@@ -5,11 +5,19 @@ import com.yulong.chatagent.websearch.WebSearchRequest;
 import com.yulong.chatagent.websearch.WebSearchResponse;
 import com.yulong.chatagent.websearch.WebSearchResult;
 import com.yulong.chatagent.websearch.WebSearchClient;
+import com.yulong.chatagent.agent.runtime.CurrentChatSessionHolder;
 import com.yulong.chatagent.agent.runtime.CurrentToolDeadlineHolder;
+import com.yulong.chatagent.agent.runtime.CurrentTurnCitationHolder;
+import com.yulong.chatagent.agent.runtime.CurrentTurnHolder;
+import com.yulong.chatagent.rag.model.CitationMetadata;
+import com.yulong.chatagent.rag.model.CitationSourceType;
+import java.time.Instant;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
 import java.util.List;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Component;
 
 /**
@@ -22,11 +30,14 @@ public class WebSearchTools implements Tool {
 
     private final WebSearchProperties properties;
     private final WebSearchClient searchClient;
+    private final ObjectProvider<CurrentTurnCitationHolder> citationHolderProvider;
 
     public WebSearchTools(WebSearchProperties properties,
-                          WebSearchClient searchClient) {
+                          WebSearchClient searchClient,
+                          ObjectProvider<CurrentTurnCitationHolder> citationHolderProvider) {
         this.properties = properties;
         this.searchClient = searchClient;
+        this.citationHolderProvider = citationHolderProvider;
     }
 
     @Override
@@ -67,7 +78,12 @@ public class WebSearchTools implements Tool {
             name = "webSearch",
             description = "Search the public web for current or external information. Optional arguments: maxResults, freshness (ANY, DAY, MONTH, YEAR), and comma-separated domains."
     )
-    public String webSearch(String query, Integer maxResults, String freshness, String domains) {
+    public String webSearch(
+            @org.springframework.ai.tool.annotation.ToolParam(description = "Web search query") String query,
+            @org.springframework.ai.tool.annotation.ToolParam(description = "Maximum results", required = false) Integer maxResults,
+            @org.springframework.ai.tool.annotation.ToolParam(description = "Freshness filter", required = false) String freshness,
+            @org.springframework.ai.tool.annotation.ToolParam(description = "Comma-separated domains", required = false) String domains,
+            @org.springframework.ai.tool.annotation.ToolParam(description = "Opaque backend-issued route key", required = false) String routeKey) {
         CurrentToolDeadlineHolder.remainingMillisOrDefault(30_000L);
         if (!properties.isEnabled()) {
             return "Error: web search is disabled.";
@@ -118,15 +134,38 @@ public class WebSearchTools implements Tool {
             return "No web search results found.";
         }
 
+        // Record structured Web citations into the turn-wide holder so KB, session-file
+        // and Web share one continuous [n] sequence (ADR 0010). Only validated public
+        // HTTP(S) URLs from the Brave adapter are recorded (ADR 0007); credentials and raw
+        // provider payloads never enter metadata.
+        List<WebSearchResult> citable = new ArrayList<>();
+        for (WebSearchResult result : results) {
+            if ("Note".equalsIgnoreCase(result.title()) && result.url() == null) {
+                continue;
+            }
+            citable.add(result);
+        }
+        int firstCitationNumber = recordWebCitations(citable);
+
         StringBuilder sb = new StringBuilder("Web search results:\n");
-        int index = 1;
+        // When the holder assigned turn-wide numbers, the model-visible text uses [n] so
+        // the final answer's [n] maps back to the recorded Web citation. Otherwise fall
+        // back to plain 1-based numbering for the model-only path.
+        int nextNumber = firstCitationNumber > 0 ? firstCitationNumber : 1;
+        boolean useTurnWideNumbers = firstCitationNumber > 0;
         for (WebSearchResult result : results) {
             if ("Note".equalsIgnoreCase(result.title()) && result.url() == null) {
                 sb.append("Note: ").append(nullToEmpty(result.snippet())).append("\n");
                 continue;
             }
 
-            sb.append(index++).append(". ").append(nullToEmpty(result.title())).append("\n");
+            if (useTurnWideNumbers) {
+                sb.append("[").append(nextNumber).append("] ");
+            } else {
+                sb.append(nextNumber).append(". ");
+            }
+            nextNumber++;
+            sb.append(nullToEmpty(result.title())).append("\n");
             if (hasText(result.url())) {
                 sb.append("   URL: ").append(result.url()).append("\n");
             }
@@ -145,6 +184,51 @@ public class WebSearchTools implements Tool {
             }
         }
         return sb.toString().trim();
+    }
+
+    /**
+     * Append Web citations to the turn-wide holder and return the first citation number
+     * assigned to this batch. Returns 0 when no holder or session/turn context is bound,
+     * in which case the tool text falls back to plain 1-based numbering without metadata.
+     */
+    private int recordWebCitations(List<WebSearchResult> citable) {
+        if (citable.isEmpty()) {
+            return 0;
+        }
+        CurrentTurnCitationHolder holder = citationHolderProvider.getIfAvailable();
+        if (holder == null) {
+            return 0;
+        }
+        String sessionId;
+        String turnId;
+        try {
+            sessionId = CurrentChatSessionHolder.require();
+            turnId = CurrentTurnHolder.require();
+        } catch (IllegalStateException noContext) {
+            return 0;
+        }
+        List<CitationMetadata> webCitations = new ArrayList<>(citable.size());
+        for (WebSearchResult result : citable) {
+            Instant publishedAt = result.publishedDate();
+            webCitations.add(new CitationMetadata(
+                    CitationSourceType.WEB,
+                    result.host().orElse(null),
+                    null,
+                    nullToEmpty(result.title()),
+                    null,
+                    null,
+                    trimForToolOutput(result.snippet(), properties.getEffectiveMaxResultSnippetChars()),
+                    result.score() <= 0d ? null : result.score(),
+                    "web",
+                    false,
+                    null,
+                    null,
+                    null,
+                    result.url(),
+                    publishedAt,
+                    hasText(result.engine()) ? result.engine() : null));
+        }
+        return holder.appendAndGetFirstCitationNumber(sessionId, turnId, webCitations);
     }
 
     private static boolean hasText(String value) {

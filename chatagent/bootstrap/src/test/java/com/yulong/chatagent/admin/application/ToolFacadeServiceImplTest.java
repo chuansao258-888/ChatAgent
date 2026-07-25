@@ -82,9 +82,13 @@ class ToolFacadeServiceImplTest {
         WebSearchProperties properties = new WebSearchProperties();
         properties.setEnabled(enabled);
         properties.setBraveApiKey(reachable ? "test-key" : "");
+        @SuppressWarnings("unchecked")
+        org.springframework.beans.factory.ObjectProvider<com.yulong.chatagent.agent.runtime.CurrentTurnCitationHolder> citationHolderProvider =
+                mock(org.springframework.beans.factory.ObjectProvider.class);
         return new WebSearchTools(
                 properties,
-                mock(WebSearchClient.class)
+                mock(WebSearchClient.class),
+                citationHolderProvider
         );
     }
 

@@ -52,6 +52,7 @@ public class AgentThinkingEngine {
     }
 
     private static final String SESSION_FILE_SEARCH_TOOL = "SessionFileSearchTool";
+    private static final String WEB_SEARCH_TOOL = com.yulong.chatagent.agent.RetrievalToolCallPlanner.WEB_TOOL_NAME;
     private static final String ATTACHED_SESSION_FILES_PREFIX = "Attached session files:";
     private static final String BOUND_KNOWLEDGE_BASES_PREFIX = "Bound knowledge bases:";
     private static final Pattern SESSION_FILE_REFERENCE = Pattern.compile(
@@ -303,7 +304,10 @@ public class AgentThinkingEngine {
     }
 
     private AssistantMessage buildMandatorySessionFileCall(List<Message> promptMessages) {
-        if (!requiresRetrieval() && !StringUtils.hasText(this.sessionFileSummary)) {
+        boolean needsRagRetrieval = requiresRetrieval();
+        boolean needsWebRetrieval = requiresWebSearch();
+        if (!needsRagRetrieval && !needsWebRetrieval
+                && !StringUtils.hasText(this.sessionFileSummary)) {
             return null;
         }
 
@@ -320,19 +324,36 @@ public class AgentThinkingEngine {
             return null;
         }
 
-        if (!hasNamedRetrievalTool()) {
+        List<AssistantMessage.ToolCall> toolCalls = new java.util.ArrayList<>();
+        if (needsRagRetrieval && hasNamedRetrievalTool() && shouldRouteSessionFileSearch(latestUserText)) {
+            toolCalls.addAll(RETRIEVAL_CALL_PLANNER.plan(
+                    executionContract,
+                    turnId,
+                    currentTaskId,
+                    latestUserText,
+                    maxToolCallsPerStep));
+        }
+        // Planned Web evidence runs through the same coordinator and budget as KB/session-file
+        // retrieval. Only the user-provided query is forwarded; private KB content is never
+        // attached (ADR 0010 Web query isolation).
+        if (needsWebRetrieval && hasNamedWebTool()) {
+            toolCalls.addAll(RETRIEVAL_CALL_PLANNER.planWeb(
+                    executionContract,
+                    turnId,
+                    currentTaskId,
+                    maxToolCallsPerStep));
+        }
+        if (!needsRagRetrieval && !needsWebRetrieval && toolCalls.isEmpty()) {
+            // Legacy non-contract session-file routing path retained verbatim.
+            if (!hasNamedRetrievalTool() || !shouldRouteSessionFileSearch(latestUserText)) {
+                return null;
+            }
+            toolCalls.addAll(RETRIEVAL_CALL_PLANNER.plan(
+                    null, turnId, currentTaskId, latestUserText, maxToolCallsPerStep));
+        }
+        if (toolCalls.isEmpty()) {
             return null;
         }
-        if (!shouldRouteSessionFileSearch(latestUserText)) {
-            return null;
-        }
-
-        List<AssistantMessage.ToolCall> toolCalls = RETRIEVAL_CALL_PLANNER.plan(
-                requiresRetrieval() ? executionContract : null,
-                turnId,
-                currentTaskId,
-                latestUserText,
-                maxToolCallsPerStep);
         return AssistantMessage.builder()
                 .content("")
                 .toolCalls(toolCalls)
@@ -381,6 +402,14 @@ public class AgentThinkingEngine {
                         || request.source() == EvidenceSource.SESSION_FILE));
     }
 
+    private boolean requiresWebSearch() {
+        return executionContract != null
+                && executionContract.taskPlan().tasks().stream()
+                .flatMap(task -> task.evidenceRequests().stream())
+                .anyMatch(request -> request.initialStatus() == EvidenceRequestStatus.PENDING
+                        && request.source() == EvidenceSource.WEB);
+    }
+
     /**
      * Checks whether the contract-required retrieval capability is present.
      */
@@ -389,6 +418,16 @@ public class AgentThinkingEngine {
                 .map(ToolCallback::getToolDefinition)
                 .filter(Objects::nonNull)
                 .anyMatch(definition -> SESSION_FILE_SEARCH_TOOL.equals(definition.name()));
+    }
+
+    /**
+     * Checks whether the contract-required Web search capability is present.
+     */
+    private boolean hasNamedWebTool() {
+        return this.availableTools.stream()
+                .map(ToolCallback::getToolDefinition)
+                .filter(Objects::nonNull)
+                .anyMatch(definition -> WEB_SEARCH_TOOL.equals(definition.name()));
     }
 
     private boolean shouldClarifyAmbiguousTopicFragment(String latestUserText) {

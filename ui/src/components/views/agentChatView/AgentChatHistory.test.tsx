@@ -232,4 +232,66 @@ describe("AgentChatHistory", () => {
     expect(scrollIntoView.mock.instances[0]).toBe(sourceCards[1]);
     expect(scrollIntoView.mock.instances[1]).toBe(sourceCards[0]);
   });
+
+  it("renders Web citations with a safe public link and provider/published metadata", () => {
+    const messages: ChatMessageVO[] = [
+      makeMessage({
+        id: "assistant-web-citation",
+        content: "External update [1]",
+        metadata: {
+          citations: [
+            {
+              sourceType: "WEB",
+              documentName: "Spring Boot Reference",
+              url: "https://spring.io/reference",
+              publishedAt: "2026-01-15T00:00:00Z",
+              provider: "Brave",
+              snippet: "Official framework docs",
+            },
+          ],
+        },
+      }),
+    ];
+
+    const { container } = render(<AgentChatHistory messages={messages} />);
+
+    const sourceCards = Array.from(
+      container.querySelectorAll<HTMLElement>(
+        "[id^='citation-source-assistant-web-citation-']",
+      ),
+    );
+    expect(sourceCards).toHaveLength(1);
+    expect(screen.getByText("Web")).toBeDefined();
+    expect(screen.getByText("Brave")).toBeDefined();
+    expect(screen.getByText(/Published /)).toBeDefined();
+
+    const link = screen.getByRole("link", { name: "https://spring.io/reference" }) as HTMLAnchorElement;
+    expect(link.href).toBe("https://spring.io/reference");
+    expect(link.target).toBe("_blank");
+    expect(link.rel).toBe("noreferrer noopener");
+  });
+
+  it("does not render a link for a Web citation whose URL is not public HTTP(S)", () => {
+    const messages: ChatMessageVO[] = [
+      makeMessage({
+        id: "assistant-web-unsafe",
+        content: "Local reference [1]",
+        metadata: {
+          citations: [
+            {
+              sourceType: "WEB",
+              documentName: "Internal Note",
+              url: "file:///etc/passwd",
+              provider: "Brave",
+            },
+          ],
+        },
+      }),
+    ];
+
+    render(<AgentChatHistory messages={messages} />);
+
+    expect(screen.queryByRole("link")).toBeNull();
+    expect(screen.getByText("Internal Note")).toBeDefined();
+  });
 });

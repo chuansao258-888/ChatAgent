@@ -14,10 +14,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
-/** Creates deterministic calls for pending planned RAG evidence requests. */
+/** Creates deterministic calls for pending planned KB, session-file and Web evidence requests. */
 public final class RetrievalToolCallPlanner {
 
     public static final String TOOL_NAME = "SessionFileSearchTool";
+    public static final String WEB_TOOL_NAME = "webSearch";
     private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
 
     public List<AssistantMessage.ToolCall> plan(TurnExecutionContract contract,
@@ -45,7 +46,52 @@ public final class RetrievalToolCallPlanner {
                 .toList();
     }
 
+    /**
+     * Planned Web evidence calls. Each pending WEB request becomes one deterministic
+     * {@code webSearch} call carrying its {@code routeKey}, so the coordinator outcome can
+     * be mapped back to the originating evidence request exactly like KB/session-file.
+     * Only the user-provided query is forwarded; private KB content is never attached
+     * (ADR 0010 Web query isolation, ADR 0007 untrusted-evidence rule).
+     */
+    public List<AssistantMessage.ToolCall> planWeb(TurnExecutionContract contract,
+                                                    String turnId,
+                                                    String currentTaskId,
+                                                    int maxToolCalls) {
+        if (contract == null) {
+            return List.of();
+        }
+        List<EvidenceRequest> pending = contract.taskPlan().tasks().stream()
+                .filter(task -> task.taskId().equals(currentTaskId))
+                .flatMap(task -> task.evidenceRequests().stream())
+                .filter(request -> request.initialStatus() == EvidenceRequestStatus.PENDING)
+                .filter(request -> request.source() == EvidenceSource.WEB)
+                .limit(Math.max(maxToolCalls, 1))
+                .toList();
+        return pending.stream()
+                .map(request -> toWebToolCall(
+                        turnId,
+                        request.evidenceRequestId(),
+                        request.query(),
+                        request.evidenceRequestId()))
+                .toList();
+    }
+
     private AssistantMessage.ToolCall toToolCall(String turnId,
+                                                 String requestId,
+                                                 String query,
+                                                 String routeKey) {
+        return toToolCall(TOOL_NAME, turnId, requestId, query, routeKey);
+    }
+
+    private AssistantMessage.ToolCall toWebToolCall(String turnId,
+                                                     String requestId,
+                                                     String query,
+                                                     String routeKey) {
+        return toToolCall(WEB_TOOL_NAME, turnId, requestId, query, routeKey);
+    }
+
+    private AssistantMessage.ToolCall toToolCall(String toolName,
+                                                 String turnId,
                                                  String requestId,
                                                  String query,
                                                  String routeKey) {
@@ -59,7 +105,7 @@ public final class RetrievalToolCallPlanner {
             return new AssistantMessage.ToolCall(
                     deterministicId(turnId, requestId),
                     "function",
-                    TOOL_NAME,
+                    toolName,
                     OBJECT_MAPPER.writeValueAsString(values));
         } catch (JsonProcessingException exception) {
             throw new IllegalStateException("Unable to serialize planned evidence query", exception);
