@@ -281,9 +281,10 @@ public class ReactRuntimeEngine implements AgentRuntimeEngine {
                 stopReason = outcome.stopReason();
                 return;
             }
-            EvidenceRequestStatus status = retrievalStatus(outcome);
-            pending.forEach(request -> taskCursor.recordEvidence(
-                    request.evidenceRequestId(), status, outcome.stopReason()));
+            pending.forEach(request -> {
+                EvidenceRequestStatus status = retrievalStatusForRequest(outcome, runContext.turnId(), request);
+                taskCursor.recordEvidence(request.evidenceRequestId(), status, outcome.stopReason());
+            });
             return;
         }
         if (task.executionKind() == TaskExecutionKind.TOOL_ACTION) {
@@ -313,6 +314,36 @@ public class ReactRuntimeEngine implements AgentRuntimeEngine {
             return;
         }
         taskCursor.failCurrent("SYSTEM_TASK_REACHED_REACT");
+    }
+
+    private EvidenceRequestStatus retrievalStatusForRequest(AgentToolExecutionEngine.ExecutionOutcome outcome,
+                                                            String turnId,
+                                                            EvidenceRequest request) {
+        if (outcome.partial()) {
+            return outcome.stopReason() != null && outcome.stopReason().contains("BUDGET")
+                    ? EvidenceRequestStatus.BUDGET_EXHAUSTED : EvidenceRequestStatus.FAILED;
+        }
+        if (outcome.response() == null || outcome.response().getResponses() == null) {
+            return EvidenceRequestStatus.FAILED;
+        }
+        String expectedToolCallId = com.yulong.chatagent.agent.RetrievalToolCallPlanner.deterministicId(
+                turnId, request.evidenceRequestId());
+        org.springframework.ai.chat.messages.ToolResponseMessage.ToolResponse matchedResponse =
+                outcome.response().getResponses().stream()
+                        .filter(resp -> expectedToolCallId.equals(resp.id())
+                                || request.evidenceRequestId().equals(resp.id()))
+                        .findFirst()
+                        .orElse(null);
+
+        if (matchedResponse == null || matchedResponse.responseData() == null) {
+            return retrievalStatus(outcome);
+        }
+
+        String value = matchedResponse.responseData().toLowerCase(java.util.Locale.ROOT);
+        boolean noEvidence = value.contains("no relevant")
+                || value.contains("no evidence")
+                || value.contains("no authorized");
+        return noEvidence ? EvidenceRequestStatus.NO_EVIDENCE : EvidenceRequestStatus.SUCCESS;
     }
 
     private EvidenceRequestStatus retrievalStatus(AgentToolExecutionEngine.ExecutionOutcome outcome) {

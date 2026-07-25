@@ -163,6 +163,66 @@ class AgentRunTaskListenerTest {
     }
 
     @Test
+    void shouldTerminallyRejectStalePayloadVariantsWithSettlement() throws Exception {
+        java.util.List<java.util.function.Consumer<com.fasterxml.jackson.databind.node.ObjectNode>> mutators = java.util.List.of(
+                raw -> raw.put("intentResolution", "v1-intent"),
+                raw -> raw.put("rewrittenInput", "v1-rewritten"),
+                raw -> raw.remove("schemaVersion"),
+                raw -> raw.put("schemaVersion", 1)
+        );
+
+        for (var mutator : mutators) {
+            org.mockito.Mockito.reset(chatEventProcessor, rabbitMqMessagePublisher, channel, distributedLockManager);
+            AgentRunTaskListener listener = newListener();
+            when(distributedLockManager.tryAcquire(any(), anyString())).thenReturn(acquiredLock());
+            when(distributedLockManager.acquireSessionExecLock(eq("session-1"), anyString()))
+                    .thenReturn(acquiredSessionLock());
+            when(lockWatchdog.watch(any(), any())).thenReturn(() -> {
+            });
+
+            Message currentPayload = buildMessage(0, false);
+            com.fasterxml.jackson.databind.node.ObjectNode raw =
+                    (com.fasterxml.jackson.databind.node.ObjectNode) objectMapper.readTree(currentPayload.getBody());
+            mutator.accept(raw);
+            Message stalePayload = MessageBuilder.withBody(objectMapper.writeValueAsBytes(raw))
+                    .andProperties(currentPayload.getMessageProperties())
+                    .build();
+
+            listener.handle(stalePayload, channel);
+
+            verify(chatEventProcessor, never()).process(any());
+            verify(chatEventProcessor, times(1)).publishFailure(any(), any(IllegalArgumentException.class));
+            verify(rabbitMqMessagePublisher, never()).publish(anyString(), anyString(), any(), anyString());
+            verify(channel, times(1)).basicReject(7L, false);
+        }
+    }
+
+    @Test
+    void shouldTerminallyRejectNonV2ContractVersionWithoutProcessingOrRetry() throws Exception {
+        AgentRunTaskListener listener = newListener();
+        when(distributedLockManager.tryAcquire(any(), anyString())).thenReturn(acquiredLock());
+        when(distributedLockManager.acquireSessionExecLock(eq("session-1"), anyString()))
+                .thenReturn(acquiredSessionLock());
+        when(lockWatchdog.watch(any(), any())).thenReturn(() -> {
+        });
+
+        Message currentPayload = buildMessage(0, false);
+        com.fasterxml.jackson.databind.node.ObjectNode raw =
+                (com.fasterxml.jackson.databind.node.ObjectNode) objectMapper.readTree(currentPayload.getBody());
+        ((com.fasterxml.jackson.databind.node.ObjectNode) raw.get("executionContract")).put("version", "v1");
+        Message stalePayload = MessageBuilder.withBody(objectMapper.writeValueAsBytes(raw))
+                .andProperties(currentPayload.getMessageProperties())
+                .build();
+
+        listener.handle(stalePayload, channel);
+
+        verify(chatEventProcessor, never()).process(any());
+        verify(chatEventProcessor, never()).publishFailure(any(), any());
+        verify(rabbitMqMessagePublisher, never()).publish(anyString(), anyString(), any(), anyString());
+        verify(channel).basicReject(7L, false);
+    }
+
+    @Test
     void shouldRollbackAndProcessWhenRetryCountIsGreater() throws Exception {
         AgentRunTaskListener listener = newListener();
         when(distributedLockManager.tryAcquire(any(), anyString())).thenReturn(acquiredLock());

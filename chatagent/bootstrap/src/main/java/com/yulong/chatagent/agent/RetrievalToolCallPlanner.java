@@ -66,7 +66,7 @@ public final class RetrievalToolCallPlanner {
         }
     }
 
-    static String deterministicId(String turnId, String requestId) {
+    public static String deterministicId(String turnId, String requestId) {
         String identity = String.valueOf(turnId) + "|" + TurnExecutionContract.VERSION + "|" + requestId;
         return "planned-" + UUID.nameUUIDFromBytes(identity.getBytes(StandardCharsets.UTF_8));
     }
