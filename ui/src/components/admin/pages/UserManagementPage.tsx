@@ -106,6 +106,9 @@ export default function UserManagementPage() {
 
   useEffect(() => {
     void loadUsers();
+    // loadUsers is excluded on purpose: the four listed values are the real reload
+    // triggers, and adding loadUsers would re-run the effect on every render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [page, pageSize, keyword, statusFilter]);
 
   const showPasswordModal = (title: string, password: string) => {
@@ -378,6 +381,10 @@ export default function UserManagementPage() {
         },
       },
     ],
+    // The action handlers are excluded on purpose: they are invoked with row data at
+    // click time (not captured from render state). actionUserId is the only render-state
+    // dependency and keeps the column definitions stable across other state changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     [actionUserId],
   );
 

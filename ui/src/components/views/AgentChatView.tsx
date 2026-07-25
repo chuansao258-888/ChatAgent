@@ -662,6 +662,10 @@ const AgentChatView: React.FC = () => {
     void handleSendMessage(retryMessage).catch((error) => {
       console.error("Retry failed:", error);
     });
+    // handleSendMessage is excluded on purpose: it is an inline closure that changes
+    // every render, so listing it would defeat the memoization. retryMessage is the
+    // only value that should rebind this callback.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [retryMessage]);
 
   if (!chatSessionId) {

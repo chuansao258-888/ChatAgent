@@ -115,6 +115,10 @@ export default function KnowledgeBaseListPage() {
         ),
       },
     ],
+    // handleDelete is excluded on purpose: it is invoked with record.id at click time
+    // (not captured from render state), keeping the column definitions referentially
+    // stable. navigate is the only render-state dependency.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     [navigate],
   );
 

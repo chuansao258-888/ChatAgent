@@ -100,6 +100,9 @@ export default function KnowledgeBaseDetailPage() {
 
   useEffect(() => {
     void loadKnowledgeBase();
+    // loadKnowledgeBase is excluded on purpose: it only depends on kbId (already a
+    // dependency), and adding it would re-run the effect on every render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [kbId]);
 
   const applyDocumentStatusUpdate = (updatedDocument: KnowledgeDocumentVO) => {
@@ -181,6 +184,9 @@ export default function KnowledgeBaseDetailPage() {
     return () => {
       window.clearInterval(timer);
     };
+    // loadDocuments is excluded on purpose: adding it would tear down and rebuild the
+    // interval every render. The listed deps are the real re-arm triggers.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [kbId, hasActiveDocumentIngestion, documentStatusFallbackEnabled]);
 
   const handleSave = async (values: KnowledgeBaseFormValues) => {
@@ -297,6 +303,10 @@ export default function KnowledgeBaseDetailPage() {
         ),
       },
     ],
+    // handleDeleteDocument is excluded on purpose: it is invoked with record.id at click
+    // time (not captured from render state), and an empty dep array keeps the column
+    // definitions referentially stable so the table does not re-render needlessly.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     [],
   );
 
