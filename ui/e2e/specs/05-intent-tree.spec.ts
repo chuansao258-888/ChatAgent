@@ -23,7 +23,7 @@ import {
 } from "../helpers/chat";
 import {
   cleanupGeneratedIntentArtifacts,
-  readActiveIntentRuntimeEvidence,
+  readCurrentIntentRuntimeEvidence,
   readKnowledgeBaseBindingEvidence,
   waitForKnowledgeBaseEvidence,
   waitForSessionFileEvidence,
@@ -50,23 +50,6 @@ interface KnowledgeBaseListItem {
   name: string;
 }
 
-interface IntentNodeVO {
-  id: string;
-  parentId?: string | null;
-  version: number;
-  status: "DRAFT" | "PUBLISHED";
-  nodeLevel: "DOMAIN" | "CATEGORY" | "TOPIC";
-  name: string;
-  intentKind?: "KB" | "TOOL" | "SYSTEM" | null;
-  allowedTools: string[];
-  knowledgeBaseIds: string[];
-}
-
-interface IntentTreeResponse {
-  activeVersion?: number | null;
-  nodes: IntentNodeVO[];
-}
-
 interface CreateIntentNodeResponse {
   nodeId: string;
 }
@@ -81,14 +64,6 @@ async function createAdminApi(): Promise<AdminApi> {
   const context = await playwrightRequest.newContext({ baseURL: apiBaseUrl });
   const auth = await loginUser(context, users.admin);
   return { context, token: auth.accessToken };
-}
-
-async function readIntentTree(api: AdminApi): Promise<IntentTreeResponse> {
-  return getApi<IntentTreeResponse>(
-    api.context,
-    "/api/admin/assistant/intent-tree",
-    api.token,
-  );
 }
 
 async function createIntentNode(
@@ -193,7 +168,7 @@ async function deleteGeneratedKnowledgeBases(api: AdminApi) {
 test.describe("@intent intent-tree lifecycle and runtime boundaries", () => {
   test.use({ storageState: adminStorageStatePath });
 
-  test("keeps drafts isolated, activates scoped snapshots, clarifies, and narrows tools", async ({
+  test("applies current-tree edits immediately, scopes retrieval, clarifies, and narrows tools", async ({
     browser,
     page,
   }, testInfo) => {
@@ -217,17 +192,14 @@ test.describe("@intent intent-tree lifecycle and runtime boundaries", () => {
     const rootAName = `${generatedNamePrefix}Operations Alpha`;
     const rootBName = `${generatedNamePrefix}Operations Beta`;
     const originalTreeApi = await createAdminApi();
-    const originalTree = await readIntentTree(originalTreeApi);
-    const originalActiveVersion = originalTree.activeVersion ?? null;
     const originalBindings = await readAssistantBindings(originalTreeApi);
-    const generatedVersions: number[] = [];
     const generatedKnowledgeBaseIds: string[] = [];
     let cleanupError: Error | null = null;
 
     try {
       await deleteGeneratedKnowledgeBases(originalTreeApi);
 
-      await test.step("exercise visible draft CRUD in the admin workspace", async () => {
+      await test.step("exercise visible current-tree CRUD in the admin workspace", async () => {
         await loginThroughUi(page, users.admin, adminStorageStatePath);
         await page.goto("/admin/intent-tree");
         await expect(
@@ -395,36 +367,19 @@ test.describe("@intent intent-tree lifecycle and runtime boundaries", () => {
         sortOrder: 0,
       });
 
-      await test.step("prove draft-only nodes do not affect runtime", async () => {
-        const normal = await openNormalChat(browser);
-        try {
-          const answer = await startChatAndWaitForAssistant(normal.page, systemQuery, {
-            timeoutMs: TURN_TIMEOUT_MS,
-          });
-          expect(answer.assistant.content).not.toContain(systemMarker);
-        } finally {
-          await normal.context.close();
-        }
-      });
-
-      await test.step("publish and activate the draft from the visible admin page", async () => {
+      await test.step("show the saved current tree in the visible admin page", async () => {
         await page.goto("/admin/intent-tree");
         await page.getByRole("button", { name: "Refresh" }).click();
         await expect(page.getByText(rootAName, { exact: true }).first()).toBeVisible();
         await expect(page.getByText(rootBName, { exact: true }).first()).toBeVisible();
-        await page.getByRole("button", { name: "Publish snapshot" }).click();
-        await expect(page.getByText(/Published snapshot v\d+\./)).toBeVisible({
-          timeout: 30_000,
-        });
-        const publishedTree = await readIntentTree(originalTreeApi);
-        expect(publishedTree.activeVersion).toBeTruthy();
-        generatedVersions.push(publishedTree.activeVersion!);
+        // There is one current tree: no publish button and no active-version tag exist.
         await expect(
-          page.getByText(`Active v${publishedTree.activeVersion}`, { exact: true }).first(),
-        ).toBeVisible();
+          page.getByRole("button", { name: "Publish snapshot" }),
+        ).toHaveCount(0);
+        await expect(page.getByText(/Active v/)).toHaveCount(0);
       });
 
-      const runtimeEvidence = await readActiveIntentRuntimeEvidence(
+      const runtimeEvidence = await readCurrentIntentRuntimeEvidence(
         SYSTEM_ASSISTANT_ID,
       );
       const activeKbNode = runtimeEvidence.nodes.find(
@@ -444,12 +399,12 @@ test.describe("@intent intent-tree lifecycle and runtime boundaries", () => {
         expect.arrayContaining(["SessionFileSearchTool", forbiddenTool]),
       );
       expect(runtimeEvidence.assistantAllowedTools).not.toContain(forbiddenTool);
-      await testInfo.attach("active-intent-runtime-evidence", {
+      await testInfo.attach("current-intent-runtime-evidence", {
         body: JSON.stringify(runtimeEvidence, null, 2),
         contentType: "application/json",
       });
 
-      await test.step("prove the published SYSTEM intent now serves runtime", async () => {
+      await test.step("prove the saved SYSTEM intent serves runtime without a publish step", async () => {
         const normal = await openNormalChat(browser);
         try {
           const answer = await startChatAndWaitForAssistant(normal.page, systemQuery, {
@@ -750,8 +705,6 @@ test.describe("@intent intent-tree lifecycle and runtime boundaries", () => {
       await cleanupGeneratedIntentArtifacts(
         SYSTEM_ASSISTANT_ID,
         generatedNamePrefix,
-        generatedVersions,
-        originalActiveVersion,
       ).catch((error: unknown) => {
         errors.push(
           `intent cleanup: ${error instanceof Error ? error.message : String(error)}`,
@@ -779,6 +732,95 @@ test.describe("@intent intent-tree lifecycle and runtime boundaries", () => {
       if (errors.length > 0) {
         cleanupError = new Error(errors.join("; "));
       }
+    }
+    if (cleanupError) {
+      throw cleanupError;
+    }
+  });
+
+  test("@intent-current-tree serves a saved node on the next turn and preserves systemPromptOverride", async ({
+    browser,
+  }, testInfo) => {
+    test.setTimeout(300_000);
+    const suffix = e2eRunId.replace(/[^a-zA-Z0-9]/g, "").slice(-8).toUpperCase();
+    const generatedNamePrefix = `${INTENT_PREFIX}${suffix}TRACER `;
+    const overrideMarker = `INTENT-TRACER-${suffix}`;
+    const tracerQuery = `What is the current-tree tracer protocol for ${suffix}?`;
+    const api = await createAdminApi();
+    let cleanupError: Error | null = null;
+
+    try {
+      const domainId = await createIntentNode(api, {
+        nodeLevel: "DOMAIN",
+        name: `${generatedNamePrefix}Tracer Domain`,
+        enabled: true,
+        sortOrder: 2001,
+      });
+      const categoryId = await createIntentNode(api, {
+        parentId: domainId,
+        nodeLevel: "CATEGORY",
+        name: `${generatedNamePrefix}Tracer Category`,
+        enabled: true,
+        sortOrder: 0,
+      });
+      const topicId = await createIntentNode(api, {
+        parentId: categoryId,
+        nodeLevel: "TOPIC",
+        name: `${generatedNamePrefix}Tracer Topic`,
+        aliases: [`${generatedNamePrefix}Tracer Alias`],
+        examples: [tracerQuery],
+        negativeExamples: [`Do not route ${suffix} here`],
+        intentKind: "SYSTEM",
+        systemPromptOverride: overrideMarker,
+        enabled: true,
+        sortOrder: 0,
+      });
+
+      // The saved node must round-trip without any version/status/publish concept.
+      const tree = await getApi<{ nodes: Array<Record<string, unknown>> }>(
+        api.context,
+        "/api/admin/assistant/intent-tree",
+        api.token,
+      );
+      expect(tree).not.toHaveProperty("activeVersion");
+      expect(tree).not.toHaveProperty("versions");
+      const savedTopic = tree.nodes.find((node) => node.id === topicId);
+      expect(savedTopic).toBeTruthy();
+      expect(savedTopic!.systemPromptOverride).toBe(overrideMarker);
+      expect(savedTopic!.aliases).toEqual([`${generatedNamePrefix}Tracer Alias`]);
+      expect(savedTopic!.negativeExamples).toEqual([`Do not route ${suffix} here`]);
+      expect(savedTopic).not.toHaveProperty("version");
+      expect(savedTopic).not.toHaveProperty("status");
+
+      const runtime = await readCurrentIntentRuntimeEvidence(SYSTEM_ASSISTANT_ID);
+      expect(
+        runtime.nodes.some((node) => node.id === topicId),
+      ).toBe(true);
+      await testInfo.attach("intent-current-tree-tracer-evidence", {
+        body: JSON.stringify({ savedTopic, runtimeNodeCount: runtime.nodes.length }, null, 2),
+        contentType: "application/json",
+      });
+
+      // No publish step ran, so serving this override proves the save is immediately current.
+      const normal = await openNormalChat(browser);
+      try {
+        const answer = await startChatAndWaitForAssistant(normal.page, tracerQuery, {
+          timeoutMs: TURN_TIMEOUT_MS,
+        });
+        expect(answer.assistant.content.trim()).toBe(overrideMarker);
+      } finally {
+        await normal.context.close();
+      }
+    } finally {
+      await cleanupGeneratedIntentArtifacts(
+        SYSTEM_ASSISTANT_ID,
+        generatedNamePrefix,
+      ).catch((error: unknown) => {
+        cleanupError = new Error(
+          `tracer intent cleanup: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      });
+      await api.context.dispose();
     }
     if (cleanupError) {
       throw cleanupError;

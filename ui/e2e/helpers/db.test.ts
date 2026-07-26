@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   hasCompletedToolEvidence,
-  preservedActiveIntentVersion,
   type ToolCallEvidence,
 } from "./db";
 
@@ -41,13 +40,5 @@ describe("hasCompletedToolEvidence", () => {
         "SessionFileSearchTool",
       ]),
     ).toBe(false);
-  });
-});
-
-describe("preservedActiveIntentVersion", () => {
-  it("clears generated active versions and preserves user-owned versions", () => {
-    expect(preservedActiveIntentVersion(12, [11, 12])).toBeNull();
-    expect(preservedActiveIntentVersion(9, [11, 12])).toBe(9);
-    expect(preservedActiveIntentVersion(null, [11, 12])).toBeNull();
   });
 });

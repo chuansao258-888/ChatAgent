@@ -16,9 +16,13 @@ class IntentNodeMapperXmlTest {
             String xml = new String(stream.readAllBytes(), StandardCharsets.UTF_8);
 
             assertThat(xml).contains("CAST(NULLIF(#{parentId}, '') AS uuid)");
-            assertThat(xml).contains("CAST(NULLIF(#{item.parentId}, '') AS uuid)");
             assertThat(xml).doesNotContain("CASE WHEN #{parentId} IS NULL");
-            assertThat(xml).doesNotContain("CASE WHEN #{item.parentId} IS NULL");
+            // The current tree has no version/status columns and no publish-time batch insert.
+            assertThat(xml).doesNotContain("#{version}");
+            assertThat(xml).doesNotContain("#{status}");
+            assertThat(xml).doesNotContain("batchInsert");
+            assertThat(xml).contains("negative_examples");
+            assertThat(xml).contains("aliases");
         }
     }
 }

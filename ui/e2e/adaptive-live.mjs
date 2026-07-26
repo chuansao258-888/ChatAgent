@@ -313,7 +313,7 @@ async function setup() {
   ).map((binding) => binding.id);
   const originalAgent = await withDb(async (client) => {
     const result = await client.query(
-      "SELECT active_intent_version, allowed_tools FROM agent WHERE id = $1::uuid",
+      "SELECT allowed_tools FROM agent WHERE id = $1::uuid",
       [ASSISTANT_ID],
     );
     if (!result.rows[0]) throw new Error("System assistant not found.");
@@ -465,12 +465,7 @@ async function setup() {
     enabled: true,
     sortOrder: 1701,
   });
-  const activeVersion = await api(
-    context,
-    "POST",
-    "/api/admin/assistant/intent-tree/publish",
-    token,
-  );
+  // The current intent tree needs no publish step: the nodes above are already live.
 
   const manifest = {
     createdAt: new Date().toISOString(),
@@ -489,8 +484,6 @@ async function setup() {
     intentPrefix,
     rootName,
     alternateRootName,
-    activeVersion,
-    originalActiveVersion: originalAgent.active_intent_version,
     originalBindings,
     originalAllowedTools,
     sessionUploads: [],
@@ -514,13 +507,15 @@ async function setup() {
 }
 
 async function switchNoIntent(manifest) {
-  await withDb((client) =>
-    client.query(
-      "UPDATE agent SET active_intent_version = NULL, updated_at = NOW() WHERE id = $1::uuid",
-      [ASSISTANT_ID],
-    ),
-  );
-  return { activeIntentVersion: null, scenario: manifest.scenario };
+  // With a single current tree, "no intent" means removing this run's generated nodes.
+  const deleted = await withDb(async (client) => {
+    const result = await client.query(
+      "DELETE FROM intent_node WHERE agent_id = $1::uuid AND name LIKE $2",
+      [ASSISTANT_ID, `${manifest.intentPrefix}%`],
+    );
+    return result.rowCount ?? 0;
+  });
+  return { deletedIntentNodeCount: deleted, scenario: manifest.scenario };
 }
 
 async function cleanup(manifest) {
@@ -541,8 +536,8 @@ async function cleanup(manifest) {
     await client.query("BEGIN");
     try {
       await client.query(
-        "UPDATE agent SET active_intent_version = $2, allowed_tools = $3::jsonb, updated_at = NOW() WHERE id = $1::uuid",
-        [ASSISTANT_ID, manifest.originalActiveVersion ?? null, JSON.stringify(manifest.originalAllowedTools ?? [])],
+        "UPDATE agent SET allowed_tools = $2::jsonb, updated_at = NOW() WHERE id = $1::uuid",
+        [ASSISTANT_ID, JSON.stringify(manifest.originalAllowedTools ?? [])],
       );
       await client.query(
         "DELETE FROM intent_node WHERE agent_id = $1::uuid AND name LIKE $2",

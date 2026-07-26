@@ -30,7 +30,7 @@ class IntentNodeRouteBinderTest {
         IntentNodeRouteBinder binder = binder(links, bases);
 
         IntentNodeRouteBinder.Result result = binder.bind(
-                "agent", kbPlan(), IntentTreeSnapshot.empty("agent"));
+                "agent", kbPlan(), CurrentIntentTree.empty("agent"));
 
         assertThat(result.successful()).isTrue();
         assertThat(result.plan().tasks().get(0).governanceBinding().status())
@@ -47,7 +47,7 @@ class IntentNodeRouteBinderTest {
         when(bases.filterActiveIds(List.of())).thenReturn(List.of());
 
         IntentNodeRouteBinder.Result result =
-                binder(links, bases).bind("agent", kbPlan(), IntentTreeSnapshot.empty("agent"));
+                binder(links, bases).bind("agent", kbPlan(), CurrentIntentTree.empty("agent"));
 
         assertThat(result.plan().tasks().get(0).governanceBinding().status())
                 .isEqualTo(IntentBindingStatus.UNRESOLVED_NO_SCOPE);
@@ -85,7 +85,7 @@ class IntentNodeRouteBinderTest {
         IntentNodeRouteBinder.Result result = binder(links, bases).bind(
                 "agent",
                 new TurnTaskPlan(TurnTaskPlan.VERSION, List.of(act)),
-                IntentTreeSnapshot.empty("agent"));
+                CurrentIntentTree.empty("agent"));
 
         assertThat(result.plan().tasks().get(0).governanceBinding().status())
                 .isEqualTo(IntentBindingStatus.UNRESOLVED_NO_TOOL_SCOPE);

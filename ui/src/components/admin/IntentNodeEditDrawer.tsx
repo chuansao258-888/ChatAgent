@@ -39,7 +39,9 @@ interface IntentNodeEditDrawerProps {
 interface IntentNodeFormValues {
   name: string;
   description?: string;
+  aliasesText?: string;
   examplesText?: string;
+  negativeExamplesText?: string;
   intentKind?: IntentKind;
   scopePolicy?: ScopePolicy;
   allowedTools: string[];
@@ -112,7 +114,9 @@ export default function IntentNodeEditDrawer({
     form.setFieldsValue({
       name: node?.name ?? "",
       description: node?.description ?? "",
+      aliasesText: (node?.aliases ?? []).join("\n"),
       examplesText: (node?.examples ?? []).join("\n"),
+      negativeExamplesText: (node?.negativeExamples ?? []).join("\n"),
       intentKind: isTopicNode ? node?.intentKind ?? "KB" : undefined,
       scopePolicy: node?.scopePolicy ?? "FALLBACK_ALLOWED",
       allowedTools: node?.allowedTools ?? [],
@@ -145,7 +149,9 @@ export default function IntentNodeEditDrawer({
         nodeLevel: currentLevel,
         name: values.name.trim(),
         description: sanitizeString(values.description),
+        aliases: sanitizeExamplesText(values.aliasesText),
         examples: sanitizeExamplesText(values.examplesText),
+        negativeExamples: sanitizeExamplesText(values.negativeExamplesText),
         intentKind: finalIntentKind,
         scopePolicy:
           finalIntentKind === "KB"
@@ -172,7 +178,9 @@ export default function IntentNodeEditDrawer({
     const payload: UpdateIntentNodeRequest = {
       name: values.name.trim(),
       description: sanitizeNullableString(values.description),
+      aliases: sanitizeExamplesText(values.aliasesText),
       examples: sanitizeExamplesText(values.examplesText),
+      negativeExamples: sanitizeExamplesText(values.negativeExamplesText),
       intentKind: finalIntentKind,
       scopePolicy:
         finalIntentKind === "KB"
@@ -242,19 +250,41 @@ export default function IntentNodeEditDrawer({
 
           <div className="grid gap-4 md:grid-cols-[1fr_160px]">
             <Form.Item
-              label="Examples"
-              name="examplesText"
-              extra="Enter one sample user query per line."
+              label="Aliases"
+              name="aliasesText"
+              extra="Enter one alternative name per line. An exact alias match routes deterministically."
             >
               <Input.TextArea
-                rows={5}
-                placeholder={"例如：\n新加坡现在天气怎么样\n东京空气质量如何"}
+                rows={3}
+                placeholder={"例如：\n采购单查询\n进货单查询"}
               />
             </Form.Item>
             <Form.Item label="Sort order" name="sortOrder">
               <InputNumber min={0} className="!w-full" />
             </Form.Item>
           </div>
+
+          <Form.Item
+            label="Examples"
+            name="examplesText"
+            extra="Enter one sample user query per line."
+          >
+            <Input.TextArea
+              rows={5}
+              placeholder={"例如：\n新加坡现在天气怎么样\n东京空气质量如何"}
+            />
+          </Form.Item>
+
+          <Form.Item
+            label="Negative examples"
+            name="negativeExamplesText"
+            extra="Enter one query per line that must NOT route here."
+          >
+            <Input.TextArea
+              rows={3}
+              placeholder={"例如：\n帮我创建采购单"}
+            />
+          </Form.Item>
 
           <Form.Item label="Enabled" name="enabled" valuePropName="checked">
             <Switch />

@@ -5,16 +5,12 @@ import {
   EditOutlined,
   PlusOutlined,
   ReloadOutlined,
-  SendOutlined,
-  SwapOutlined,
 } from "@ant-design/icons";
 import {
   Button,
   Card,
   Empty,
-  List,
   Popconfirm,
-  Select,
   Space,
   Switch,
   Tag,
@@ -28,14 +24,11 @@ import {
   getIntentTree,
   getKnowledgeBases,
   getOptionalTools,
-  publishIntentTreeSnapshot,
   setIntentNodeKnowledgeBases,
-  switchActiveIntentVersion,
   updateIntentNode,
 } from "../../../api/admin.ts";
 import type {
   IntentNodeVO,
-  IntentVersionVO,
   KnowledgeBaseVO,
   ToolVO,
 } from "../../../types/admin.ts";
@@ -93,11 +86,7 @@ function sortNodes(nodes: IntentNodeVO[]): IntentNodeVO[] {
 export default function IntentTreePage() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [publishing, setPublishing] = useState(false);
-  const [activatingVersion, setActivatingVersion] = useState<number | null>(null);
   const [nodes, setNodes] = useState<IntentNodeVO[]>([]);
-  const [versions, setVersions] = useState<IntentVersionVO[]>([]);
-  const [activeVersion, setActiveVersion] = useState<number | null | undefined>(null);
   const [selectedNodeId, setSelectedNodeId] = useState<string>();
   const [knowledgeBases, setKnowledgeBases] = useState<KnowledgeBaseVO[]>([]);
   const [optionalTools, setOptionalTools] = useState<ToolVO[]>([]);
@@ -119,8 +108,6 @@ export default function IntentTreePage() {
       setNodes(nextNodes);
       setKnowledgeBases(knowledgeBaseResponse);
       setOptionalTools(toolResponse.tools);
-      setVersions(intentTreeResponse.versions);
-      setActiveVersion(intentTreeResponse.activeVersion);
       setSelectedNodeId((currentSelectedNodeId) => {
         const nextSelectedNodeId =
           preferredSelectedNodeId ?? currentSelectedNodeId;
@@ -308,37 +295,6 @@ export default function IntentTreePage() {
     }
   };
 
-  const handlePublish = async () => {
-    setPublishing(true);
-    try {
-      const publishedVersion = await publishIntentTreeSnapshot();
-      message.success(`Published snapshot v${publishedVersion}.`);
-      await loadIntentTreeData(selectedNode?.id);
-    } catch (error) {
-      console.error("Failed to publish intent snapshot:", error);
-      message.error("Unable to publish the current draft.");
-    } finally {
-      setPublishing(false);
-    }
-  };
-
-  const handleActivateVersion = async (version: number) => {
-    if (version === activeVersion) {
-      return;
-    }
-    setActivatingVersion(version);
-    try {
-      await switchActiveIntentVersion(version);
-      message.success(`Active intent version switched to v${version}.`);
-      await loadIntentTreeData(selectedNode?.id);
-    } catch (error) {
-      console.error("Failed to switch active intent version:", error);
-      message.error("Unable to switch the active version.");
-    } finally {
-      setActivatingVersion(null);
-    }
-  };
-
   return (
     <div className="space-y-5">
       <div className="flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
@@ -350,9 +306,9 @@ export default function IntentTreePage() {
             Intent routing workspace
           </Typography.Title>
           <Typography.Text className="block !text-white/60">
-            Maintain the internal assistant&apos;s draft tree, publish versioned
-            snapshots, and switch the active routing version without touching
-            chat runtime code.
+            Maintain the internal assistant&apos;s current intent tree. Saved
+            changes take effect on the next turn without touching chat runtime
+            code.
           </Typography.Text>
         </div>
         <Space wrap>
@@ -366,23 +322,12 @@ export default function IntentTreePage() {
             Refresh
           </Button>
           <Button
+            type="primary"
             icon={<PlusOutlined />}
             className=""
             onClick={handleOpenCreateRoot}
           >
             Add DOMAIN
-          </Button>
-          <Button
-            type="primary"
-            icon={<SendOutlined />}
-            className=""
-            loading={publishing}
-            onClick={() => {
-              void handlePublish();
-            }}
-            disabled={nodes.length === 0}
-          >
-            Publish snapshot
           </Button>
         </Space>
       </div>
@@ -398,18 +343,14 @@ export default function IntentTreePage() {
                 level={4}
                 className="!mb-0 !mt-0 !text-white"
               >
-                Draft intent tree
+                Current intent tree
               </Typography.Title>
               <Typography.Text className="!text-white/60">
-                Editing here changes only the draft. Users route against the
-                active published snapshot.
+                There is one current tree. Saved changes route the next turn.
               </Typography.Text>
             </div>
             <Space>
-              <Tag color="blue">{nodes.length} draft nodes</Tag>
-              <Tag color="purple">
-                Active v{activeVersion ?? "none"}
-              </Tag>
+              <Tag color="blue">{nodes.length} nodes</Tag>
             </Space>
           </div>
 
@@ -652,94 +593,6 @@ export default function IntentTreePage() {
                   </div>
                 ) : null}
               </div>
-            )}
-          </Card>
-
-          <Card className="!bg-white/[0.06] !border !border-white/[0.08] shadow-admin-card-dark">
-            <div className="mb-4 flex items-center justify-between gap-3">
-              <div>
-                <Typography.Title level={4} className="!mb-0 !mt-0 !text-white">
-                  Published snapshots
-                </Typography.Title>
-                <Typography.Text className="!text-white/60">
-                  Publish the current draft to create a new immutable version,
-                  then switch the active runtime version when needed.
-                </Typography.Text>
-              </div>
-              <Tag color="cyan">Active v{activeVersion ?? "none"}</Tag>
-            </div>
-
-            <div className="mb-4 rounded-inset bg-white/[0.04] px-4 py-4">
-              <div className="text-xs uppercase tracking-[0.18em] text-white/40">
-                Quick switch
-              </div>
-              <div className="mt-3 flex flex-col gap-3 md:flex-row">
-                <Select<number>
-                  value={activeVersion ?? undefined}
-                  placeholder="Select published version"
-                  className="w-full"
-                  options={versions.map((version) => ({
-                    value: version.version,
-                    label: `Version ${version.version}${version.active ? " (active)" : ""}`,
-                  }))}
-                  onChange={(value) => {
-                    void handleActivateVersion(value);
-                  }}
-                />
-              </div>
-            </div>
-
-            {versions.length === 0 ? (
-                <Empty
-                  image={Empty.PRESENTED_IMAGE_SIMPLE}
-                  description={
-                  <span className="text-white/60">
-                    No published snapshots yet.
-                  </span>
-                }
-              />
-            ) : (
-              <List
-                dataSource={versions}
-                renderItem={(version) => (
-                  <List.Item
-                    className="!border-white/10"
-                    actions={[
-                      version.active ? (
-                        <Tag color="blue" key="active">
-                          Active
-                        </Tag>
-                      ) : (
-                        <Button
-                          key="activate"
-                          type="link"
-                          icon={<SwapOutlined />}
-                          loading={activatingVersion === version.version}
-                          className="!px-0 !text-white"
-                          onClick={() => {
-                            void handleActivateVersion(version.version);
-                          }}
-                        >
-                          Activate
-                        </Button>
-                      ),
-                    ]}
-                  >
-                    <List.Item.Meta
-                      title={
-                        <span className="text-white">Version {version.version}</span>
-                      }
-                      description={
-                        <span className="text-white/60">
-                          {version.active
-                            ? "Currently serving live routing traffic."
-                            : "Published and ready for rollback or activation."}
-                        </span>
-                      }
-                    />
-                  </List.Item>
-                )}
-              />
             )}
           </Card>
         </div>

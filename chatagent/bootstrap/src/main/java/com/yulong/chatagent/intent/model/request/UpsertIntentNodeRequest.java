@@ -8,7 +8,7 @@ import lombok.Data;
 import java.util.List;
 
 /**
- * Unified payload for creating or updating one draft intent node.
+ * Unified payload for creating or updating one current intent node.
  */
 @Data
 public class UpsertIntentNodeRequest {
@@ -16,7 +16,9 @@ public class UpsertIntentNodeRequest {
     private IntentNodeLevel nodeLevel;
     private String name;
     private String description;
+    private List<String> aliases;
     private List<String> examples;
+    private List<String> negativeExamples;
     private IntentKind intentKind;
     private ScopePolicy scopePolicy;
     private List<String> allowedTools;

@@ -116,8 +116,8 @@ public class ConversationTurnPreparationService {
                     context, planned, planned.tasks().get(0), clarificationAttempt,
                     confirmedAnswers, "This request exceeds the current execution budget. Please narrow its scope.");
         }
-        IntentTreeSnapshot snapshot = intentTreeCacheManager.loadActiveSnapshot(context.agentId());
-        IntentNodeRouteBinder.Result bound = routeBinder.bind(context.agentId(), planned, snapshot);
+        CurrentIntentTree currentTree = intentTreeCacheManager.loadCurrentTree(context.agentId());
+        IntentNodeRouteBinder.Result bound = routeBinder.bind(context.agentId(), planned, currentTree);
         if (bound.plan() == null) {
             return TurnPreparationResult.failure(
                     "ROUTE_BINDING_FAILED",

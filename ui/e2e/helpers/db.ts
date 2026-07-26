@@ -142,10 +142,9 @@ export interface AssistantAllowedToolsEvidence {
   allowedTools: string[];
 }
 
-export interface ActiveIntentNodeEvidence {
+export interface CurrentIntentNodeEvidence {
   id: string;
   parentId: string | null;
-  version: number;
   name: string;
   intentKind: string | null;
   scopePolicy: string | null;
@@ -153,17 +152,14 @@ export interface ActiveIntentNodeEvidence {
   knowledgeBaseIds: string[];
 }
 
-export interface ActiveIntentRuntimeEvidence {
+export interface CurrentIntentRuntimeEvidence {
   assistantId: string;
-  activeVersion: number | null;
   assistantAllowedTools: string[];
-  nodes: ActiveIntentNodeEvidence[];
+  nodes: CurrentIntentNodeEvidence[];
 }
 
 export interface IntentCleanupEvidence {
   assistantId: string;
-  restoredActiveVersion: number | null;
-  deletedVersions: number[];
   deletedNodeCount: number;
 }
 
@@ -253,10 +249,9 @@ interface AssistantAllowedToolsRow extends QueryResultRow {
   allowed_tools: string | null;
 }
 
-interface ActiveIntentNodeRow extends QueryResultRow {
+interface CurrentIntentNodeRow extends QueryResultRow {
   id: string;
   parent_id: string | null;
-  version: number;
   name: string;
   intent_kind: string | null;
   scope_policy: string | null;
@@ -522,19 +517,17 @@ export async function setAssistantAllowedTools(
   });
 }
 
-export async function readActiveIntentRuntimeEvidence(
+export async function readCurrentIntentRuntimeEvidence(
   assistantId: string,
-): Promise<ActiveIntentRuntimeEvidence> {
-  return withDbClient("read redacted active intent runtime evidence", async (client) => {
+): Promise<CurrentIntentRuntimeEvidence> {
+  return withDbClient("read redacted current intent runtime evidence", async (client) => {
     const assistantResult = await client.query<
       QueryResultRow & {
         id: string;
-        active_intent_version: number | null;
         allowed_tools: string | null;
       }
     >(
       `SELECT id::text,
-              active_intent_version,
               allowed_tools::text AS allowed_tools
          FROM agent
         WHERE id = CAST($1 AS uuid)`,
@@ -545,41 +538,32 @@ export async function readActiveIntentRuntimeEvidence(
       throw new Error(`Assistant not found: ${assistantId}`);
     }
 
-    let rows: ActiveIntentNodeRow[] = [];
-    if (assistant.active_intent_version != null) {
-      const nodeResult = await client.query<ActiveIntentNodeRow>(
-        `SELECT node.id::text,
-                node.parent_id::text,
-                node.version,
-                node.name,
-                node.intent_kind,
-                node.scope_policy,
-                node.allowed_tools::text AS allowed_tools,
-                COALESCE(
-                  ARRAY_AGG(binding.knowledge_base_id::text)
-                    FILTER (WHERE binding.knowledge_base_id IS NOT NULL),
-                  ARRAY[]::text[]
-                ) AS knowledge_base_ids
-           FROM intent_node node
-           LEFT JOIN intent_knowledge_base binding ON binding.intent_node_id = node.id
-          WHERE node.agent_id = CAST($1 AS uuid)
-            AND node.version = $2
-            AND node.status = 'PUBLISHED'
-          GROUP BY node.id
-          ORDER BY node.sort_order, node.id`,
-        [assistantId, assistant.active_intent_version],
-      );
-      rows = nodeResult.rows;
-    }
+    const nodeResult = await client.query<CurrentIntentNodeRow>(
+      `SELECT node.id::text,
+              node.parent_id::text,
+              node.name,
+              node.intent_kind,
+              node.scope_policy,
+              node.allowed_tools::text AS allowed_tools,
+              COALESCE(
+                ARRAY_AGG(binding.knowledge_base_id::text)
+                  FILTER (WHERE binding.knowledge_base_id IS NOT NULL),
+                ARRAY[]::text[]
+              ) AS knowledge_base_ids
+         FROM intent_node node
+         LEFT JOIN intent_knowledge_base binding ON binding.intent_node_id = node.id
+        WHERE node.agent_id = CAST($1 AS uuid)
+        GROUP BY node.id
+        ORDER BY node.sort_order, node.id`,
+      [assistantId],
+    );
 
     return {
       assistantId: assistant.id,
-      activeVersion: assistant.active_intent_version,
       assistantAllowedTools: parseStringArrayJson(assistant.allowed_tools),
-      nodes: rows.map((row) => ({
+      nodes: nodeResult.rows.map((row) => ({
         id: row.id,
         parentId: row.parent_id,
-        version: row.version,
         name: row.name,
         intentKind: row.intent_kind,
         scopePolicy: row.scope_policy,
@@ -590,80 +574,27 @@ export async function readActiveIntentRuntimeEvidence(
   });
 }
 
-export async function setActiveIntentVersion(
-  assistantId: string,
-  activeVersion: number | null,
-): Promise<ActiveIntentRuntimeEvidence> {
-  return withDbClient("set active intent version evidence", async (client) => {
-    const result = await client.query<QueryResultRow & { id: string }>(
-      `UPDATE agent
-          SET active_intent_version = $2,
-              updated_at = NOW()
-        WHERE id = CAST($1 AS uuid)
-        RETURNING id::text AS id`,
-      [assistantId, activeVersion],
-    );
-    if (!result.rows[0]) {
-      throw new Error(`Assistant not found: ${assistantId}`);
-    }
-    return readActiveIntentRuntimeEvidence(assistantId);
-  });
-}
-
+/**
+ * Deletes only the current-tree nodes this run created, matched by its name prefix.
+ * There is no active version to restore.
+ */
 export async function cleanupGeneratedIntentArtifacts(
   assistantId: string,
   generatedNamePrefix: string,
-  generatedVersions: number[],
-  originalActiveVersion: number | null,
 ): Promise<IntentCleanupEvidence> {
-  const versions = [...new Set(generatedVersions)].sort((left, right) => left - right);
   if (!generatedNamePrefix.startsWith("E2E Intent ")) {
     throw new Error("Generated intent cleanup requires the E2E Intent prefix.");
-  }
-  if (originalActiveVersion != null && versions.includes(originalActiveVersion)) {
-    throw new Error("Refusing to delete the original active intent version.");
   }
 
   return withDbClient("clean generated intent artifacts", async (client) => {
     await client.query("BEGIN");
     try {
-      const publishedResult = versions.length
-        ? await client.query<QueryResultRow & { version: number; generated_count: number }>(
-            `SELECT version,
-                    COUNT(*) FILTER (WHERE name LIKE $3)::int AS generated_count
-               FROM intent_node
-              WHERE agent_id = CAST($1 AS uuid)
-                AND version = ANY($2::int[])
-              GROUP BY version`,
-            [assistantId, versions, `${generatedNamePrefix}%`],
-          )
-        : { rows: [] };
-      const verifiedVersions = new Set(
-        publishedResult.rows
-          .filter((row) => row.generated_count > 0)
-          .map((row) => row.version),
-      );
-      if (versions.some((version) => !verifiedVersions.has(version))) {
-        throw new Error("Refusing to delete an intent version without generated marker nodes.");
-      }
-
-      await client.query(
-        `UPDATE agent
-            SET active_intent_version = $2,
-                updated_at = NOW()
-          WHERE id = CAST($1 AS uuid)`,
-        [assistantId, originalActiveVersion],
-      );
-
       const candidateResult = await client.query<QueryResultRow & { id: string }>(
         `SELECT id::text
            FROM intent_node
           WHERE agent_id = CAST($1 AS uuid)
-            AND (
-              version = ANY($2::int[])
-              OR (version = 0 AND name LIKE $3)
-            )`,
-        [assistantId, versions, `${generatedNamePrefix}%`],
+            AND name LIKE $2`,
+        [assistantId, `${generatedNamePrefix}%`],
       );
       const nodeIds = candidateResult.rows.map((row) => row.id);
       if (nodeIds.length > 0) {
@@ -681,8 +612,6 @@ export async function cleanupGeneratedIntentArtifacts(
       await client.query("COMMIT");
       return {
         assistantId,
-        restoredActiveVersion: originalActiveVersion,
-        deletedVersions: versions,
         deletedNodeCount: nodeIds.length,
       };
     } catch (error) {
@@ -690,65 +619,6 @@ export async function cleanupGeneratedIntentArtifacts(
       throw error;
     }
   });
-}
-
-export function preservedActiveIntentVersion(
-  activeVersion: number | null,
-  generatedVersions: number[],
-): number | null {
-  return activeVersion != null && !generatedVersions.includes(activeVersion)
-    ? activeVersion
-    : null;
-}
-
-export async function cleanupStaleGeneratedIntentArtifacts(
-  assistantId: string,
-  generatedNamePrefix: string,
-): Promise<IntentCleanupEvidence> {
-  if (!generatedNamePrefix.startsWith("E2E Intent ")) {
-    throw new Error("Stale intent cleanup requires the E2E Intent prefix.");
-  }
-  const discovery = await withDbClient(
-    "discover stale generated intent artifacts",
-    async (client) => {
-      const assistantResult = await client.query<
-        QueryResultRow & { active_intent_version: number | null }
-      >(
-        `SELECT active_intent_version
-           FROM agent
-          WHERE id = CAST($1 AS uuid)`,
-        [assistantId],
-      );
-      if (!assistantResult.rows[0]) {
-        throw new Error(`Assistant not found: ${assistantId}`);
-      }
-      const versionResult = await client.query<
-        QueryResultRow & { version: number }
-      >(
-        `SELECT DISTINCT version
-           FROM intent_node
-          WHERE agent_id = CAST($1 AS uuid)
-            AND version > 0
-            AND name LIKE $2
-          ORDER BY version`,
-        [assistantId, `${generatedNamePrefix}%`],
-      );
-      return {
-        activeVersion: assistantResult.rows[0].active_intent_version,
-        generatedVersions: versionResult.rows.map((row) => row.version),
-      };
-    },
-  );
-
-  return cleanupGeneratedIntentArtifacts(
-    assistantId,
-    generatedNamePrefix,
-    discovery.generatedVersions,
-    preservedActiveIntentVersion(
-      discovery.activeVersion,
-      discovery.generatedVersions,
-    ),
-  );
 }
 
 export async function waitForToolCallEvidence(

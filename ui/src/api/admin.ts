@@ -27,7 +27,6 @@ import type {
   // VO types returned directly (Phase 9-β-1 eliminated thin Response wrappers)
   KnowledgeBaseVO,
   KnowledgeDocumentVO,
-  IntentVersionVO,
   McpServerVO,
   // Upsert request types (Phase 9-β-2 merged Create/Update pairs)
   UpsertMcpServerRequest,
@@ -195,20 +194,6 @@ export async function setIntentNodeKnowledgeBases(
     `/admin/assistant/intent-tree/nodes/${nodeId}/knowledge-bases`,
     request,
   );
-}
-
-// publishIntentTreeSnapshot now returns Integer directly
-export async function publishIntentTreeSnapshot(): Promise<number> {
-  return post<number>("/admin/assistant/intent-tree/publish");
-}
-
-// getIntentVersions now returns List<IntentVersionVO> directly
-export async function getIntentVersions(): Promise<IntentVersionVO[]> {
-  return get<IntentVersionVO[]>("/admin/assistant/intent-tree/versions");
-}
-
-export async function switchActiveIntentVersion(version: number): Promise<void> {
-  return put<void>(`/admin/assistant/intent-tree/versions/${version}/activate`);
 }
 
 // --- Dashboard (unchanged) ---

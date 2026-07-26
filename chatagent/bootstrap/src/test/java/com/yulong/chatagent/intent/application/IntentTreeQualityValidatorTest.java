@@ -15,7 +15,7 @@ class IntentTreeQualityValidatorTest {
 
     @Test
     void shouldMarkReviewedDistinctLeavesEligible() {
-        var report = validator.validate(snapshot(
+        var report = validator.validate(tree(
                 leaf("leave", "Leave", "Paid time off", List.of("annual leave", "vacation"), null),
                 leaf("expense", "Expense", "Expense claims", List.of("travel claim", "receipt claim"), null)
         ), 2);
@@ -26,7 +26,7 @@ class IntentTreeQualityValidatorTest {
 
     @Test
     void shouldExcludeDuplicateSiblingNamesWithoutLeakingNames() {
-        var report = validator.validate(snapshot(
+        var report = validator.validate(tree(
                 leaf("a", "Leave", "d1", List.of("e1", "e2"), null),
                 leaf("b", " leave ", "d2", List.of("e3", "e4"), null)
         ), 2);
@@ -41,7 +41,7 @@ class IntentTreeQualityValidatorTest {
 
     @Test
     void shouldRequireDescriptionAndProfileOwnedExampleMinimum() {
-        var report = validator.validate(snapshot(
+        var report = validator.validate(tree(
                 leaf("a", "Leave", null, List.of("only one"), null)
         ), 2);
 
@@ -52,7 +52,7 @@ class IntentTreeQualityValidatorTest {
 
     @Test
     void shouldExcludeSiblingExampleCollisionsWithoutLeakingExampleText() {
-        var report = validator.validate(snapshot(
+        var report = validator.validate(tree(
                 leaf("a", "Alpha", "d1", List.of("shared phrase", "alpha only"), null),
                 leaf("b", "Beta", "d2", List.of("shared phrase", "beta only"), null)
         ), 2);
@@ -72,7 +72,7 @@ class IntentTreeQualityValidatorTest {
                 List.of("annual leave balance", "annual leave process"), null);
         disabled.setEnabled(false);
 
-        var report = validator.validate(snapshot(enabled, disabled), 2);
+        var report = validator.validate(tree(enabled, disabled), 2);
 
         assertThat(report.isAutoRouteEligible("enabled")).isTrue();
         assertThat(report.findings()).isEmpty();
@@ -84,7 +84,7 @@ class IntentTreeQualityValidatorTest {
                 .examples(examples).parentId(parentId).intentKind(IntentKind.KB).enabled(true).build();
     }
 
-    private IntentTreeSnapshot snapshot(IntentNodeDTO... nodes) {
-        return new IntentTreeSnapshot("agent", 1, List.of(nodes), Map.of());
+    private CurrentIntentTree tree(IntentNodeDTO... nodes) {
+        return new CurrentIntentTree("agent", List.of(nodes), Map.of());
     }
 }

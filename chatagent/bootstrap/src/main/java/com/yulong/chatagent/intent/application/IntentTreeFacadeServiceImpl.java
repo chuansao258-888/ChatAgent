@@ -4,13 +4,12 @@ import com.yulong.chatagent.agent.application.InternalAssistantService;
 import com.yulong.chatagent.exception.BizException;
 import com.yulong.chatagent.intent.model.IntentKind;
 import com.yulong.chatagent.intent.model.IntentNodeLevel;
-import com.yulong.chatagent.intent.model.IntentNodeStatus;
+import com.yulong.chatagent.intent.model.ScopePolicy;
 import com.yulong.chatagent.intent.model.request.SetIntentNodeKnowledgeBasesRequest;
 import com.yulong.chatagent.intent.model.request.UpsertIntentNodeRequest;
 import com.yulong.chatagent.intent.model.response.CreateIntentNodeResponse;
 import com.yulong.chatagent.intent.model.response.GetIntentTreeResponse;
 import com.yulong.chatagent.intent.model.vo.IntentNodeVO;
-import com.yulong.chatagent.intent.model.vo.IntentVersionVO;
 import com.yulong.chatagent.intent.port.IntentKnowledgeBaseRepository;
 import com.yulong.chatagent.intent.port.IntentNodeRepository;
 import com.yulong.chatagent.knowledge.port.KnowledgeBaseRepository;
@@ -20,6 +19,8 @@ import com.yulong.chatagent.support.dto.IntentNodeDTO;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.util.StringUtils;
 
 import java.time.LocalDateTime;
@@ -30,29 +31,18 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 
 /**
- * 意图树后台编排服务。
+ * 当前意图树的后台编辑服务。
  *
- * 这里可以理解成「意图树编辑器」的应用层：
- * 1. draft(version = 0) 用于后台编辑，可以反复增删改；
- * 2. publish 时复制成不可变的 PUBLISHED 版本，供运行时路由读取；
- * 3. activeIntentVersion 记录当前线上生效版本；
- * 4. 每次发布/切换版本后刷新 IntentTreeCacheManager，避免运行时继续读旧快照。
+ * <p>意图树只有一个当前状态：管理员的增删改在短事务提交后即对下一轮生效，
+ * 没有草稿、发布或版本激活步骤。事务成功后失效本 JVM 的当前树缓存。</p>
  */
 @Service
 @RequiredArgsConstructor
 public class IntentTreeFacadeServiceImpl implements IntentTreeFacadeService {
-
-    /**
-     * 约定 version = 0 永远表示草稿树。
-     *
-     * 已发布版本从 1 开始递增，所以运行时只会读取 version > 0 的 PUBLISHED 节点。
-     */
-    private static final int DRAFT_VERSION = 0;
 
     private final InternalAssistantService internalAssistantService;
     private final IntentNodeRepository intentNodeRepository;
@@ -63,50 +53,46 @@ public class IntentTreeFacadeServiceImpl implements IntentTreeFacadeService {
     @Override
     public GetIntentTreeResponse getIntentTree() {
         AgentDTO assistant = internalAssistantService.getRequiredAssistant();
-        // 后台编辑页展示的是草稿节点，同时带上当前 active version 和历史版本列表。
-        List<IntentNodeDTO> draftNodes = loadDraftNodes(assistant.getId());
-        Map<String, List<String>> knowledgeBaseIdsByNodeId = loadKnowledgeBaseIdsByNodeId(draftNodes);
-        return new GetIntentTreeResponse(
-                assistant.getActiveIntentVersion(),
-                buildVersionVos(assistant.getId(), assistant.getActiveIntentVersion()),
-                draftNodes.stream()
-                        .map(node -> toNodeVO(node, knowledgeBaseIdsByNodeId.getOrDefault(node.getId(), List.of())))
-                        .toList()
-        );
+        List<IntentNodeDTO> nodes = intentNodeRepository.findByAgentId(assistant.getId());
+        Map<String, List<String>> knowledgeBaseIdsByNodeId = loadKnowledgeBaseIdsByNodeId(nodes);
+        return new GetIntentTreeResponse(nodes.stream()
+                .map(node -> toNodeVO(node, knowledgeBaseIdsByNodeId.getOrDefault(node.getId(), List.of())))
+                .toList());
     }
 
     @Override
     @Transactional
     public CreateIntentNodeResponse createIntentNode(UpsertIntentNodeRequest request) {
         AgentDTO assistant = internalAssistantService.getRequiredAssistant();
-        List<IntentNodeDTO> draftNodes = loadDraftNodes(assistant.getId());
-        IntentNodeDTO parent = resolveParent(request.getParentId(), draftNodes);
-        // 创建时先校验层级关系，避免后台保存出运行时无法正确逐层路由的结构。
-        validateNodePlacement(null, parent, request.getNodeLevel(), draftNodes);
+        List<IntentNodeDTO> currentNodes = intentNodeRepository.findByAgentId(assistant.getId());
+        IntentNodeDTO parent = resolveParent(request.getParentId(), currentNodes);
+        // 先校验层级关系，避免保存出运行时无法逐层路由的结构。
+        validateNodePlacement(null, parent, request.getNodeLevel(), currentNodes);
 
         LocalDateTime now = LocalDateTime.now();
         IntentNodeDTO node = IntentNodeDTO.builder()
                 .id(UUID.randomUUID().toString())
                 .agentId(assistant.getId())
                 .parentId(emptyToNull(request.getParentId()))
-                .version(DRAFT_VERSION)
-                .status(IntentNodeStatus.DRAFT)
                 .nodeLevel(requireNodeLevel(request.getNodeLevel()))
                 .name(requireName(request.getName()))
                 .description(normalizeNullableText(request.getDescription()))
+                .aliases(normalizeList(request.getAliases()))
                 .examples(normalizeList(request.getExamples()))
+                .negativeExamples(normalizeList(request.getNegativeExamples()))
                 .intentKind(resolveIntentKind(request.getNodeLevel(), request.getIntentKind()))
                 .scopePolicy(resolveScopePolicy(request.getNodeLevel(), request.getIntentKind(), request.getScopePolicy()))
                 .allowedTools(resolveAllowedTools(request.getNodeLevel(), request.getIntentKind(), request.getAllowedTools()))
                 .systemPromptOverride(resolveSystemPromptOverride(request.getNodeLevel(), request.getIntentKind(), request.getSystemPromptOverride()))
                 .enabled(request.getEnabled() == null ? Boolean.TRUE : request.getEnabled())
-                .sortOrder(request.getSortOrder() == null ? draftNodes.size() : request.getSortOrder())
+                .sortOrder(request.getSortOrder() == null ? currentNodes.size() : request.getSortOrder())
                 .createdAt(now)
                 .updatedAt(now)
                 .build();
         if (!intentNodeRepository.save(node)) {
             throw new BizException("Failed to create intent node");
         }
+        evictCurrentTreeAfterCommit(assistant.getId());
         return new CreateIntentNodeResponse(node.getId());
     }
 
@@ -114,13 +100,13 @@ public class IntentTreeFacadeServiceImpl implements IntentTreeFacadeService {
     @Transactional
     public void updateIntentNode(String nodeId, UpsertIntentNodeRequest request) {
         AgentDTO assistant = internalAssistantService.getRequiredAssistant();
-        List<IntentNodeDTO> draftNodes = loadDraftNodes(assistant.getId());
-        IntentNodeDTO existing = requireDraftNode(nodeId, assistant.getId(), draftNodes);
+        List<IntentNodeDTO> currentNodes = intentNodeRepository.findByAgentId(assistant.getId());
+        IntentNodeDTO existing = requireCurrentNode(nodeId, assistant.getId(), currentNodes);
         // PATCH 语义：请求里没传的字段沿用已有值；传了 parent/level 时才尝试移动节点。
         String targetParentId = request.getParentId() != null ? emptyToNull(request.getParentId()) : existing.getParentId();
         IntentNodeLevel targetNodeLevel = request.getNodeLevel() != null ? request.getNodeLevel() : existing.getNodeLevel();
-        IntentNodeDTO parent = resolveParent(targetParentId, draftNodes, nodeId);
-        validateNodePlacement(existing, parent, targetNodeLevel, draftNodes);
+        IntentNodeDTO parent = resolveParent(targetParentId, currentNodes, nodeId);
+        validateNodePlacement(existing, parent, targetNodeLevel, currentNodes);
 
         IntentKind targetIntentKind = resolveIntentKind(
                 targetNodeLevel,
@@ -131,12 +117,13 @@ public class IntentTreeFacadeServiceImpl implements IntentTreeFacadeService {
                 .id(existing.getId())
                 .agentId(existing.getAgentId())
                 .parentId(targetParentId)
-                .version(existing.getVersion())
-                .status(existing.getStatus())
                 .nodeLevel(targetNodeLevel)
                 .name(request.getName() != null ? requireName(request.getName()) : existing.getName())
                 .description(request.getDescription() != null ? normalizeNullableText(request.getDescription()) : existing.getDescription())
-                .examples(request.getExamples() != null ? normalizeList(request.getExamples()) : existing.getExamples())
+                .aliases(request.getAliases() != null ? normalizeList(request.getAliases()) : normalizeList(existing.getAliases()))
+                .examples(request.getExamples() != null ? normalizeList(request.getExamples()) : normalizeList(existing.getExamples()))
+                .negativeExamples(request.getNegativeExamples() != null
+                        ? normalizeList(request.getNegativeExamples()) : normalizeList(existing.getNegativeExamples()))
                 .intentKind(targetIntentKind)
                 .scopePolicy(resolveScopePolicy(
                         targetNodeLevel,
@@ -167,28 +154,31 @@ public class IntentTreeFacadeServiceImpl implements IntentTreeFacadeService {
             // 节点从 KB 改成 TOOL/SYSTEM 后，原先的知识库绑定已经没有意义，需要清理。
             intentKnowledgeBaseRepository.deleteByIntentNodeIds(List.of(nodeId));
         }
+        evictCurrentTreeAfterCommit(assistant.getId());
     }
 
     @Override
     @Transactional
     public void deleteIntentNode(String nodeId) {
         AgentDTO assistant = internalAssistantService.getRequiredAssistant();
-        List<IntentNodeDTO> draftNodes = loadDraftNodes(assistant.getId());
-        requireDraftNode(nodeId, assistant.getId(), draftNodes);
+        List<IntentNodeDTO> currentNodes = intentNodeRepository.findByAgentId(assistant.getId());
+        requireCurrentNode(nodeId, assistant.getId(), currentNodes);
 
         // 删除不是只删单个节点，而是按 parentId 关系收集整棵子树，连同绑定一起删。
-        List<String> subtreeIds = collectSubtreeIds(nodeId, draftNodes);
+        List<String> subtreeIds = collectSubtreeIds(nodeId, currentNodes);
         intentKnowledgeBaseRepository.deleteByIntentNodeIds(subtreeIds);
         if (!intentNodeRepository.deleteByIds(subtreeIds)) {
             throw new BizException("Failed to delete intent node: " + nodeId);
         }
+        evictCurrentTreeAfterCommit(assistant.getId());
     }
 
     @Override
     @Transactional
     public void setIntentNodeKnowledgeBases(String nodeId, SetIntentNodeKnowledgeBasesRequest request) {
         AgentDTO assistant = internalAssistantService.getRequiredAssistant();
-        IntentNodeDTO node = requireDraftNode(nodeId, assistant.getId(), loadDraftNodes(assistant.getId()));
+        IntentNodeDTO node = requireCurrentNode(
+                nodeId, assistant.getId(), intentNodeRepository.findByAgentId(assistant.getId()));
         if (node.getIntentKind() != IntentKind.KB) {
             throw new BizException("Only KB intent nodes can bind knowledge bases");
         }
@@ -201,134 +191,37 @@ public class IntentTreeFacadeServiceImpl implements IntentTreeFacadeService {
         }
 
         intentKnowledgeBaseRepository.deleteByIntentNodeIds(List.of(nodeId));
-        if (activeIds.isEmpty()) {
-            return;
-        }
-
-        LocalDateTime now = LocalDateTime.now();
-        List<IntentKnowledgeBaseDTO> bindings = activeIds.stream()
-                .map(knowledgeBaseId -> IntentKnowledgeBaseDTO.builder()
-                        .id(UUID.randomUUID().toString())
-                        .intentNodeId(nodeId)
-                        .knowledgeBaseId(knowledgeBaseId)
-                        .createdAt(now)
-                        .build())
-                .toList();
-        if (!intentKnowledgeBaseRepository.saveAll(bindings)) {
-            throw new BizException("Failed to update knowledge-base bindings for intent node: " + nodeId);
-        }
-    }
-
-    @Override
-    @Transactional
-    public Integer publishIntentTreeSnapshot() {
-        AgentDTO assistant = internalAssistantService.getRequiredAssistant();
-        List<IntentNodeDTO> draftNodes = loadDraftNodes(assistant.getId());
-        if (draftNodes.isEmpty()) {
-            throw new BizException("No draft intent nodes found for publishing");
-        }
-
-        int nextVersion = Math.max(1, defaultIfNull(intentNodeRepository.findMaxVersion(assistant.getId()), 0) + 1);
-        LocalDateTime now = LocalDateTime.now();
-        Map<String, String> publishedIdByDraftId = new LinkedHashMap<>();
-        for (IntentNodeDTO draftNode : draftNodes) {
-            // 发布时重新生成节点 id，而不是复用 draft id。
-            // 这样 draft 后续继续编辑时，不会影响已经发布出去的历史 snapshot。
-            publishedIdByDraftId.put(draftNode.getId(), UUID.randomUUID().toString());
-        }
-
-        List<IntentNodeDTO> publishedNodes = draftNodes.stream()
-                .map(draftNode -> IntentNodeDTO.builder()
-                        .id(publishedIdByDraftId.get(draftNode.getId()))
-                        .agentId(draftNode.getAgentId())
-                        // parentId 也必须映射成发布节点的新 id，保证发布版本内部自洽。
-                        .parentId(draftNode.getParentId() == null ? null : publishedIdByDraftId.get(draftNode.getParentId()))
-                        .version(nextVersion)
-                        .status(IntentNodeStatus.PUBLISHED)
-                        .nodeLevel(draftNode.getNodeLevel())
-                        .name(draftNode.getName())
-                        .description(draftNode.getDescription())
-                        .examples(normalizeList(draftNode.getExamples()))
-                        .intentKind(draftNode.getIntentKind())
-                        .scopePolicy(draftNode.getScopePolicy())
-                        .allowedTools(normalizeList(draftNode.getAllowedTools()))
-                        .systemPromptOverride(draftNode.getSystemPromptOverride())
-                        .enabled(Boolean.TRUE.equals(draftNode.getEnabled()))
-                        .sortOrder(draftNode.getSortOrder())
-                        .createdAt(now)
-                        .updatedAt(now)
-                        .build())
-                .toList();
-        if (!intentNodeRepository.saveAll(publishedNodes)) {
-            throw new BizException("Failed to publish intent snapshot");
-        }
-
-        List<IntentKnowledgeBaseDTO> draftBindings = intentKnowledgeBaseRepository.findByIntentNodeIds(
-                draftNodes.stream().map(IntentNodeDTO::getId).toList()
-        );
-        if (!draftBindings.isEmpty()) {
-            // 知识库绑定表存的是 intentNodeId，所以发布节点换 id 后，绑定关系也要复制一份。
-            List<IntentKnowledgeBaseDTO> publishedBindings = draftBindings.stream()
-                    .map(binding -> IntentKnowledgeBaseDTO.builder()
+        if (!activeIds.isEmpty()) {
+            LocalDateTime now = LocalDateTime.now();
+            List<IntentKnowledgeBaseDTO> bindings = activeIds.stream()
+                    .map(knowledgeBaseId -> IntentKnowledgeBaseDTO.builder()
                             .id(UUID.randomUUID().toString())
-                            .intentNodeId(publishedIdByDraftId.get(binding.getIntentNodeId()))
-                            .knowledgeBaseId(binding.getKnowledgeBaseId())
+                            .intentNodeId(nodeId)
+                            .knowledgeBaseId(knowledgeBaseId)
                             .createdAt(now)
                             .build())
                     .toList();
-            if (!intentKnowledgeBaseRepository.saveAll(publishedBindings)) {
-                throw new BizException("Failed to publish intent knowledge-base bindings");
+            if (!intentKnowledgeBaseRepository.saveAll(bindings)) {
+                throw new BizException("Failed to update knowledge-base bindings for intent node: " + nodeId);
             }
         }
-
-        if (!internalAssistantService.updateActiveIntentVersion(nextVersion)) {
-            throw new BizException("Failed to switch active intent version");
-        }
-        // 让下一轮会话准备阶段读到新版本；否则 Redis TTL 内可能继续使用旧 snapshot。
-        intentTreeCacheManager.refreshActiveSnapshot(assistant.getId());
-        return nextVersion;
+        evictCurrentTreeAfterCommit(assistant.getId());
     }
 
-    @Override
-    public List<IntentVersionVO> getIntentVersions() {
-        AgentDTO assistant = internalAssistantService.getRequiredAssistant();
-        return buildVersionVos(assistant.getId(), assistant.getActiveIntentVersion());
-    }
-
-    @Override
-    @Transactional
-    public void switchActiveIntentVersion(int version) {
-        AgentDTO assistant = internalAssistantService.getRequiredAssistant();
-        if (version <= 0) {
-            throw new BizException("Version must be greater than 0");
-        }
-        if (intentNodeRepository.findByAgentIdAndVersion(assistant.getId(), version).isEmpty()) {
-            throw new BizException("Published intent version not found: " + version);
-        }
-        if (!internalAssistantService.updateActiveIntentVersion(version)) {
-            throw new BizException("Failed to activate intent version: " + version);
-        }
-        // 切版本时也刷新 active snapshot，因为 cache key 只按 agentId 存 active。
-        intentTreeCacheManager.refreshActiveSnapshot(assistant.getId());
-    }
-
-    @Override
-    @Transactional
-    public void clearDraftTree() {
-        AgentDTO assistant = internalAssistantService.getRequiredAssistant();
-        List<IntentNodeDTO> draftNodes = loadDraftNodes(assistant.getId());
-        if (draftNodes.isEmpty()) {
+    /**
+     * 事务提交后才失效缓存，避免回滚的写入把旧树从缓存里挤掉。
+     */
+    private void evictCurrentTreeAfterCommit(String agentId) {
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            intentTreeCacheManager.evictCurrentTree(agentId);
             return;
         }
-        List<String> ids = draftNodes.stream().map(IntentNodeDTO::getId).toList();
-        if (!intentNodeRepository.deleteByIds(ids)) {
-            throw new BizException("Failed to clear the existing draft intent tree");
-        }
-    }
-
-    private List<IntentNodeDTO> loadDraftNodes(String agentId) {
-        // 草稿树固定存 version = 0；后台所有 CRUD 都围绕这个版本操作。
-        return intentNodeRepository.findByAgentIdAndVersion(agentId, DRAFT_VERSION);
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                intentTreeCacheManager.evictCurrentTree(agentId);
+            }
+        });
     }
 
     private Map<String, List<String>> loadKnowledgeBaseIdsByNodeId(List<IntentNodeDTO> nodes) {
@@ -346,23 +239,16 @@ public class IntentTreeFacadeServiceImpl implements IntentTreeFacadeService {
         return knowledgeBaseIdsByNodeId;
     }
 
-    private List<IntentVersionVO> buildVersionVos(String agentId, Integer activeVersion) {
-        List<Integer> versions = intentNodeRepository.findPublishedVersions(agentId);
-        return versions.stream()
-                .map(version -> new IntentVersionVO(version, Objects.equals(version, activeVersion)))
-                .toList();
-    }
-
     private IntentNodeVO toNodeVO(IntentNodeDTO node, List<String> knowledgeBaseIds) {
         return IntentNodeVO.builder()
                 .id(node.getId())
                 .parentId(node.getParentId())
-                .version(node.getVersion())
-                .status(node.getStatus())
                 .nodeLevel(node.getNodeLevel())
                 .name(node.getName())
                 .description(node.getDescription())
+                .aliases(normalizeList(node.getAliases()))
                 .examples(normalizeList(node.getExamples()))
+                .negativeExamples(normalizeList(node.getNegativeExamples()))
                 .intentKind(node.getIntentKind())
                 .scopePolicy(node.getScopePolicy())
                 .allowedTools(normalizeList(node.getAllowedTools()))
@@ -373,30 +259,30 @@ public class IntentTreeFacadeServiceImpl implements IntentTreeFacadeService {
                 .build();
     }
 
-    private IntentNodeDTO requireDraftNode(String nodeId, String agentId, List<IntentNodeDTO> draftNodes) {
-        IntentNodeDTO node = draftNodes.stream()
+    private IntentNodeDTO requireCurrentNode(String nodeId, String agentId, List<IntentNodeDTO> currentNodes) {
+        IntentNodeDTO node = currentNodes.stream()
                 .filter(candidate -> nodeId.equals(candidate.getId()))
                 .findFirst()
                 .orElse(null);
-        if (node == null || !agentId.equals(node.getAgentId()) || node.getVersion() == null || node.getVersion() != DRAFT_VERSION) {
-            throw new BizException("Draft intent node not found: " + nodeId);
+        if (node == null || !agentId.equals(node.getAgentId())) {
+            throw new BizException("Intent node not found: " + nodeId);
         }
         return node;
     }
 
-    private IntentNodeDTO resolveParent(String parentId, List<IntentNodeDTO> draftNodes) {
-        return resolveParent(parentId, draftNodes, null);
+    private IntentNodeDTO resolveParent(String parentId, List<IntentNodeDTO> currentNodes) {
+        return resolveParent(parentId, currentNodes, null);
     }
 
-    private IntentNodeDTO resolveParent(String parentId, List<IntentNodeDTO> draftNodes, String selfNodeId) {
+    private IntentNodeDTO resolveParent(String parentId, List<IntentNodeDTO> currentNodes, String selfNodeId) {
         String normalizedParentId = emptyToNull(parentId);
         if (!StringUtils.hasText(normalizedParentId)) {
             return null;
         }
-        IntentNodeDTO parent = draftNodes.stream()
+        IntentNodeDTO parent = currentNodes.stream()
                 .filter(node -> normalizedParentId.equals(node.getId()))
                 .findFirst()
-                .orElseThrow(() -> new BizException("Parent draft intent node not found: " + normalizedParentId));
+                .orElseThrow(() -> new BizException("Parent intent node not found: " + normalizedParentId));
         if (selfNodeId != null && selfNodeId.equals(parent.getId())) {
             throw new BizException("Intent node cannot be its own parent");
         }
@@ -406,13 +292,13 @@ public class IntentTreeFacadeServiceImpl implements IntentTreeFacadeService {
     /**
      * 校验意图树的结构约束。
      *
-     * 运行时意图理解引擎按 DOMAIN -> CATEGORY -> TOPIC 树结构评估候选，
-     * 所以后台必须保证树的层级清晰，否则路由时 childrenOf/current path 会失去语义。
+     * <p>运行时按 DOMAIN -> CATEGORY -> TOPIC 逐层评估候选，
+     * 所以后台必须保证层级清晰，否则 childrenOf/current path 会失去语义。</p>
      */
     private void validateNodePlacement(IntentNodeDTO existingNode,
                                        IntentNodeDTO parent,
                                        IntentNodeLevel targetLevel,
-                                       List<IntentNodeDTO> draftNodes) {
+                                       List<IntentNodeDTO> currentNodes) {
         if (targetLevel == null) {
             throw new BizException("Intent node level is required");
         }
@@ -434,19 +320,19 @@ public class IntentTreeFacadeServiceImpl implements IntentTreeFacadeService {
 
         if (existingNode != null && parent != null) {
             // 移动节点时不能把它挂到自己的子孙节点下面，否则 parentId 链路会形成环。
-            Set<String> descendantIds = new LinkedHashSet<>(collectSubtreeIds(existingNode.getId(), draftNodes));
+            Set<String> descendantIds = new LinkedHashSet<>(collectSubtreeIds(existingNode.getId(), currentNodes));
             if (descendantIds.contains(parent.getId())) {
                 throw new BizException("Intent node cannot be moved under its own descendant");
             }
         }
     }
 
-    private List<String> collectSubtreeIds(String rootNodeId, List<IntentNodeDTO> draftNodes) {
+    private List<String> collectSubtreeIds(String rootNodeId, List<IntentNodeDTO> currentNodes) {
         Map<String, List<String>> childrenByParentId = new LinkedHashMap<>();
-        for (IntentNodeDTO draftNode : draftNodes) {
+        for (IntentNodeDTO node : currentNodes) {
             // 数据库存的是扁平 id + parent_id，这里临时聚合成 parent -> children 的索引。
-            childrenByParentId.computeIfAbsent(emptyToNull(draftNode.getParentId()), ignored -> new ArrayList<>())
-                    .add(draftNode.getId());
+            childrenByParentId.computeIfAbsent(emptyToNull(node.getParentId()), ignored -> new ArrayList<>())
+                    .add(node.getId());
         }
 
         List<String> subtreeIds = new ArrayList<>();
@@ -489,18 +375,18 @@ public class IntentTreeFacadeServiceImpl implements IntentTreeFacadeService {
         return intentKind;
     }
 
-    private com.yulong.chatagent.intent.model.ScopePolicy resolveScopePolicy(IntentNodeLevel nodeLevel,
-                                                                             IntentKind intentKind,
-                                                                             com.yulong.chatagent.intent.model.ScopePolicy scopePolicy) {
+    private ScopePolicy resolveScopePolicy(IntentNodeLevel nodeLevel,
+                                           IntentKind intentKind,
+                                           ScopePolicy scopePolicy) {
         if (nodeLevel != IntentNodeLevel.TOPIC || intentKind == null) {
             return null;
         }
         if (intentKind == IntentKind.KB) {
             // KB 意图允许配置是否 fallback 到全局知识库；默认允许，避免绑定缺失时完全不可答。
-            return scopePolicy == null ? com.yulong.chatagent.intent.model.ScopePolicy.FALLBACK_ALLOWED : scopePolicy;
+            return scopePolicy == null ? ScopePolicy.FALLBACK_ALLOWED : scopePolicy;
         }
         // TOOL/SYSTEM 不走知识库检索，scopePolicy 固定为 STRICT，避免运行时误以为可以扩散检索范围。
-        return com.yulong.chatagent.intent.model.ScopePolicy.STRICT;
+        return ScopePolicy.STRICT;
     }
 
     private List<String> resolveAllowedTools(IntentNodeLevel nodeLevel, IntentKind intentKind, List<String> allowedTools) {
@@ -537,9 +423,5 @@ public class IntentTreeFacadeServiceImpl implements IntentTreeFacadeService {
 
     private String emptyToNull(String value) {
         return StringUtils.hasText(value) ? value.trim() : null;
-    }
-
-    private int defaultIfNull(Integer value, int defaultValue) {
-        return value == null ? defaultValue : value;
     }
 }

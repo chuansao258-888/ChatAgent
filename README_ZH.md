@@ -462,7 +462,7 @@ curl -X POST localhost:7878/act -d '{"locator":{"role":"button","name":"Log in"}
 | Assistant template | `GET/POST/PATCH/DELETE /api/admin/assistant/templates` | Admin, template 字段 |
 | Intent tree | `GET /api/admin/assistant/intent-tree` | Admin |
 | Intent tree | `POST/PATCH/DELETE /api/admin/assistant/intent-tree/nodes` | Admin, intent-node payload |
-| Intent tree | `POST /api/admin/assistant/intent-tree/publish` | Admin |
+| Intent tree | `PUT /api/admin/assistant/intent-tree/nodes/{nodeId}/knowledge-bases` | Admin, `knowledgeBaseIds` |
 | MCP server | `GET/POST/PATCH/DELETE /api/admin/mcp-servers` | Admin, `slug`, `name`, `protocol`, `authType`, `endpointUrl`, `credentials` |
 | MCP server | `POST /api/admin/mcp-servers/{serverId}/test` | Admin |
 | MCP server | `POST /api/admin/mcp-servers/{serverId}/sync` | Admin |

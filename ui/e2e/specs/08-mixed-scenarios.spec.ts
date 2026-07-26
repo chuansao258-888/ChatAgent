@@ -24,13 +24,11 @@ import {
 } from "../helpers/chat";
 import {
   cleanupGeneratedIntentArtifacts,
-  cleanupStaleGeneratedIntentArtifacts,
-  readActiveIntentRuntimeEvidence,
+  readCurrentIntentRuntimeEvidence,
   readAssistantAllowedTools,
   readKnowledgeBaseBindingEvidence,
   readMemoryEvidence,
   readToolCallEvidence,
-  setActiveIntentVersion,
   setAssistantAllowedTools,
   waitForKnowledgeBaseEvidence,
   waitForMemoryEvidence,
@@ -85,10 +83,6 @@ interface AdminApi {
 interface KnowledgeBaseListItem {
   id: string;
   name: string;
-}
-
-interface IntentTreeResponse {
-  activeVersion?: number | null;
 }
 
 interface CreateIntentNodeResponse {
@@ -416,14 +410,6 @@ async function createAdminApi(): Promise<AdminApi> {
   return { context, token: auth.accessToken };
 }
 
-async function readIntentTree(api: AdminApi): Promise<IntentTreeResponse> {
-  return getApi<IntentTreeResponse>(
-    api.context,
-    "/api/admin/assistant/intent-tree",
-    api.token,
-  );
-}
-
 async function createIntentNode(
   api: AdminApi,
   request: Record<string, unknown>,
@@ -435,15 +421,6 @@ async function createIntentNode(
     api.token,
   );
   return response.nodeId;
-}
-
-async function publishIntentTree(api: AdminApi): Promise<number> {
-  return postApi<number>(
-    api.context,
-    "/api/admin/assistant/intent-tree/publish",
-    undefined,
-    api.token,
-  );
 }
 
 async function setAssistantBindings(api: AdminApi, knowledgeBaseIds: string[]) {
@@ -992,11 +969,9 @@ test.describe("@mixed-dialogue long realistic mixed scenarios", () => {
     const mixedScenario = await createMixedScenarioRun(e2eRunId, runSuffix);
     const { profile } = mixedScenario;
     const adminApi = await createAdminApi();
-    let originalActiveVersion: number | null = null;
     let originalBindings: string[] = [];
     let originalAllowedTools: string[] = [];
     let baselineCaptured = false;
-    const generatedVersions: number[] = [];
     const generatedKnowledgeBaseIds: string[] = [];
     let groupAContext: BrowserContext | null = null;
     let groupBContext: BrowserContext | null = null;
@@ -1036,12 +1011,7 @@ test.describe("@mixed-dialogue long realistic mixed scenarios", () => {
     try {
       await deleteGeneratedKnowledgeBases(adminApi);
       await deleteGeneratedMcpServers(users.admin);
-      await cleanupStaleGeneratedIntentArtifacts(
-        SYSTEM_ASSISTANT_ID,
-        INTENT_PREFIX,
-      );
-      const originalTree = await readIntentTree(adminApi);
-      originalActiveVersion = originalTree.activeVersion ?? null;
+      await cleanupGeneratedIntentArtifacts(SYSTEM_ASSISTANT_ID, INTENT_PREFIX);
       originalBindings = await readAssistantBindings(adminApi);
       originalAllowedTools = (
         await readAssistantAllowedTools(SYSTEM_ASSISTANT_ID)
@@ -1248,13 +1218,16 @@ test.describe("@mixed-dialogue long realistic mixed scenarios", () => {
         enabled: true,
         sortOrder: 0,
       });
-      const activeVersion = await publishIntentTree(adminApi);
-      generatedVersions.push(activeVersion);
-      const activeRuntime = await readActiveIntentRuntimeEvidence(
+      // The current tree needs no publish step: the nodes created above are already live.
+      const activeRuntime = await readCurrentIntentRuntimeEvidence(
         SYSTEM_ASSISTANT_ID,
       );
-      expect(activeRuntime.activeVersion).toBe(activeVersion);
-      await testInfo.attach("mixed-active-intent-runtime-evidence", {
+      expect(
+        activeRuntime.nodes.filter((node) =>
+          node.name.startsWith(`${INTENT_PREFIX}${runSuffix}`),
+        ).length,
+      ).toBeGreaterThan(0);
+      await testInfo.attach("mixed-current-intent-runtime-evidence", {
         body: JSON.stringify(activeRuntime, null, 2),
         contentType: "application/json",
       });
@@ -1488,12 +1461,19 @@ test.describe("@mixed-dialogue long realistic mixed scenarios", () => {
         [groupAProject, groupAOwnerCurrent, groupACurrentRoom],
       );
 
-      await setActiveIntentVersion(SYSTEM_ASSISTANT_ID, null);
-      const noIntentRuntime = await readActiveIntentRuntimeEvidence(
+      // Removing this run's nodes is now how the assistant returns to a no-intent tree.
+      await cleanupGeneratedIntentArtifacts(
+        SYSTEM_ASSISTANT_ID,
+        INTENT_PREFIX + runSuffix,
+      );
+      const noIntentRuntime = await readCurrentIntentRuntimeEvidence(
         SYSTEM_ASSISTANT_ID,
       );
-      expect(noIntentRuntime.activeVersion).toBeNull();
-      expect(noIntentRuntime.nodes).toEqual([]);
+      expect(
+        noIntentRuntime.nodes.filter((node) =>
+          node.name.startsWith(`${INTENT_PREFIX}${runSuffix}`),
+        ),
+      ).toEqual([]);
       await testInfo.attach("mixed-no-intent-runtime-evidence", {
         body: JSON.stringify(noIntentRuntime, null, 2),
         contentType: "application/json",
@@ -1841,19 +1821,9 @@ test.describe("@mixed-dialogue long realistic mixed scenarios", () => {
         await cleanupGeneratedIntentArtifacts(
           SYSTEM_ASSISTANT_ID,
           INTENT_PREFIX + runSuffix,
-          generatedVersions,
-          originalActiveVersion,
         ).catch((error: unknown) => {
           errors.push(
             `intent cleanup: ${error instanceof Error ? error.message : String(error)}`,
-          );
-        });
-        await setActiveIntentVersion(
-          SYSTEM_ASSISTANT_ID,
-          originalActiveVersion,
-        ).catch((error: unknown) => {
-          errors.push(
-            `restore active intent version: ${error instanceof Error ? error.message : String(error)}`,
           );
         });
         await setAssistantBindings(adminApi, originalBindings).catch(

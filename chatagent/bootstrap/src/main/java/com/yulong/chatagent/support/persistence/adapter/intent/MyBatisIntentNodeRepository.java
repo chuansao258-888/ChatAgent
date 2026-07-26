@@ -8,7 +8,7 @@ import org.springframework.stereotype.Repository;
 import java.util.List;
 
 /**
- * MyBatis-backed repository for intent tree nodes.
+ * MyBatis-backed repository for the single current intent tree.
  */
 @Repository
 public class MyBatisIntentNodeRepository implements IntentNodeRepository {
@@ -20,8 +20,8 @@ public class MyBatisIntentNodeRepository implements IntentNodeRepository {
     }
 
     @Override
-    public List<IntentNodeDTO> findByAgentIdAndVersion(String agentId, int version) {
-        return intentNodeMapper.selectByAgentIdAndVersion(agentId, version);
+    public List<IntentNodeDTO> findByAgentId(String agentId) {
+        return intentNodeMapper.selectByAgentId(agentId);
     }
 
     @Override
@@ -35,14 +35,6 @@ public class MyBatisIntentNodeRepository implements IntentNodeRepository {
     }
 
     @Override
-    public boolean saveAll(List<IntentNodeDTO> intentNodes) {
-        if (intentNodes == null || intentNodes.isEmpty()) {
-            return true;
-        }
-        return intentNodeMapper.batchInsert(intentNodes) == intentNodes.size();
-    }
-
-    @Override
     public boolean update(IntentNodeDTO intentNode) {
         return intentNodeMapper.updateById(intentNode) > 0;
     }
@@ -53,15 +45,5 @@ public class MyBatisIntentNodeRepository implements IntentNodeRepository {
             return true;
         }
         return intentNodeMapper.deleteByIds(ids) >= 0;
-    }
-
-    @Override
-    public List<Integer> findPublishedVersions(String agentId) {
-        return intentNodeMapper.selectPublishedVersionsByAgentId(agentId);
-    }
-
-    @Override
-    public Integer findMaxVersion(String agentId) {
-        return intentNodeMapper.selectMaxVersionByAgentId(agentId);
     }
 }

@@ -36,12 +36,45 @@ class CleanSchemaFlywayIntegrationTest {
         JdbcTemplate jdbc = new JdbcTemplate(dataSource);
 
         assertThat(result.success).isTrue();
-        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("40");
+        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("41");
         assertThat(tableExists(jdbc, "chat_message")).isTrue();
         assertThat(tableExists(jdbc, "t_mq_outbox")).isTrue();
         assertThat(tableExists(jdbc, "knowledge_enrichment_draft")).isTrue();
         assertThat(statusConstraint(jdbc))
                 .contains("SUCCESS", "PARTIAL", "BLOCKED", "ERROR");
+
+        // V41 collapses the intent tree to a single current state.
+        assertThat(columnExists(jdbc, "agent", "active_intent_version")).isFalse();
+        assertThat(columnExists(jdbc, "intent_node", "version")).isFalse();
+        assertThat(columnExists(jdbc, "intent_node", "status")).isFalse();
+        assertThat(columnExists(jdbc, "intent_node", "aliases")).isTrue();
+        assertThat(columnExists(jdbc, "intent_node", "negative_examples")).isTrue();
+        assertThat(indexExists(jdbc, "idx_intent_node_agent_version")).isFalse();
+        assertThat(indexExists(jdbc, "idx_intent_node_agent_sort")).isTrue();
+    }
+
+    private static boolean columnExists(JdbcTemplate jdbc, String tableName, String columnName) {
+        Boolean exists = jdbc.queryForObject(
+                """
+                SELECT EXISTS (
+                    SELECT 1 FROM information_schema.columns
+                     WHERE table_schema = 'public'
+                       AND table_name = ?
+                       AND column_name = ?
+                )
+                """,
+                Boolean.class,
+                tableName,
+                columnName);
+        return Boolean.TRUE.equals(exists);
+    }
+
+    private static boolean indexExists(JdbcTemplate jdbc, String indexName) {
+        Boolean exists = jdbc.queryForObject(
+                "SELECT to_regclass('public.' || ?) IS NOT NULL",
+                Boolean.class,
+                indexName);
+        return Boolean.TRUE.equals(exists);
     }
 
     private static boolean tableExists(JdbcTemplate jdbc, String tableName) {

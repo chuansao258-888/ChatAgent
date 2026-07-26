@@ -38,7 +38,6 @@ export interface SetAssistantKnowledgeBasesRequest {
 }
 
 export type IntentNodeLevel = "DOMAIN" | "CATEGORY" | "TOPIC";
-export type IntentNodeStatus = "DRAFT" | "PUBLISHED";
 export type IntentKind = "KB" | "TOOL" | "SYSTEM" | "CLARIFY";
 export type ScopePolicy = "STRICT" | "FALLBACK_ALLOWED";
 export type ToolType = "FIXED" | "OPTIONAL";
@@ -53,20 +52,15 @@ export interface GetOptionalToolsResponse {
   tools: ToolVO[];
 }
 
-export interface IntentVersionVO {
-  version: number;
-  active: boolean;
-}
-
 export interface IntentNodeVO {
   id: string;
   parentId?: string | null;
-  version: number;
-  status: IntentNodeStatus;
   nodeLevel: IntentNodeLevel;
   name: string;
   description?: string | null;
+  aliases: string[];
   examples: string[];
+  negativeExamples: string[];
   intentKind?: IntentKind | null;
   scopePolicy?: ScopePolicy | null;
   allowedTools: string[];
@@ -77,8 +71,6 @@ export interface IntentNodeVO {
 }
 
 export interface GetIntentTreeResponse {
-  activeVersion?: number | null;
-  versions: IntentVersionVO[];
   nodes: IntentNodeVO[];
 }
 
@@ -91,7 +83,9 @@ export interface CreateIntentNodeRequest {
   nodeLevel: IntentNodeLevel;
   name: string;
   description?: string;
+  aliases?: string[];
   examples?: string[];
+  negativeExamples?: string[];
   intentKind?: IntentKind;
   scopePolicy?: ScopePolicy;
   allowedTools?: string[];
@@ -105,7 +99,9 @@ export interface UpdateIntentNodeRequest {
   nodeLevel?: IntentNodeLevel;
   name?: string;
   description?: string | null;
+  aliases?: string[];
   examples?: string[];
+  negativeExamples?: string[];
   intentKind?: IntentKind;
   scopePolicy?: ScopePolicy;
   allowedTools?: string[];

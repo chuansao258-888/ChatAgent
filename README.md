@@ -464,7 +464,7 @@ refresh token is managed by an HttpOnly cookie.
 | Assistant templates | `GET/POST/PATCH/DELETE /api/admin/assistant/templates` | Admin, template fields |
 | Intent tree | `GET /api/admin/assistant/intent-tree` | Admin |
 | Intent tree | `POST/PATCH/DELETE /api/admin/assistant/intent-tree/nodes` | Admin, intent-node payload |
-| Intent tree | `POST /api/admin/assistant/intent-tree/publish` | Admin |
+| Intent tree | `PUT /api/admin/assistant/intent-tree/nodes/{nodeId}/knowledge-bases` | Admin, `knowledgeBaseIds` |
 | MCP servers | `GET/POST/PATCH/DELETE /api/admin/mcp-servers` | Admin, `slug`, `name`, `protocol`, `authType`, `endpointUrl`, `credentials` |
 | MCP servers | `POST /api/admin/mcp-servers/{serverId}/test` | Admin |
 | MCP servers | `POST /api/admin/mcp-servers/{serverId}/sync` | Admin |

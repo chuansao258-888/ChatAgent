@@ -21,7 +21,7 @@ class IntentCandidateGeneratorTest {
         leave.setExamples(List.of("annual leave allowance", "book vacation"));
         IntentNodeDTO expense = node("expense", "Travel Expense", null, IntentKind.KB, 1);
 
-        List<IntentCandidate> ranked = generator.generate(snapshot(hr, leave, expense),
+        List<IntentCandidate> ranked = generator.generate(tree(hr, leave, expense),
                 "what is my annual leave allowance");
 
         assertThat(ranked.get(0).node().getId()).isEqualTo("leave");
@@ -35,7 +35,7 @@ class IntentCandidateGeneratorTest {
         IntentNodeDTO later = node("b", "Operations Beta", null, IntentKind.KB, 20);
         IntentNodeDTO earlier = node("a", "Operations Alpha", null, IntentKind.KB, 10);
 
-        List<IntentCandidate> ranked = generator.generate(snapshot(later, earlier), "operations");
+        List<IntentCandidate> ranked = generator.generate(tree(later, earlier), "operations");
 
         assertThat(ranked).extracting(candidate -> candidate.node().getId())
                 .containsExactly("a", "b");
@@ -49,7 +49,7 @@ class IntentCandidateGeneratorTest {
         relevant.setExamples(List.of("reset my password", "cannot sign in"));
 
         List<IntentCandidate> ranked = generator.generate(
-                snapshot(irrelevant1, irrelevant2, relevant), "reset my password");
+                tree(irrelevant1, irrelevant2, relevant), "reset my password");
 
         assertThat(ranked.get(0).node().getId()).isEqualTo("z");
         assertThat(ranked.get(0).exactExampleMatch()).isTrue();
@@ -62,7 +62,7 @@ class IntentCandidateGeneratorTest {
         first.setExamples(List.of("time off", "annual vacation"));
         second.setExamples(List.of("time off", "sick absence"));
 
-        List<IntentCandidate> candidates = generator.generate(snapshot(first, second), "time off");
+        List<IntentCandidate> candidates = generator.generate(tree(first, second), "time off");
 
         assertThat(candidates.stream()
                 .filter(candidate -> candidate.exactNameMatch() || candidate.exactExampleMatch()))
@@ -72,7 +72,7 @@ class IntentCandidateGeneratorTest {
     @Test
     void shouldKeepZeroScoreCandidatesForBoundedSemanticClassification() {
         List<IntentCandidate> candidates = generator.generate(
-                snapshot(node("leave", "Annual Leave", null, IntentKind.KB, 1)),
+                tree(node("leave", "Annual Leave", null, IntentKind.KB, 1)),
                 "completely unrelated wording");
 
         assertThat(candidates).hasSize(1);
@@ -85,7 +85,7 @@ class IntentCandidateGeneratorTest {
                 .intentKind(kind).enabled(true).sortOrder(sortOrder).build();
     }
 
-    private IntentTreeSnapshot snapshot(IntentNodeDTO... nodes) {
-        return new IntentTreeSnapshot("agent", 1, List.of(nodes), Map.of());
+    private CurrentIntentTree tree(IntentNodeDTO... nodes) {
+        return new CurrentIntentTree("agent", List.of(nodes), Map.of());
     }
 }

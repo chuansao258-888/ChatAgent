@@ -18,6 +18,8 @@ import com.yulong.chatagent.support.dto.McpToolReferenceDTO;
 import com.yulong.chatagent.support.enums.McpReferenceType;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.util.StringUtils;
 
 import java.time.LocalDateTime;
@@ -157,9 +159,25 @@ class McpServerDeleteHandler {
             }
         }
 
-        for (String agentId : affectedAgentIds) {
-            intentTreeCacheManager.refreshActiveSnapshot(agentId);
+        // Evict after commit: a reader that repopulates the cache mid-transaction would
+        // otherwise pin pre-delete tool references until the TTL elapses.
+        evictCurrentTreesAfterCommit(List.copyOf(affectedAgentIds));
+    }
+
+    private void evictCurrentTreesAfterCommit(List<String> agentIds) {
+        if (agentIds.isEmpty()) {
+            return;
         }
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            agentIds.forEach(intentTreeCacheManager::evictCurrentTree);
+            return;
+        }
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                agentIds.forEach(intentTreeCacheManager::evictCurrentTree);
+            }
+        });
     }
 
     private boolean shouldDeleteIntentNodeAfterCleanup(IntentNodeDTO node,

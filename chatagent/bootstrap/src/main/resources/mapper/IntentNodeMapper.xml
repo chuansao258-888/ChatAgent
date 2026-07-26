@@ -8,12 +8,14 @@
         <id property="id" column="id" jdbcType="VARCHAR"/>
         <result property="agentId" column="agent_id" jdbcType="VARCHAR"/>
         <result property="parentId" column="parent_id" jdbcType="VARCHAR"/>
-        <result property="version" column="version" jdbcType="INTEGER"/>
-        <result property="status" column="status" jdbcType="VARCHAR"/>
         <result property="nodeLevel" column="node_level" jdbcType="VARCHAR"/>
         <result property="name" column="name" jdbcType="VARCHAR"/>
         <result property="description" column="description" jdbcType="VARCHAR"/>
+        <result property="aliases" column="aliases" jdbcType="VARCHAR"
+                typeHandler="com.yulong.chatagent.support.persistence.typehandler.JsonStringListTypeHandler"/>
         <result property="examples" column="examples" jdbcType="VARCHAR"
+                typeHandler="com.yulong.chatagent.support.persistence.typehandler.JsonStringListTypeHandler"/>
+        <result property="negativeExamples" column="negative_examples" jdbcType="VARCHAR"
                 typeHandler="com.yulong.chatagent.support.persistence.typehandler.JsonStringListTypeHandler"/>
         <result property="intentKind" column="intent_kind" jdbcType="VARCHAR"/>
         <result property="scopePolicy" column="scope_policy" jdbcType="VARCHAR"/>
@@ -30,12 +32,12 @@
         id,
         agent_id,
         parent_id,
-        version,
-        status,
         node_level,
         name,
         description,
+        aliases::text AS aliases,
         examples::text AS examples,
+        negative_examples::text AS negative_examples,
         intent_kind,
         scope_policy,
         allowed_tools::text AS allowed_tools,
@@ -51,12 +53,12 @@
             id,
             agent_id,
             parent_id,
-            version,
-            status,
             node_level,
             name,
             description,
+            aliases,
             examples,
+            negative_examples,
             intent_kind,
             scope_policy,
             allowed_tools,
@@ -69,12 +71,12 @@
             CAST(#{id} AS uuid),
             CAST(#{agentId} AS uuid),
             CAST(NULLIF(#{parentId}, '') AS uuid),
-            #{version},
-            #{status},
             #{nodeLevel},
             #{name},
             #{description},
+            CAST(#{aliases, typeHandler=com.yulong.chatagent.support.persistence.typehandler.JsonStringListTypeHandler} AS jsonb),
             CAST(#{examples, typeHandler=com.yulong.chatagent.support.persistence.typehandler.JsonStringListTypeHandler} AS jsonb),
+            CAST(#{negativeExamples, typeHandler=com.yulong.chatagent.support.persistence.typehandler.JsonStringListTypeHandler} AS jsonb),
             #{intentKind},
             #{scopePolicy},
             CAST(#{allowedTools, typeHandler=com.yulong.chatagent.support.persistence.typehandler.JsonStringListTypeHandler} AS jsonb),
@@ -86,55 +88,11 @@
         )
     </insert>
 
-    <insert id="batchInsert">
-        INSERT INTO intent_node (
-            id,
-            agent_id,
-            parent_id,
-            version,
-            status,
-            node_level,
-            name,
-            description,
-            examples,
-            intent_kind,
-            scope_policy,
-            allowed_tools,
-            system_prompt_override,
-            enabled,
-            sort_order,
-            created_at,
-            updated_at
-        ) VALUES
-        <foreach collection="intentNodes" item="item" separator=",">
-            (
-                CAST(#{item.id} AS uuid),
-                CAST(#{item.agentId} AS uuid),
-                CAST(NULLIF(#{item.parentId}, '') AS uuid),
-                #{item.version},
-                #{item.status},
-                #{item.nodeLevel},
-                #{item.name},
-                #{item.description},
-                CAST(#{item.examples, typeHandler=com.yulong.chatagent.support.persistence.typehandler.JsonStringListTypeHandler} AS jsonb),
-                #{item.intentKind},
-                #{item.scopePolicy},
-                CAST(#{item.allowedTools, typeHandler=com.yulong.chatagent.support.persistence.typehandler.JsonStringListTypeHandler} AS jsonb),
-                #{item.systemPromptOverride},
-                #{item.enabled},
-                #{item.sortOrder},
-                #{item.createdAt},
-                #{item.updatedAt}
-            )
-        </foreach>
-    </insert>
-
-    <select id="selectByAgentIdAndVersion" resultMap="BaseResultMap">
+    <select id="selectByAgentId" resultMap="BaseResultMap">
         SELECT
         <include refid="BaseSelectColumns"/>
         FROM intent_node
         WHERE agent_id = CAST(#{agentId} AS uuid)
-          AND version = #{version}
         ORDER BY sort_order ASC, created_at ASC
     </select>
 
@@ -148,12 +106,12 @@
     <update id="updateById" parameterType="com.yulong.chatagent.support.dto.IntentNodeDTO">
         UPDATE intent_node
         SET parent_id = CAST(NULLIF(#{parentId}, '') AS uuid),
-            version = #{version},
-            status = #{status},
             node_level = #{nodeLevel},
             name = #{name},
             description = #{description},
+            aliases = CAST(#{aliases, typeHandler=com.yulong.chatagent.support.persistence.typehandler.JsonStringListTypeHandler} AS jsonb),
             examples = CAST(#{examples, typeHandler=com.yulong.chatagent.support.persistence.typehandler.JsonStringListTypeHandler} AS jsonb),
+            negative_examples = CAST(#{negativeExamples, typeHandler=com.yulong.chatagent.support.persistence.typehandler.JsonStringListTypeHandler} AS jsonb),
             intent_kind = #{intentKind},
             scope_policy = #{scopePolicy},
             allowed_tools = CAST(#{allowedTools, typeHandler=com.yulong.chatagent.support.persistence.typehandler.JsonStringListTypeHandler} AS jsonb),
@@ -171,19 +129,4 @@
             CAST(#{id} AS uuid)
         </foreach>
     </delete>
-
-    <select id="selectPublishedVersionsByAgentId" resultType="java.lang.Integer">
-        SELECT DISTINCT version
-        FROM intent_node
-        WHERE agent_id = CAST(#{agentId} AS uuid)
-          AND status = 'PUBLISHED'
-          AND version &gt; 0
-        ORDER BY version DESC
-    </select>
-
-    <select id="selectMaxVersionByAgentId" resultType="java.lang.Integer">
-        SELECT COALESCE(MAX(version), 0)
-        FROM intent_node
-        WHERE agent_id = CAST(#{agentId} AS uuid)
-    </select>
 </mapper>

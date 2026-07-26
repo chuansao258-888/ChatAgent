@@ -12,36 +12,36 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
-/** Produces a content-free quality and auto-route eligibility report for one tree snapshot. */
+/** Produces a content-free quality and auto-route eligibility report for one tree tree. */
 @Component
 public class IntentTreeQualityValidator {
 
-    public IntentTreeQualityReport validate(IntentTreeSnapshot snapshot, int minimumReviewedExamples) {
-        if (snapshot == null || snapshot.isEmpty()) {
+    public IntentTreeQualityReport validate(CurrentIntentTree tree, int minimumReviewedExamples) {
+        if (tree == null || tree.isEmpty()) {
             return new IntentTreeQualityReport(List.of(), Set.of());
         }
         int minimumExamples = Math.max(minimumReviewedExamples, 0);
         List<QualityFinding> findings = new ArrayList<>();
         Set<String> eligible = new LinkedHashSet<>();
-        for (IntentNodeDTO node : routableNodes(snapshot)) {
+        for (IntentNodeDTO node : routableNodes(tree)) {
             if (StringUtils.hasText(node.getId())) {
                 eligible.add(node.getId());
             }
         }
-        checkDuplicateSiblingNames(snapshot, findings, eligible);
-        checkLeafDescriptions(snapshot, minimumExamples, findings, eligible);
-        checkDuplicateExamples(snapshot, findings, eligible);
+        checkDuplicateSiblingNames(tree,findings, eligible);
+        checkLeafDescriptions(tree,minimumExamples, findings, eligible);
+        checkDuplicateExamples(tree,findings, eligible);
         return new IntentTreeQualityReport(findings, eligible);
     }
 
-    public IntentTreeQualityReport validate(IntentTreeSnapshot snapshot) {
-        return validate(snapshot, 2);
+    public IntentTreeQualityReport validate(CurrentIntentTree tree) {
+        return validate(tree,2);
     }
 
-    private void checkDuplicateSiblingNames(IntentTreeSnapshot snapshot,
+    private void checkDuplicateSiblingNames(CurrentIntentTree tree,
                                             List<QualityFinding> findings,
                                             Set<String> eligible) {
-        for (List<IntentNodeDTO> siblings : groupByParent(snapshot).values()) {
+        for (List<IntentNodeDTO> siblings : groupByParent(tree).values()) {
             Map<String, List<String>> idsByName = new HashMap<>();
             for (IntentNodeDTO node : siblings) {
                 if (StringUtils.hasText(node.getName()) && StringUtils.hasText(node.getId())) {
@@ -56,11 +56,11 @@ public class IntentTreeQualityValidator {
         }
     }
 
-    private void checkLeafDescriptions(IntentTreeSnapshot snapshot,
+    private void checkLeafDescriptions(CurrentIntentTree tree,
                                        int minimumExamples,
                                        List<QualityFinding> findings,
                                        Set<String> eligible) {
-        for (IntentNodeDTO node : routableNodes(snapshot)) {
+        for (IntentNodeDTO node : routableNodes(tree)) {
             List<String> codes = new ArrayList<>();
             if (!StringUtils.hasText(node.getDescription())) {
                 codes.add("blank_leaf_description");
@@ -81,10 +81,10 @@ public class IntentTreeQualityValidator {
         }
     }
 
-    private void checkDuplicateExamples(IntentTreeSnapshot snapshot,
+    private void checkDuplicateExamples(CurrentIntentTree tree,
                                         List<QualityFinding> findings,
                                         Set<String> eligible) {
-        for (List<IntentNodeDTO> siblings : groupByParent(snapshot).values()) {
+        for (List<IntentNodeDTO> siblings : groupByParent(tree).values()) {
             Map<String, Set<String>> ownersByExample = new HashMap<>();
             for (IntentNodeDTO node : siblings) {
                 if (!StringUtils.hasText(node.getId()) || node.getExamples() == null) {
@@ -106,17 +106,17 @@ public class IntentTreeQualityValidator {
         }
     }
 
-    private List<IntentNodeDTO> routableNodes(IntentTreeSnapshot snapshot) {
-        return snapshot.getNodes().stream()
+    private List<IntentNodeDTO> routableNodes(CurrentIntentTree tree) {
+        return tree.getNodes().stream()
                 .filter(node -> node != null && StringUtils.hasText(node.getId()))
                 .filter(node -> !Boolean.FALSE.equals(node.getEnabled()))
-                .filter(node -> node.getIntentKind() != null || snapshot.childrenOf(node.getId()).isEmpty())
+                .filter(node -> node.getIntentKind() != null || tree.childrenOf(node.getId()).isEmpty())
                 .toList();
     }
 
-    private Map<String, List<IntentNodeDTO>> groupByParent(IntentTreeSnapshot snapshot) {
+    private Map<String, List<IntentNodeDTO>> groupByParent(CurrentIntentTree tree) {
         Map<String, List<IntentNodeDTO>> groups = new HashMap<>();
-        for (IntentNodeDTO node : snapshot.getNodes()) {
+        for (IntentNodeDTO node : tree.getNodes()) {
             if (node != null && !Boolean.FALSE.equals(node.getEnabled())) {
                 groups.computeIfAbsent(node.getParentId() == null ? "__root__" : node.getParentId(),
                         ignored -> new ArrayList<>()).add(node);

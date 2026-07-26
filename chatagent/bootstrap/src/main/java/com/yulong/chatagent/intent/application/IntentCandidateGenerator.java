@@ -22,18 +22,18 @@ public class IntentCandidateGenerator {
             "[\\p{Punct}，。！？；：、“”‘’（）()\\[\\]【】]+"
     );
 
-    public List<IntentCandidate> generate(IntentTreeSnapshot snapshot, String query) {
-        if (snapshot == null || snapshot.isEmpty() || !StringUtils.hasText(query)) {
+    public List<IntentCandidate> generate(CurrentIntentTree tree, String query) {
+        if (tree == null || tree.isEmpty() || !StringUtils.hasText(query)) {
             return List.of();
         }
         String normalizedQuery = normalize(query);
         List<IntentCandidate> ranked = new ArrayList<>();
         int encounterOrder = 0;
-        for (IntentNodeDTO node : routableNodes(snapshot)) {
-            ScoreEvidence evidence = score(snapshot, node, normalizedQuery);
+        for (IntentNodeDTO node : routableNodes(tree)) {
+            ScoreEvidence evidence = score(tree,node, normalizedQuery);
             ranked.add(new IntentCandidate(
                     node,
-                    pathLabel(snapshot, node.getId()),
+                    pathLabel(tree,node.getId()),
                     evidence.score(),
                     0.0d,
                     evidence.exactName(),
@@ -63,22 +63,22 @@ public class IntentCandidateGenerator {
         return List.copyOf(candidates.subList(0, Math.min(candidates.size(), maximum)));
     }
 
-    private List<IntentNodeDTO> routableNodes(IntentTreeSnapshot snapshot) {
+    private List<IntentNodeDTO> routableNodes(CurrentIntentTree tree) {
         List<IntentNodeDTO> result = new ArrayList<>();
-        for (IntentNodeDTO node : snapshot.getNodes()) {
+        for (IntentNodeDTO node : tree.getNodes()) {
             if (node == null || Boolean.FALSE.equals(node.getEnabled()) || !StringUtils.hasText(node.getId())) {
                 continue;
             }
-            if (node.getIntentKind() != null || snapshot.childrenOf(node.getId()).isEmpty()) {
+            if (node.getIntentKind() != null || tree.childrenOf(node.getId()).isEmpty()) {
                 result.add(node);
             }
         }
         return result;
     }
 
-    private ScoreEvidence score(IntentTreeSnapshot snapshot, IntentNodeDTO node, String query) {
+    private ScoreEvidence score(CurrentIntentTree tree, IntentNodeDTO node, String query) {
         String name = normalize(node.getName());
-        String path = normalize(pathLabel(snapshot, node.getId()));
+        String path = normalize(pathLabel(tree,node.getId()));
         boolean exactName = StringUtils.hasText(name) && query.equals(name);
         double score = exactName ? 2.0d : 0.0d;
         List<String> reasons = new ArrayList<>();
@@ -180,8 +180,8 @@ public class IntentCandidateGenerator {
                 .replaceAll(" ").trim().replaceAll("\\s+", " ");
     }
 
-    private String pathLabel(IntentTreeSnapshot snapshot, String nodeId) {
-        return snapshot.pathTo(nodeId).stream()
+    private String pathLabel(CurrentIntentTree tree, String nodeId) {
+        return tree.pathTo(nodeId).stream()
                 .map(IntentNodeDTO::getName)
                 .filter(StringUtils::hasText)
                 .reduce((left, right) -> left + " > " + right)

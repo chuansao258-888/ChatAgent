@@ -32,8 +32,6 @@ public class AgentDTO {
 
     private ChatOptions chatOptions;
 
-    private Integer activeIntentVersion;
-
     private LocalDateTime createdAt;
 
     private LocalDateTime updatedAt;

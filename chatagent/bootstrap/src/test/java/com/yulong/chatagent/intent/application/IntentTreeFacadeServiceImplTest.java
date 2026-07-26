@@ -1,34 +1,46 @@
 package com.yulong.chatagent.intent.application;
 
 import com.yulong.chatagent.agent.application.InternalAssistantService;
+import com.yulong.chatagent.exception.BizException;
 import com.yulong.chatagent.intent.model.IntentKind;
 import com.yulong.chatagent.intent.model.IntentNodeLevel;
-import com.yulong.chatagent.intent.model.IntentNodeStatus;
 import com.yulong.chatagent.intent.model.ScopePolicy;
+import com.yulong.chatagent.intent.model.request.SetIntentNodeKnowledgeBasesRequest;
+import com.yulong.chatagent.intent.model.request.UpsertIntentNodeRequest;
+import com.yulong.chatagent.intent.model.response.GetIntentTreeResponse;
+import com.yulong.chatagent.intent.model.vo.IntentNodeVO;
 import com.yulong.chatagent.intent.port.IntentKnowledgeBaseRepository;
 import com.yulong.chatagent.intent.port.IntentNodeRepository;
 import com.yulong.chatagent.knowledge.port.KnowledgeBaseRepository;
 import com.yulong.chatagent.support.dto.AgentDTO;
 import com.yulong.chatagent.support.dto.IntentKnowledgeBaseDTO;
 import com.yulong.chatagent.support.dto.IntentNodeDTO;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.time.LocalDateTime;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.ArgumentMatchers.anyInt;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
 class IntentTreeFacadeServiceImplTest {
+
+    private static final String ASSISTANT_ID = "assistant-1";
 
     @Mock
     private InternalAssistantService internalAssistantService;
@@ -58,103 +70,219 @@ class IntentTreeFacadeServiceImplTest {
         );
     }
 
-    @Test
-    void shouldPublishDraftSnapshotAndRefreshActiveCache() {
-        AgentDTO assistant = AgentDTO.builder()
-                .id("assistant-1")
-                .activeIntentVersion(2)
-                .build();
-        List<IntentNodeDTO> draftNodes = List.of(
-                IntentNodeDTO.builder()
-                        .id("draft-domain")
-                        .agentId("assistant-1")
-                        .version(0)
-                        .status(IntentNodeStatus.DRAFT)
-                        .nodeLevel(IntentNodeLevel.DOMAIN)
-                        .name("HR")
-                        .enabled(true)
-                        .sortOrder(0)
-                        .createdAt(LocalDateTime.now())
-                        .updatedAt(LocalDateTime.now())
-                        .build(),
-                IntentNodeDTO.builder()
-                        .id("draft-topic")
-                        .agentId("assistant-1")
-                        .parentId("draft-domain")
-                        .version(0)
-                        .status(IntentNodeStatus.DRAFT)
-                        .nodeLevel(IntentNodeLevel.TOPIC)
-                        .name("加班申请")
-                        .intentKind(IntentKind.KB)
-                        .scopePolicy(ScopePolicy.FALLBACK_ALLOWED)
-                        .enabled(true)
-                        .sortOrder(1)
-                        .createdAt(LocalDateTime.now())
-                        .updatedAt(LocalDateTime.now())
-                        .build()
-        );
-        when(internalAssistantService.getRequiredAssistant()).thenReturn(assistant);
-        when(intentNodeRepository.findByAgentIdAndVersion("assistant-1", 0)).thenReturn(draftNodes);
-        when(intentNodeRepository.findMaxVersion("assistant-1")).thenReturn(2);
-        when(intentNodeRepository.saveAll(anyList())).thenReturn(true);
-        when(intentKnowledgeBaseRepository.findByIntentNodeIds(List.of("draft-domain", "draft-topic"))).thenReturn(List.of(
-                IntentKnowledgeBaseDTO.builder()
-                        .id("binding-1")
-                        .intentNodeId("draft-topic")
-                        .knowledgeBaseId("kb-1")
-                        .createdAt(LocalDateTime.now())
-                        .build()
-        ));
-        when(intentKnowledgeBaseRepository.saveAll(anyList())).thenReturn(true);
-        when(internalAssistantService.updateActiveIntentVersion(anyInt())).thenReturn(true);
-
-        Integer response = facadeService.publishIntentTreeSnapshot();
-
-        assertThat(response).isEqualTo(3);
-
-        ArgumentCaptor<List<IntentNodeDTO>> nodeCaptor = ArgumentCaptor.forClass(List.class);
-        verify(intentNodeRepository).saveAll(nodeCaptor.capture());
-        List<IntentNodeDTO> publishedNodes = nodeCaptor.getValue();
-        assertThat(publishedNodes).hasSize(2);
-        assertThat(publishedNodes).allMatch(node -> node.getVersion() == 3);
-        assertThat(publishedNodes).allMatch(node -> node.getStatus() == IntentNodeStatus.PUBLISHED);
-
-        IntentNodeDTO publishedDomain = publishedNodes.stream()
-                .filter(node -> "HR".equals(node.getName()))
-                .findFirst()
-                .orElseThrow();
-        IntentNodeDTO publishedTopic = publishedNodes.stream()
-                .filter(node -> "加班申请".equals(node.getName()))
-                .findFirst()
-                .orElseThrow();
-        assertThat(publishedTopic.getParentId()).isEqualTo(publishedDomain.getId());
-        verify(intentTreeCacheManager).refreshActiveSnapshot("assistant-1");
-        verify(internalAssistantService).updateActiveIntentVersion(3);
+    @AfterEach
+    void clearTransactionSynchronization() {
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.clearSynchronization();
+        }
     }
 
     @Test
-    void shouldSwitchActiveIntentVersionAndRefreshCache() {
-        AgentDTO assistant = AgentDTO.builder()
-                .id("assistant-1")
-                .activeIntentVersion(2)
-                .build();
-        when(internalAssistantService.getRequiredAssistant()).thenReturn(assistant);
-        when(intentNodeRepository.findByAgentIdAndVersion("assistant-1", 5)).thenReturn(List.of(
-                IntentNodeDTO.builder()
-                        .id("published-node")
-                        .agentId("assistant-1")
-                        .version(5)
-                        .status(IntentNodeStatus.PUBLISHED)
-                        .nodeLevel(IntentNodeLevel.TOPIC)
-                        .name("报销制度")
-                        .intentKind(IntentKind.KB)
-                        .build()
+    void shouldReturnCurrentTreeWithAliasesNegativeExamplesAndSystemPromptOverride() {
+        when(internalAssistantService.getRequiredAssistant()).thenReturn(assistant());
+        when(intentNodeRepository.findByAgentId(ASSISTANT_ID)).thenReturn(List.of(
+                domain("domain-1", "订单服务"),
+                kbTopic("topic-1", "domain-1")
         ));
-        when(internalAssistantService.updateActiveIntentVersion(5)).thenReturn(true);
+        when(intentKnowledgeBaseRepository.findByIntentNodeIds(List.of("domain-1", "topic-1")))
+                .thenReturn(List.of(IntentKnowledgeBaseDTO.builder()
+                        .id("binding-1")
+                        .intentNodeId("topic-1")
+                        .knowledgeBaseId("kb-1")
+                        .createdAt(LocalDateTime.now())
+                        .build()));
 
-        facadeService.switchActiveIntentVersion(5);
+        GetIntentTreeResponse response = facadeService.getIntentTree();
 
-        verify(internalAssistantService).updateActiveIntentVersion(5);
-        verify(intentTreeCacheManager).refreshActiveSnapshot("assistant-1");
+        assertThat(response.getNodes()).hasSize(2);
+        IntentNodeVO topic = response.getNodes().stream()
+                .filter(node -> "topic-1".equals(node.getId()))
+                .findFirst()
+                .orElseThrow();
+        assertThat(topic.getAliases()).containsExactly("采购单查询");
+        assertThat(topic.getExamples()).containsExactly("我的采购单到哪了");
+        assertThat(topic.getNegativeExamples()).containsExactly("帮我创建采购单");
+        assertThat(topic.getKnowledgeBaseIds()).containsExactly("kb-1");
+    }
+
+    @Test
+    void shouldPreserveSystemPromptOverrideForSystemTopic() {
+        when(internalAssistantService.getRequiredAssistant()).thenReturn(assistant());
+        when(intentNodeRepository.findByAgentId(ASSISTANT_ID)).thenReturn(List.of(domain("domain-1", "系统")));
+        when(intentNodeRepository.save(any())).thenReturn(true);
+
+        UpsertIntentNodeRequest request = new UpsertIntentNodeRequest();
+        request.setParentId("domain-1");
+        request.setNodeLevel(IntentNodeLevel.CATEGORY);
+        request.setName("系统命令");
+        facadeService.createIntentNode(request);
+
+        // CATEGORY carries no kind, so the override must be dropped rather than stored.
+        ArgumentCaptor<IntentNodeDTO> captor = ArgumentCaptor.forClass(IntentNodeDTO.class);
+        verify(intentNodeRepository).save(captor.capture());
+        assertThat(captor.getValue().getSystemPromptOverride()).isNull();
+        assertThat(captor.getValue().getIntentKind()).isNull();
+    }
+
+    @Test
+    void shouldEvictCurrentTreeOnlyAfterCommit() {
+        when(internalAssistantService.getRequiredAssistant()).thenReturn(assistant());
+        when(intentNodeRepository.findByAgentId(ASSISTANT_ID)).thenReturn(List.of());
+        when(intentNodeRepository.save(any())).thenReturn(true);
+
+        UpsertIntentNodeRequest request = new UpsertIntentNodeRequest();
+        request.setNodeLevel(IntentNodeLevel.DOMAIN);
+        request.setName("订单服务");
+
+        TransactionSynchronizationManager.initSynchronization();
+        facadeService.createIntentNode(request);
+
+        // The write is still in flight: a rollback must not have dropped the cached tree.
+        verify(intentTreeCacheManager, never()).evictCurrentTree(anyString());
+
+        List<TransactionSynchronization> synchronizations =
+                TransactionSynchronizationManager.getSynchronizations();
+        assertThat(synchronizations).hasSize(1);
+        synchronizations.forEach(TransactionSynchronization::afterCommit);
+
+        verify(intentTreeCacheManager).evictCurrentTree(ASSISTANT_ID);
+    }
+
+    @Test
+    void shouldEvictCurrentTreeDirectlyWithoutActiveTransaction() {
+        when(internalAssistantService.getRequiredAssistant()).thenReturn(assistant());
+        when(intentNodeRepository.findByAgentId(ASSISTANT_ID)).thenReturn(List.of());
+        when(intentNodeRepository.save(any())).thenReturn(true);
+
+        UpsertIntentNodeRequest request = new UpsertIntentNodeRequest();
+        request.setNodeLevel(IntentNodeLevel.DOMAIN);
+        request.setName("订单服务");
+        facadeService.createIntentNode(request);
+
+        verify(intentTreeCacheManager).evictCurrentTree(ASSISTANT_ID);
+    }
+
+    @Test
+    void shouldPersistAliasesAndNegativeExamplesOnCreate() {
+        when(internalAssistantService.getRequiredAssistant()).thenReturn(assistant());
+        when(intentNodeRepository.findByAgentId(ASSISTANT_ID)).thenReturn(List.of(domain("domain-1", "订单服务"),
+                category("category-1", "domain-1")));
+        when(intentNodeRepository.save(any())).thenReturn(true);
+
+        UpsertIntentNodeRequest request = new UpsertIntentNodeRequest();
+        request.setParentId("category-1");
+        request.setNodeLevel(IntentNodeLevel.TOPIC);
+        request.setName("采购订单查询");
+        request.setIntentKind(IntentKind.KB);
+        request.setAliases(List.of(" 采购单查询 ", "采购单查询", ""));
+        request.setNegativeExamples(List.of("帮我创建采购单"));
+        facadeService.createIntentNode(request);
+
+        ArgumentCaptor<IntentNodeDTO> captor = ArgumentCaptor.forClass(IntentNodeDTO.class);
+        verify(intentNodeRepository).save(captor.capture());
+        assertThat(captor.getValue().getAliases()).containsExactly("采购单查询");
+        assertThat(captor.getValue().getNegativeExamples()).containsExactly("帮我创建采购单");
+        assertThat(captor.getValue().getScopePolicy()).isEqualTo(ScopePolicy.FALLBACK_ALLOWED);
+    }
+
+    @Test
+    void shouldDeleteWholeSubtreeAndBindings() {
+        when(internalAssistantService.getRequiredAssistant()).thenReturn(assistant());
+        when(intentNodeRepository.findByAgentId(ASSISTANT_ID)).thenReturn(List.of(
+                domain("domain-1", "订单服务"),
+                category("category-1", "domain-1"),
+                kbTopic("topic-1", "category-1")
+        ));
+        when(intentNodeRepository.deleteByIds(anyList())).thenReturn(true);
+
+        facadeService.deleteIntentNode("domain-1");
+
+        ArgumentCaptor<List<String>> captor = ArgumentCaptor.forClass(List.class);
+        verify(intentNodeRepository).deleteByIds(captor.capture());
+        assertThat(captor.getValue()).containsExactlyInAnyOrder("domain-1", "category-1", "topic-1");
+        verify(intentKnowledgeBaseRepository).deleteByIntentNodeIds(anyList());
+    }
+
+    @Test
+    void shouldRejectRootNodeThatIsNotDomain() {
+        when(internalAssistantService.getRequiredAssistant()).thenReturn(assistant());
+        when(intentNodeRepository.findByAgentId(ASSISTANT_ID)).thenReturn(List.of());
+
+        UpsertIntentNodeRequest request = new UpsertIntentNodeRequest();
+        request.setNodeLevel(IntentNodeLevel.TOPIC);
+        request.setName("孤立节点");
+
+        assertThatThrownBy(() -> facadeService.createIntentNode(request))
+                .isInstanceOf(BizException.class)
+                .hasMessageContaining("DOMAIN");
+        verify(intentTreeCacheManager, never()).evictCurrentTree(anyString());
+    }
+
+    @Test
+    void shouldRejectBindingInactiveKnowledgeBase() {
+        when(internalAssistantService.getRequiredAssistant()).thenReturn(assistant());
+        when(intentNodeRepository.findByAgentId(ASSISTANT_ID))
+                .thenReturn(List.of(kbTopic("topic-1", null)));
+        when(knowledgeBaseRepository.filterActiveIds(List.of("kb-1", "kb-missing")))
+                .thenReturn(List.of("kb-1"));
+
+        SetIntentNodeKnowledgeBasesRequest request = new SetIntentNodeKnowledgeBasesRequest();
+        request.setKnowledgeBaseIds(List.of("kb-1", "kb-missing"));
+
+        assertThatThrownBy(() -> facadeService.setIntentNodeKnowledgeBases("topic-1", request))
+                .isInstanceOf(BizException.class)
+                .hasMessageContaining("ACTIVE");
+        verify(intentTreeCacheManager, never()).evictCurrentTree(anyString());
+    }
+
+    private AgentDTO assistant() {
+        return AgentDTO.builder().id(ASSISTANT_ID).build();
+    }
+
+    private IntentNodeDTO domain(String id, String name) {
+        return IntentNodeDTO.builder()
+                .id(id)
+                .agentId(ASSISTANT_ID)
+                .nodeLevel(IntentNodeLevel.DOMAIN)
+                .name(name)
+                .enabled(true)
+                .sortOrder(0)
+                .createdAt(LocalDateTime.now())
+                .updatedAt(LocalDateTime.now())
+                .build();
+    }
+
+    private IntentNodeDTO category(String id, String parentId) {
+        return IntentNodeDTO.builder()
+                .id(id)
+                .agentId(ASSISTANT_ID)
+                .parentId(parentId)
+                .nodeLevel(IntentNodeLevel.CATEGORY)
+                .name("订单查询")
+                .enabled(true)
+                .sortOrder(0)
+                .createdAt(LocalDateTime.now())
+                .updatedAt(LocalDateTime.now())
+                .build();
+    }
+
+    private IntentNodeDTO kbTopic(String id, String parentId) {
+        return IntentNodeDTO.builder()
+                .id(id)
+                .agentId(ASSISTANT_ID)
+                .parentId(parentId)
+                .nodeLevel(IntentNodeLevel.TOPIC)
+                .name("采购订单查询")
+                .description("采购订单状态与流程")
+                .aliases(List.of("采购单查询"))
+                .examples(List.of("我的采购单到哪了"))
+                .negativeExamples(List.of("帮我创建采购单"))
+                .intentKind(IntentKind.KB)
+                .scopePolicy(ScopePolicy.FALLBACK_ALLOWED)
+                .enabled(true)
+                .sortOrder(1)
+                .createdAt(LocalDateTime.now())
+                .updatedAt(LocalDateTime.now())
+                .build();
     }
 }

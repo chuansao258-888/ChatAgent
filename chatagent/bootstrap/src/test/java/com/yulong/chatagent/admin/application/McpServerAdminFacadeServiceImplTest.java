@@ -12,7 +12,6 @@ import com.yulong.chatagent.exception.ClientException;
 import com.yulong.chatagent.intent.application.IntentTreeCacheManager;
 import com.yulong.chatagent.intent.model.IntentKind;
 import com.yulong.chatagent.intent.model.IntentNodeLevel;
-import com.yulong.chatagent.intent.model.IntentNodeStatus;
 import com.yulong.chatagent.intent.port.IntentKnowledgeBaseRepository;
 import com.yulong.chatagent.intent.port.IntentNodeRepository;
 import com.yulong.chatagent.mcp.application.McpCatalogSyncService;
@@ -314,7 +313,7 @@ class McpServerAdminFacadeServiceImplTest {
         assertThat(response.getUnresolvedReferenceCount()).isZero();
         verify(intentKnowledgeBaseRepository).deleteByIntentNodeIds(List.of("intent-1"));
         verify(intentNodeRepository).deleteByIds(List.of("intent-1"));
-        verify(intentTreeCacheManager).refreshActiveSnapshot("agent-1");
+        verify(intentTreeCacheManager).evictCurrentTree("agent-1");
         verify(mcpAlertService, never()).raiseUnresolvedReference(anyString(), anyString(), any(Integer.class), any());
     }
 
@@ -341,7 +340,7 @@ class McpServerAdminFacadeServiceImplTest {
         verify(intentNodeRepository).update(intentNodeCaptor.capture());
         assertThat(intentNodeCaptor.getValue().getAllowedTools()).containsExactly("mcp_bing_search");
         verify(intentNodeRepository, never()).deleteByIds(List.of("intent-2"));
-        verify(intentTreeCacheManager).refreshActiveSnapshot("agent-1");
+        verify(intentTreeCacheManager).evictCurrentTree("agent-1");
         verify(mcpAlertService, never()).raiseUnresolvedReference(anyString(), anyString(), any(Integer.class), any());
     }
 
@@ -374,8 +373,6 @@ class McpServerAdminFacadeServiceImplTest {
         return IntentNodeDTO.builder()
                 .id(id)
                 .agentId("agent-1")
-                .version(0)
-                .status(IntentNodeStatus.DRAFT)
                 .nodeLevel(IntentNodeLevel.TOPIC)
                 .name("Tool intent")
                 .intentKind(IntentKind.TOOL)

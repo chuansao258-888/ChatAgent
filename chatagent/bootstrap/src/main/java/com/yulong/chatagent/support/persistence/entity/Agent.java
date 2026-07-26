@@ -29,8 +29,6 @@ public class Agent {
     // JSON String
     private String chatOptions;
 
-    private Integer activeIntentVersion;
-
     private LocalDateTime createdAt;
 
     private LocalDateTime updatedAt;

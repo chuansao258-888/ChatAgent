@@ -73,32 +73,32 @@ public class IntentNodeRouteBinder {
         this.kbInheritanceEnabled = kbInheritanceEnabled;
     }
 
-    public Result bind(String agentId, TurnTaskPlan plan, IntentTreeSnapshot snapshot) {
+    public Result bind(String agentId, TurnTaskPlan plan, CurrentIntentTree tree) {
         if (plan == null || plan.tasks().isEmpty()) {
             return Result.failure(RouteBindingFailure.MALFORMED);
         }
         List<String> defaultKbIds = resolveDefaultKnowledgeBases(agentId);
-        if (snapshot == null || snapshot.isEmpty()) {
+        if (tree == null || tree.isEmpty()) {
             return new Result(bindWithoutTree(plan, defaultKbIds), RouteBindingFailure.NONE);
         }
 
         IntentPolicyProfile profile = profileLoader.loadConfigured();
         IntentTreeQualityValidator.IntentTreeQualityReport quality =
-                qualityValidator.validate(snapshot, profile.minimumReviewedExamples());
+                qualityValidator.validate(tree, profile.minimumReviewedExamples());
         Map<String, List<IntentCandidate>> unresolved = new LinkedHashMap<>();
         Map<String, IntentNodeBinding> bindings = new HashMap<>();
         for (TurnTask task : plan.tasks()) {
             List<IntentCandidate> candidates = compatibleCandidates(
                     task,
                     candidateGenerator.limit(
-                            candidateGenerator.generate(snapshot, task.objective()),
+                            candidateGenerator.generate(tree, task.objective()),
                             profile.maxClassifierCandidates()));
             IntentCandidate exact = candidates.stream()
                     .filter(candidate -> quality.isAutoRouteEligible(candidate.node().getId()))
                     .filter(candidate -> candidate.exactNameMatch() || candidate.exactExampleMatch())
                     .findFirst().orElse(null);
             if (exact != null) {
-                bindings.put(task.taskId(), matchedBinding(snapshot, exact.node().getId()));
+                bindings.put(task.taskId(), matchedBinding(tree, exact.node().getId()));
             } else if (candidates.isEmpty()) {
                 bindings.put(task.taskId(), unmatchedBinding(task, defaultKbIds));
             } else {
@@ -116,7 +116,7 @@ public class IntentNodeRouteBinder {
                 String nodeId = classified.nodeIds().get(entry.getKey());
                 bindings.put(entry.getKey(), nodeId == null
                         ? unmatchedBinding(findTask(plan, entry.getKey()), defaultKbIds)
-                        : matchedBinding(snapshot, nodeId));
+                        : matchedBinding(tree, nodeId));
             }
         }
         return new Result(applyBindings(plan, bindings), RouteBindingFailure.NONE);
@@ -225,8 +225,8 @@ public class IntentNodeRouteBinder {
         }).toList();
     }
 
-    private IntentNodeBinding matchedBinding(IntentTreeSnapshot snapshot, String nodeId) {
-        List<IntentNodeDTO> path = snapshot.pathTo(nodeId);
+    private IntentNodeBinding matchedBinding(CurrentIntentTree tree, String nodeId) {
+        List<IntentNodeDTO> path = tree.pathTo(nodeId);
         IntentNodeDTO leaf = path.get(path.size() - 1);
         IntentKind kind = effectiveKind(leaf);
         ScopePolicy scope = leaf.getScopePolicy() == null
@@ -239,7 +239,7 @@ public class IntentNodeRouteBinder {
                 nodeId,
                 kind,
                 pathLabel,
-                snapshot.knowledgeBaseIdsForPath(path, kbInheritanceEnabled),
+                tree.knowledgeBaseIdsForPath(path, kbInheritanceEnabled),
                 scope,
                 leaf.getAllowedTools(),
                 leaf.getSystemPromptOverride(),
