@@ -58,7 +58,7 @@ class ConversationTurnPreparationServiceLogTest {
         ConversationTurnPreparationService service = new ConversationTurnPreparationService(
                 planner, routeBinder, null, contractBuilder, intentTreeCacheManager,
                 clarificationStore, approvalStore, null, null,
-                new IntentPolicyProperties(), new AgentRunPolicyProperties(),
+                new IntentOperationalProperties(), new AgentRunPolicyProperties(),
                 new WebSearchProperties(), new ObjectMapper());
 
         TurnPreparationResult result = service.prepare(

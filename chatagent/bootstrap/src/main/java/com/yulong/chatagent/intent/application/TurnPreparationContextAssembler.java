@@ -17,9 +17,9 @@ import java.util.Set;
 @Component
 public class TurnPreparationContextAssembler {
 
-    private final IntentPolicyProperties properties;
+    private final IntentOperationalProperties properties;
 
-    public TurnPreparationContextAssembler(IntentPolicyProperties properties) {
+    public TurnPreparationContextAssembler(IntentOperationalProperties properties) {
         this.properties = properties;
     }
 

@@ -3,6 +3,7 @@ package com.yulong.chatagent.intent.application;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.yulong.chatagent.agent.application.AgentKnowledgeBaseScopeResolver;
+import com.yulong.chatagent.agent.application.AgentToolCatalogService;
 import com.yulong.chatagent.agent.prompt.PromptConstants;
 import com.yulong.chatagent.agent.prompt.PromptLoader;
 import com.yulong.chatagent.agent.runtime.contract.EvidenceRequest;
@@ -17,9 +18,9 @@ import com.yulong.chatagent.chat.ChatModelRouter;
 import com.yulong.chatagent.intent.model.IntentKind;
 import com.yulong.chatagent.intent.model.ScopePolicy;
 import com.yulong.chatagent.support.dto.IntentNodeDTO;
+import com.yulong.chatagent.support.text.TextBudgetEstimator;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.prompt.ChatOptions;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
@@ -30,21 +31,36 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
-/** Adds governance bindings without changing the planner-owned task semantics. */
+/**
+ * Attaches governance to planner-owned tasks without changing their semantics.
+ *
+ * <p>Order matters and is fixed: hard compatibility filtering runs before anything else, a unique
+ * exact name/alias/reviewed-example match may resolve deterministically, and everything still
+ * unresolved goes to one structured classifier call that sees <em>every</em> compatible node. No
+ * lexical score decides which candidates the model may consider.</p>
+ */
 @Component
 public class IntentNodeRouteBinder {
 
-    public static final String PROMPT_VERSION = "v1";
+    /**
+     * Conservative bound on the fully rendered classifier prompt, in
+     * {@link TextBudgetEstimator} units. This is a code-level contract, not an operational knob:
+     * exceeding it fails closed rather than silently truncating candidates.
+     */
+    public static final int MAX_ROUTE_INPUT_UNITS = 16_384;
+    public static final int MAX_ROUTE_OUTPUT_TOKENS = 2_048;
+    /** Ambiguity choices a single task may return; matches what the clarification UI can present. */
+    public static final int MAX_AMBIGUOUS_CHOICES = 3;
     public static final double TEMPERATURE = 0.0d;
-    public static final int MAX_TOKENS = 384;
+
     private static final Logger log = LoggerFactory.getLogger(IntentNodeRouteBinder.class);
 
-    private final IntentCandidateGenerator candidateGenerator;
-    private final IntentPolicyProfileLoader profileLoader;
     private final IntentTreeQualityValidator qualityValidator;
+    private final AgentToolCatalogService toolCatalogService;
     private final PromptLoader promptLoader;
     private final ChatModelRouter chatModelRouter;
     private final ObjectMapper objectMapper;
@@ -52,9 +68,8 @@ public class IntentNodeRouteBinder {
     private final String binderModel;
     private final boolean kbInheritanceEnabled;
 
-    public IntentNodeRouteBinder(IntentCandidateGenerator candidateGenerator,
-                                 IntentPolicyProfileLoader profileLoader,
-                                 IntentTreeQualityValidator qualityValidator,
+    public IntentNodeRouteBinder(IntentTreeQualityValidator qualityValidator,
+                                 AgentToolCatalogService toolCatalogService,
                                  PromptLoader promptLoader,
                                  ChatModelRouter chatModelRouter,
                                  ObjectMapper objectMapper,
@@ -62,9 +77,8 @@ public class IntentNodeRouteBinder {
                                  @Value("${chatagent.intent.classifier-model:}") String binderModel,
                                  @Value("${chatagent.turn-contract.intent-kb-inheritance-enabled:false}")
                                  boolean kbInheritanceEnabled) {
-        this.candidateGenerator = candidateGenerator;
-        this.profileLoader = profileLoader;
         this.qualityValidator = qualityValidator;
+        this.toolCatalogService = toolCatalogService;
         this.promptLoader = promptLoader;
         this.chatModelRouter = chatModelRouter;
         this.objectMapper = objectMapper;
@@ -82,27 +96,30 @@ public class IntentNodeRouteBinder {
             return new Result(bindWithoutTree(plan, defaultKbIds), RouteBindingFailure.NONE);
         }
 
-        IntentPolicyProfile profile = profileLoader.loadConfigured();
-        IntentTreeQualityValidator.IntentTreeQualityReport quality =
-                qualityValidator.validate(tree, profile.minimumReviewedExamples());
-        Map<String, List<IntentCandidate>> unresolved = new LinkedHashMap<>();
+        IntentTreeQualityValidator.IntentTreeQualityReport quality = qualityValidator.validate(tree);
+        if (quality.treeUnsafeToRoute()) {
+            // Rows written around the admin API must not route; skipping only the bad node and
+            // claiming success would hide a structurally unsafe tree.
+            log.warn("Current intent tree is unsafe to route: findingCount={}", quality.findings().size());
+            return new Result(applyFailureBindings(plan, Map.of(), RouteBindingFailure.CATALOG_INVALID),
+                    RouteBindingFailure.CATALOG_INVALID);
+        }
+
+        Set<String> currentToolNames = toolCatalogService.currentToolNames(agentId);
+        List<String> authorizedKbIds = defaultKbIds;
+        Map<String, List<IntentNodeDTO>> unresolved = new LinkedHashMap<>();
         Map<String, IntentNodeBinding> bindings = new HashMap<>();
+
         for (TurnTask task : plan.tasks()) {
-            List<IntentCandidate> candidates = compatibleCandidates(
-                    task,
-                    candidateGenerator.limit(
-                            candidateGenerator.generate(tree, task.objective()),
-                            profile.maxClassifierCandidates()));
-            IntentCandidate exact = candidates.stream()
-                    .filter(candidate -> quality.isAutoRouteEligible(candidate.node().getId()))
-                    .filter(candidate -> candidate.exactNameMatch() || candidate.exactExampleMatch())
-                    .findFirst().orElse(null);
+            List<IntentNodeDTO> compatible =
+                    compatibleNodes(task, tree, quality, currentToolNames, authorizedKbIds);
+            IntentNodeDTO exact = uniqueExactMatch(task.objective(), compatible);
             if (exact != null) {
-                bindings.put(task.taskId(), matchedBinding(tree, exact.node().getId()));
-            } else if (candidates.isEmpty()) {
+                bindings.put(task.taskId(), matchedBinding(tree, exact.getId()));
+            } else if (compatible.isEmpty()) {
                 bindings.put(task.taskId(), unmatchedBinding(task, defaultKbIds));
             } else {
-                unresolved.put(task.taskId(), candidates);
+                unresolved.put(task.taskId(), compatible);
             }
         }
 
@@ -112,27 +129,127 @@ public class IntentNodeRouteBinder {
                 return new Result(applyFailureBindings(plan, bindings, classified.failure()),
                         classified.failure());
             }
-            for (Map.Entry<String, List<IntentCandidate>> entry : unresolved.entrySet()) {
-                String nodeId = classified.nodeIds().get(entry.getKey());
-                bindings.put(entry.getKey(), nodeId == null
-                        ? unmatchedBinding(findTask(plan, entry.getKey()), defaultKbIds)
-                        : matchedBinding(tree, nodeId));
+            for (Map.Entry<String, List<IntentNodeDTO>> entry : unresolved.entrySet()) {
+                RouteDecision decision = classified.decisions().get(entry.getKey());
+                bindings.put(entry.getKey(), switch (decision.outcome()) {
+                    case MATCH -> matchedBinding(tree, decision.nodeIds().get(0));
+                    case AMBIGUOUS -> ambiguousBinding();
+                    case NO_MATCH -> unmatchedBinding(findTask(plan, entry.getKey()), defaultKbIds);
+                });
             }
         }
         return new Result(applyBindings(plan, bindings), RouteBindingFailure.NONE);
     }
 
-    private TurnTaskPlan bindWithoutTree(TurnTaskPlan plan, List<String> defaultKbIds) {
-        Map<String, IntentNodeBinding> bindings = new HashMap<>();
-        plan.tasks().forEach(task -> bindings.put(task.taskId(), unmatchedBinding(task, defaultKbIds)));
-        return applyBindings(plan, bindings);
+    /**
+     * Hard compatibility filter. This runs before any ordering or model call so a correct node can
+     * never be excluded by lexical evidence or sort order.
+     */
+    private List<IntentNodeDTO> compatibleNodes(TurnTask task,
+                                                CurrentIntentTree tree,
+                                                IntentTreeQualityValidator.IntentTreeQualityReport quality,
+                                                Set<String> currentToolNames,
+                                                List<String> authorizedKbIds) {
+        boolean hasKb = task.evidenceRequests().stream()
+                .anyMatch(request -> request.source() == EvidenceSource.KNOWLEDGE_BASE);
+        boolean onlyWeb = !task.evidenceRequests().isEmpty() && task.evidenceRequests().stream()
+                .allMatch(request -> request.source() == EvidenceSource.WEB);
+
+        List<IntentNodeDTO> compatible = new ArrayList<>();
+        for (IntentNodeDTO node : tree.getNodes()) {
+            if (node == null || !StringUtils.hasText(node.getId())
+                    || Boolean.FALSE.equals(node.getEnabled())) {
+                continue;
+            }
+            if (node.getIntentKind() == null && !tree.childrenOf(node.getId()).isEmpty()) {
+                continue;
+            }
+            IntentKind kind = effectiveKind(node);
+            if (!kindCompatible(task, kind, hasKb, onlyWeb)) {
+                continue;
+            }
+            if (kind == IntentKind.TOOL && !hasReachableTool(node, currentToolNames)) {
+                continue;
+            }
+            if (kind == IntentKind.KB && !hasReachableKnowledgeBase(node, tree, authorizedKbIds)) {
+                continue;
+            }
+            compatible.add(node);
+        }
+        // Only nodes the quality report still trusts may be routed automatically.
+        return compatible.stream()
+                .filter(node -> quality.isAutoRouteEligible(node.getId()))
+                .toList();
     }
 
-    private BatchResult classify(TurnTaskPlan plan, Map<String, List<IntentCandidate>> unresolved) {
+    private boolean kindCompatible(TurnTask task, IntentKind kind, boolean hasKb, boolean onlyWeb) {
+        if (kind == IntentKind.TOOL) {
+            return task.operation() == TaskOperation.ACT;
+        }
+        if (task.operation() == TaskOperation.ACT) {
+            return kind == IntentKind.SYSTEM;
+        }
+        if (hasKb) {
+            return kind == IntentKind.KB;
+        }
+        return !onlyWeb || kind == IntentKind.SYSTEM;
+    }
+
+    private boolean hasReachableTool(IntentNodeDTO node, Set<String> currentToolNames) {
+        List<String> allowed = node.getAllowedTools();
+        return allowed != null && allowed.stream().anyMatch(currentToolNames::contains);
+    }
+
+    private boolean hasReachableKnowledgeBase(IntentNodeDTO node,
+                                              CurrentIntentTree tree,
+                                              List<String> authorizedKbIds) {
+        List<String> bound = tree.knowledgeBaseIdsForPath(tree.pathTo(node.getId()), kbInheritanceEnabled);
+        if (bound.stream().anyMatch(authorizedKbIds::contains)) {
+            return true;
+        }
+        // A STRICT node with no reachable knowledge base cannot answer; a FALLBACK_ALLOWED one may
+        // still use the assistant default scope.
+        return node.getScopePolicy() != ScopePolicy.STRICT && !authorizedKbIds.isEmpty();
+    }
+
+    /**
+     * Deterministic acceptance only for an exact, unique name/alias/reviewed-example match.
+     * Containment, token overlap and sort order never auto-route.
+     */
+    private IntentNodeDTO uniqueExactMatch(String objective, List<IntentNodeDTO> compatible) {
+        String normalized = normalize(objective);
+        if (!StringUtils.hasText(normalized)) {
+            return null;
+        }
+        List<IntentNodeDTO> hits = compatible.stream()
+                .filter(node -> exactLabels(node).contains(normalized))
+                .toList();
+        // Two exact hits is genuine ambiguity, not a tie to break.
+        return hits.size() == 1 ? hits.get(0) : null;
+    }
+
+    private Set<String> exactLabels(IntentNodeDTO node) {
+        Set<String> labels = new LinkedHashSet<>();
+        if (StringUtils.hasText(node.getName())) {
+            labels.add(normalize(node.getName()));
+        }
+        if (node.getAliases() != null) {
+            node.getAliases().stream().filter(StringUtils::hasText)
+                    .map(this::normalize).forEach(labels::add);
+        }
+        if (node.getExamples() != null) {
+            node.getExamples().stream().filter(StringUtils::hasText)
+                    .map(this::normalize).forEach(labels::add);
+        }
+        return labels;
+    }
+
+    private BatchResult classify(TurnTaskPlan plan, Map<String, List<IntentNodeDTO>> unresolved) {
+        String prompt;
         try {
             List<Map<String, Object>> payload = new ArrayList<>();
             for (TurnTask task : plan.tasks()) {
-                List<IntentCandidate> candidates = unresolved.get(task.taskId());
+                List<IntentNodeDTO> candidates = unresolved.get(task.taskId());
                 if (candidates == null) {
                     continue;
                 }
@@ -142,18 +259,28 @@ public class IntentNodeRouteBinder {
                         "operation", task.operation().name(),
                         "sources", task.evidenceRequests().stream()
                                 .map(request -> request.source().name()).toList(),
-                        "candidates", candidates.stream().map(candidate -> Map.of(
-                                "nodeId", candidate.node().getId(),
-                                "path", candidate.path(),
-                                "kind", effectiveKind(candidate.node()).name(),
-                                "description", nullToEmpty(candidate.node().getDescription())
-                        )).toList()
+                        "candidates", candidates.stream().map(this::candidatePayload).toList()
                 ));
             }
-            String prompt = promptLoader.render(PromptConstants.INTENT_ROUTE_BINDER, Map.of(
+            prompt = promptLoader.render(PromptConstants.INTENT_ROUTE_BINDER, Map.of(
                     "taskCandidatesJson", objectMapper.writeValueAsString(payload)));
+        } catch (Exception exception) {
+            return BatchResult.failure(RouteBindingFailure.MALFORMED);
+        }
+
+        int renderedUnits = TextBudgetEstimator.estimateUnits(prompt);
+        if (renderedUnits > MAX_ROUTE_INPUT_UNITS) {
+            log.warn("Route classifier input exceeds the fixed budget: units={}, max={}, taskCount={}",
+                    renderedUnits, MAX_ROUTE_INPUT_UNITS, unresolved.size());
+            return BatchResult.failure(RouteBindingFailure.CATALOG_TOO_LARGE);
+        }
+
+        try {
             String content = chatModelRouter.route(binderModel).prompt(prompt)
-                    .options(ChatOptions.builder().temperature(TEMPERATURE).maxTokens(MAX_TOKENS).build())
+                    .options(ChatOptions.builder()
+                            .temperature(TEMPERATURE)
+                            .maxTokens(MAX_ROUTE_OUTPUT_TOKENS)
+                            .build())
                     .call().content();
             return parseBatch(content, unresolved);
         } catch (Exception exception) {
@@ -165,7 +292,19 @@ public class IntentNodeRouteBinder {
         }
     }
 
-    BatchResult parseBatch(String content, Map<String, List<IntentCandidate>> unresolved) {
+    private Map<String, Object> candidatePayload(IntentNodeDTO node) {
+        Map<String, Object> candidate = new LinkedHashMap<>();
+        candidate.put("nodeId", node.getId());
+        candidate.put("kind", effectiveKind(node).name());
+        candidate.put("description", nullToEmpty(node.getDescription()));
+        candidate.put("aliases", node.getAliases() == null ? List.of() : node.getAliases());
+        candidate.put("examples", node.getExamples() == null ? List.of() : node.getExamples());
+        candidate.put("negativeExamples",
+                node.getNegativeExamples() == null ? List.of() : node.getNegativeExamples());
+        return candidate;
+    }
+
+    BatchResult parseBatch(String content, Map<String, List<IntentNodeDTO>> unresolved) {
         if (!StringUtils.hasText(content)) {
             return BatchResult.failure(RouteBindingFailure.MALFORMED);
         }
@@ -175,26 +314,12 @@ public class IntentNodeRouteBinder {
                     || !root.has("bindings") || !root.get("bindings").isArray()) {
                 return BatchResult.failure(RouteBindingFailure.MALFORMED);
             }
-            Map<String, String> result = new LinkedHashMap<>();
+            Map<String, RouteDecision> result = new LinkedHashMap<>();
             for (JsonNode binding : root.get("bindings")) {
-                if (!binding.isObject() || binding.size() != 2
-                        || !binding.has("taskId") || !binding.has("nodeId")
-                        || !binding.get("taskId").isTextual()) {
+                RouteDecision decision = parseDecision(binding, unresolved, result);
+                if (decision == null) {
                     return BatchResult.failure(RouteBindingFailure.MALFORMED);
                 }
-                String taskId = binding.get("taskId").asText();
-                if (!unresolved.containsKey(taskId) || result.containsKey(taskId)) {
-                    return BatchResult.failure(RouteBindingFailure.MALFORMED);
-                }
-                JsonNode node = binding.get("nodeId");
-                String nodeId = node.isNull() ? null : node.isTextual() ? node.asText() : "\0";
-                Set<String> allowlist = unresolved.get(taskId).stream()
-                        .map(candidate -> candidate.node().getId())
-                        .collect(java.util.stream.Collectors.toSet());
-                if ("\0".equals(nodeId) || nodeId != null && !allowlist.contains(nodeId)) {
-                    return BatchResult.failure(RouteBindingFailure.MALFORMED);
-                }
-                result.put(taskId, nodeId);
             }
             if (!result.keySet().equals(unresolved.keySet())) {
                 return BatchResult.failure(RouteBindingFailure.MALFORMED);
@@ -205,24 +330,51 @@ public class IntentNodeRouteBinder {
         }
     }
 
-    private List<IntentCandidate> compatibleCandidates(TurnTask task, List<IntentCandidate> candidates) {
-        boolean hasKb = task.evidenceRequests().stream()
-                .anyMatch(request -> request.source() == EvidenceSource.KNOWLEDGE_BASE);
-        boolean onlyWeb = !task.evidenceRequests().isEmpty() && task.evidenceRequests().stream()
-                .allMatch(request -> request.source() == EvidenceSource.WEB);
-        return candidates.stream().filter(candidate -> {
-            IntentKind kind = effectiveKind(candidate.node());
-            if (kind == IntentKind.TOOL) {
-                return task.operation() == TaskOperation.ACT;
+    private RouteDecision parseDecision(JsonNode binding,
+                                        Map<String, List<IntentNodeDTO>> unresolved,
+                                        Map<String, RouteDecision> result) {
+        if (!binding.isObject() || binding.size() != 3
+                || !binding.hasNonNull("taskId") || !binding.get("taskId").isTextual()
+                || !binding.hasNonNull("outcome") || !binding.get("outcome").isTextual()
+                || !binding.has("nodeIds") || !binding.get("nodeIds").isArray()) {
+            return null;
+        }
+        String taskId = binding.get("taskId").asText();
+        if (!unresolved.containsKey(taskId) || result.containsKey(taskId)) {
+            return null;
+        }
+        RouteOutcome outcome;
+        try {
+            outcome = RouteOutcome.valueOf(binding.get("outcome").asText());
+        } catch (IllegalArgumentException unknown) {
+            return null;
+        }
+        Set<String> allowed = unresolved.get(taskId).stream()
+                .map(IntentNodeDTO::getId).collect(java.util.stream.Collectors.toSet());
+        List<String> nodeIds = new ArrayList<>();
+        for (JsonNode id : binding.get("nodeIds")) {
+            if (!id.isTextual() || !allowed.contains(id.asText()) || nodeIds.contains(id.asText())) {
+                return null;
             }
-            if (task.operation() == TaskOperation.ACT) {
-                return kind == IntentKind.TOOL || kind == IntentKind.SYSTEM;
-            }
-            if (hasKb) {
-                return kind == IntentKind.KB;
-            }
-            return !onlyWeb || kind == IntentKind.SYSTEM;
-        }).toList();
+            nodeIds.add(id.asText());
+        }
+        boolean validCardinality = switch (outcome) {
+            case MATCH -> nodeIds.size() == 1;
+            case AMBIGUOUS -> nodeIds.size() >= 2 && nodeIds.size() <= MAX_AMBIGUOUS_CHOICES;
+            case NO_MATCH -> nodeIds.isEmpty();
+        };
+        if (!validCardinality) {
+            return null;
+        }
+        RouteDecision decision = new RouteDecision(outcome, List.copyOf(nodeIds));
+        result.put(taskId, decision);
+        return decision;
+    }
+
+    private TurnTaskPlan bindWithoutTree(TurnTaskPlan plan, List<String> defaultKbIds) {
+        Map<String, IntentNodeBinding> bindings = new HashMap<>();
+        plan.tasks().forEach(task -> bindings.put(task.taskId(), unmatchedBinding(task, defaultKbIds)));
+        return applyBindings(plan, bindings);
     }
 
     private IntentNodeBinding matchedBinding(CurrentIntentTree tree, String nodeId) {
@@ -246,18 +398,21 @@ public class IntentNodeRouteBinder {
                 "MATCHED_INTENT_NODE");
     }
 
+    /**
+     * Genuine ambiguity blocks execution and hands the task to clarification. It never collapses
+     * into an arbitrary pick.
+     */
+    private IntentNodeBinding ambiguousBinding() {
+        return new IntentNodeBinding(
+                IntentBindingStatus.AMBIGUOUS, null, null, null,
+                List.of(), null, List.of(), null, "AMBIGUOUS_INTENT_CANDIDATES");
+    }
+
     private IntentNodeBinding unmatchedBinding(TurnTask task, List<String> defaultKbIds) {
         if (task != null && task.operation() == TaskOperation.ACT) {
             return new IntentNodeBinding(
-                    IntentBindingStatus.UNRESOLVED_NO_TOOL_SCOPE,
-                    null,
-                    IntentKind.TOOL,
-                    null,
-                    List.of(),
-                    ScopePolicy.STRICT,
-                    List.of(),
-                    null,
-                    "NO_AUTHORIZED_TOOL_SCOPE");
+                    IntentBindingStatus.UNRESOLVED_NO_TOOL_SCOPE, null, IntentKind.TOOL, null,
+                    List.of(), ScopePolicy.STRICT, List.of(), null, "NO_AUTHORIZED_TOOL_SCOPE");
         }
         boolean needsKb = task != null && task.evidenceRequests().stream()
                 .anyMatch(request -> request.source() == EvidenceSource.KNOWLEDGE_BASE);
@@ -266,26 +421,12 @@ public class IntentNodeRouteBinder {
         }
         if (!defaultKbIds.isEmpty()) {
             return new IntentNodeBinding(
-                    IntentBindingStatus.UNMATCHED_DEFAULT_SCOPE,
-                    null,
-                    IntentKind.KB,
-                    null,
-                    defaultKbIds,
-                    ScopePolicy.STRICT,
-                    List.of(),
-                    null,
-                    "UNMATCHED_AGENT_DEFAULT_KB");
+                    IntentBindingStatus.UNMATCHED_DEFAULT_SCOPE, null, IntentKind.KB, null,
+                    defaultKbIds, ScopePolicy.STRICT, List.of(), null, "UNMATCHED_AGENT_DEFAULT_KB");
         }
         return new IntentNodeBinding(
-                IntentBindingStatus.UNRESOLVED_NO_SCOPE,
-                null,
-                IntentKind.KB,
-                null,
-                List.of(),
-                ScopePolicy.STRICT,
-                List.of(),
-                null,
-                "NO_AUTHORIZED_KB_SCOPE");
+                IntentBindingStatus.UNRESOLVED_NO_SCOPE, null, IntentKind.KB, null,
+                List.of(), ScopePolicy.STRICT, List.of(), null, "NO_AUTHORIZED_KB_SCOPE");
     }
 
     private TurnTaskPlan applyFailureBindings(TurnTaskPlan plan,
@@ -294,6 +435,8 @@ public class IntentNodeRouteBinder {
         String reason = switch (failure) {
             case TIMEOUT -> "ROUTE_BINDING_TIMEOUT";
             case PROVIDER_FAILURE -> "ROUTE_BINDING_PROVIDER_FAILURE";
+            case CATALOG_TOO_LARGE -> "FAILED_CATALOG_TOO_LARGE";
+            case CATALOG_INVALID -> "FAILED_CATALOG_INVALID";
             default -> "ROUTE_BINDING_MALFORMED";
         };
         Map<String, IntentNodeBinding> bindings = new HashMap<>(existing);
@@ -346,6 +489,10 @@ public class IntentNodeRouteBinder {
         return node.getIntentKind() == null ? IntentKind.KB : node.getIntentKind();
     }
 
+    private String normalize(String value) {
+        return value == null ? "" : value.trim().toLowerCase(Locale.ROOT).replaceAll("\\s+", " ");
+    }
+
     private String nullToEmpty(String value) {
         return value == null ? "" : value;
     }
@@ -353,11 +500,16 @@ public class IntentNodeRouteBinder {
     private boolean isTimeout(Throwable throwable) {
         for (Throwable cursor = throwable; cursor != null; cursor = cursor.getCause()) {
             if (cursor instanceof java.util.concurrent.TimeoutException
-                    || cursor.getClass().getSimpleName().toLowerCase(java.util.Locale.ROOT).contains("timeout")) {
+                    || cursor.getClass().getSimpleName().toLowerCase(Locale.ROOT).contains("timeout")) {
                 return true;
             }
         }
         return false;
+    }
+
+    public enum RouteOutcome { MATCH, AMBIGUOUS, NO_MATCH }
+
+    public record RouteDecision(RouteOutcome outcome, List<String> nodeIds) {
     }
 
     public record Result(TurnTaskPlan plan, RouteBindingFailure failure) {
@@ -370,9 +522,9 @@ public class IntentNodeRouteBinder {
         }
     }
 
-    record BatchResult(Map<String, String> nodeIds, RouteBindingFailure failure) {
+    record BatchResult(Map<String, RouteDecision> decisions, RouteBindingFailure failure) {
         boolean successful() {
-            return nodeIds != null && failure == RouteBindingFailure.NONE;
+            return decisions != null && failure == RouteBindingFailure.NONE;
         }
 
         static BatchResult failure(RouteBindingFailure failure) {

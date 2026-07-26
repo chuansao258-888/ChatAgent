@@ -136,8 +136,10 @@ class AgentToolCallbackFactoryTest {
         McpRolloutProperties rolloutProps = new McpRolloutProperties();
         rolloutProps.setMode(rolloutMode);
         rolloutProps.setAllowedAgentIds(allowedAgentIds);
-        return new AgentToolCallbackFactory(
-                new AgentToolCatalogService(facadeService, new McpRolloutPolicy(rolloutProps)));
+        return new AgentToolCallbackFactory(new AgentToolCatalogService(
+                facadeService,
+                new McpRolloutPolicy(rolloutProps),
+                mock(com.yulong.chatagent.agent.port.AgentRepository.class)));
     }
 
     private ToolCallback namedCallback(String name) {

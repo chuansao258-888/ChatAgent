@@ -9,7 +9,7 @@ import com.yulong.chatagent.conversation.model.vo.ChatSessionVO;
 import com.yulong.chatagent.conversation.summary.ConversationTurnCompletionPublisher;
 import com.yulong.chatagent.exception.BizException;
 import com.yulong.chatagent.intent.application.ConversationTurnPreparationService;
-import com.yulong.chatagent.intent.application.IntentPolicyProperties;
+import com.yulong.chatagent.intent.application.IntentOperationalProperties;
 import com.yulong.chatagent.intent.application.RecentVisibleTurn;
 import com.yulong.chatagent.intent.application.TurnPreparationContext;
 import com.yulong.chatagent.intent.application.TurnPreparationContextAssembler;
@@ -66,7 +66,7 @@ class ConversationOrchestratorServiceTest {
         ConversationTurnPreparationService preparationService = mock(ConversationTurnPreparationService.class);
         ChatEventDispatcher dispatcher = mock(ChatEventDispatcher.class);
         AgentSessionFileSummaryResolver assetResolver = mock(AgentSessionFileSummaryResolver.class);
-        TurnPreparationContextAssembler assembler = new TurnPreparationContextAssembler(new IntentPolicyProperties());
+        TurnPreparationContextAssembler assembler = new TurnPreparationContextAssembler(new IntentOperationalProperties());
         ConversationOrchestratorService service = new ConversationOrchestratorService(
                 sessionService, sessionRepository, messageService, preparationService, dispatcher,
                 mock(ConversationTurnCompletionPublisher.class), mock(SseService.class),

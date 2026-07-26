@@ -168,13 +168,11 @@ chatagent: # Groups chatagent configuration.
       worker-id: 1 # Sets the worker id identifier for id snowflake.
   intent: # Groups intent configuration.
     classifier-model: deepseek-v4-flash # Selects classifier model for chatagent intent.
-    rewrite-model: deepseek-v4-flash # Selects rewrite model for chatagent intent.
-    decision-policy: # Groups decision policy configuration.
-      mode: enforce # Selects mode behavior for intent decision policy.
-      profile-version: v1 # Sets the profile version identifier for intent decision policy.
-      recent-context-turns: 4 # Sets recent context turns for intent decision policy.
-      recent-context-max-chars: 4000 # Sets the upper bound for recent context max chars under intent decision policy.
-      max-clarification-attempts: 2 # Sets the upper bound for max clarification attempts under intent decision policy.
+    cache-ttl-minutes: 30 # Sets how long the current intent tree stays cached in this JVM.
+    pending-ttl-minutes: 5 # Sets the time-to-live in minutes for a pending task clarification.
+    recent-context-turns: 4 # Sets recent context turns for chatagent intent.
+    recent-context-max-chars: 4000 # Sets the upper bound for recent context max chars under chatagent intent.
+    max-clarification-attempts: 2 # Sets the upper bound for max clarification attempts under chatagent intent.
   agent: # Groups agent configuration.
     session-run: # Groups session run configuration.
       local-serialization-enabled: true # Controls whether local serialization is enabled for agent session run.

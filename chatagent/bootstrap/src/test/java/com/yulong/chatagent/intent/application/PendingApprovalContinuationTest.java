@@ -31,7 +31,7 @@ class PendingApprovalContinuationTest {
         ObjectMapper mapper = new ObjectMapper().registerModule(new JavaTimeModule());
         ConversationTurnPreparationService service = new ConversationTurnPreparationService(
                 null, null, null, null, null, null, null, null, null,
-                new IntentPolicyProperties(), new AgentRunPolicyProperties(),
+                new IntentOperationalProperties(), new AgentRunPolicyProperties(),
                 new WebSearchProperties(), mapper);
         TurnExecutionContract continuation = ContractTestSupport.contract("approved action");
         AgentRunBudget budget = new AgentRunBudget(
@@ -86,7 +86,7 @@ class PendingApprovalContinuationTest {
         web.setMaxCallsPerRun(1);
         ConversationTurnPreparationService service = new ConversationTurnPreparationService(
                 null, null, null, null, null, null, null, null, null,
-                new IntentPolicyProperties(), new AgentRunPolicyProperties(), web,
+                new IntentOperationalProperties(), new AgentRunPolicyProperties(), web,
                 new ObjectMapper());
         TurnTask task = new TurnTask(
                 "T1", "web", TaskOperation.QA, TaskExecutionKind.ANSWER, null,

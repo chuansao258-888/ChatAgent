@@ -4,14 +4,17 @@ import lombok.Data;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.stereotype.Component;
 
-/** Operational rollout properties. Numeric decision values live only in the frozen profile. */
+/**
+ * Operational intent settings that a deployment may legitimately tune.
+ *
+ * <p>Route decision values are deliberately absent: input budget, output bound and ambiguity
+ * cardinality are code-level contracts on {@link IntentNodeRouteBinder}, not operational knobs.</p>
+ */
 @Component
-@ConfigurationProperties(prefix = "chatagent.intent.decision-policy")
+@ConfigurationProperties(prefix = "chatagent.intent")
 @Data
-public class IntentPolicyProperties {
+public class IntentOperationalProperties {
 
-    private IntentPolicyMode mode = IntentPolicyMode.ENFORCE;
-    private String profileVersion = "v1";
     private int recentContextTurns = 4;
     private int recentContextMaxChars = 4000;
     private int maxClarificationAttempts = 2;

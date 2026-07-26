@@ -44,7 +44,7 @@ public class ConversationTurnPreparationService {
     private final PendingToolApprovalStore approvalStore;
     private final ClarificationResolver clarificationResolver;
     private final SystemIntentResponseRenderer systemRenderer;
-    private final IntentPolicyProperties intentPolicyProperties;
+    private final IntentOperationalProperties intentPolicyProperties;
     private final AgentRunPolicy runPolicy;
     private final WebSearchProperties webSearchProperties;
     private final ObjectMapper objectMapper;
@@ -58,7 +58,7 @@ public class ConversationTurnPreparationService {
                                               PendingToolApprovalStore approvalStore,
                                               ClarificationResolver clarificationResolver,
                                               SystemIntentResponseRenderer systemRenderer,
-                                              IntentPolicyProperties intentPolicyProperties,
+                                              IntentOperationalProperties intentPolicyProperties,
                                               AgentRunPolicyProperties runPolicyProperties,
                                               WebSearchProperties webSearchProperties,
                                               ObjectMapper objectMapper) {

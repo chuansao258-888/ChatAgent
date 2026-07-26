@@ -1,14 +1,23 @@
 package com.yulong.chatagent.intent.application;
 
 import com.yulong.chatagent.agent.application.InternalAssistantService;
+import com.yulong.chatagent.agent.runtime.contract.EvidenceRequest;
+import com.yulong.chatagent.agent.runtime.contract.EvidenceRequestStatus;
+import com.yulong.chatagent.agent.runtime.contract.EvidenceSource;
+import com.yulong.chatagent.agent.runtime.contract.IntentBindingStatus;
+import com.yulong.chatagent.agent.runtime.contract.TaskOperation;
+import com.yulong.chatagent.agent.runtime.contract.TurnTask;
+import com.yulong.chatagent.agent.runtime.contract.TurnTaskPlan;
 import com.yulong.chatagent.exception.BizException;
 import com.yulong.chatagent.intent.model.IntentKind;
 import com.yulong.chatagent.intent.model.IntentNodeLevel;
 import com.yulong.chatagent.intent.model.ScopePolicy;
+import com.yulong.chatagent.intent.model.request.RoutePreviewRequest;
 import com.yulong.chatagent.intent.model.request.SetIntentNodeKnowledgeBasesRequest;
 import com.yulong.chatagent.intent.model.request.UpsertIntentNodeRequest;
 import com.yulong.chatagent.intent.model.response.CreateIntentNodeResponse;
 import com.yulong.chatagent.intent.model.response.GetIntentTreeResponse;
+import com.yulong.chatagent.intent.model.response.RoutePreviewResponse;
 import com.yulong.chatagent.intent.model.vo.IntentNodeVO;
 import com.yulong.chatagent.intent.port.IntentKnowledgeBaseRepository;
 import com.yulong.chatagent.intent.port.IntentNodeRepository;
@@ -49,6 +58,7 @@ public class IntentTreeFacadeServiceImpl implements IntentTreeFacadeService {
     private final IntentKnowledgeBaseRepository intentKnowledgeBaseRepository;
     private final KnowledgeBaseRepository knowledgeBaseRepository;
     private final IntentTreeCacheManager intentTreeCacheManager;
+    private final IntentNodeRouteBinder routeBinder;
 
     @Override
     public GetIntentTreeResponse getIntentTree() {
@@ -206,6 +216,66 @@ public class IntentTreeFacadeServiceImpl implements IntentTreeFacadeService {
             }
         }
         evictCurrentTreeAfterCommit(assistant.getId());
+    }
+
+    @Override
+    public RoutePreviewResponse routePreview(RoutePreviewRequest request) {
+        if (request == null || !StringUtils.hasText(request.getTaskText())) {
+            throw new BizException("taskText is required");
+        }
+        // Enforce the documented character bound here, in the service layer, alongside the
+        // other intent-request validations. A bounded input keeps the rendered classifier prompt
+        // inside the route input budget and avoids exercising the model on diagnostic overflow.
+        String taskText = request.getTaskText().trim();
+        if (taskText.length() > RoutePreviewRequest.MAX_TASK_TEXT_CHARS) {
+            throw new BizException("taskText must not exceed " + RoutePreviewRequest.MAX_TASK_TEXT_CHARS + " characters");
+        }
+        // Read-only: no transaction, no cache mutation, no dispatch. The preview reuses the
+        // production binder against the current tree/catalog so an administrator sees the same
+        // decision a routed turn would make for this bounded text.
+        AgentDTO assistant = internalAssistantService.getRequiredAssistant();
+        TurnTaskPlan plan = singleQuestionPlan(taskText);
+        CurrentIntentTree currentTree = intentTreeCacheManager.loadCurrentTree(assistant.getId());
+        IntentNodeRouteBinder.Result bound = routeBinder.bind(assistant.getId(), plan, currentTree);
+
+        if (bound.plan() == null) {
+            // CATALOG_INVALID / CATALOG_TOO_LARGE / provider failure: surface the typed failure
+            // without leaking the rendered prompt or provider output.
+            return new RoutePreviewResponse(IntentBindingStatus.FAILED, null, failureReason(bound.failure()),
+                    false);
+        }
+        IntentBindingStatus status = bound.plan().tasks().get(0).governanceBinding().status();
+        String nodeId = bound.plan().tasks().get(0).governanceBinding().nodeId();
+        String reasonCode = bound.plan().tasks().get(0).governanceBinding().reasonCode();
+        boolean treeRoutable = bound.failure() == RouteBindingFailure.NONE
+                && status != IntentBindingStatus.FAILED;
+        return new RoutePreviewResponse(status, nodeId, reasonCode, treeRoutable);
+    }
+
+    /**
+     * Builds the minimal single-task QA plan a routed turn would consume for one user question.
+     * The preview never plans multiple tasks, ACT operations or web evidence: those belong to the
+     * task planner, not to a route dry-run.
+     */
+    private TurnTaskPlan singleQuestionPlan(String taskText) {
+        String trimmed = taskText.trim();
+        EvidenceRequest evidence = new EvidenceRequest(
+                "PREVIEW:E1", EvidenceSource.KNOWLEDGE_BASE, trimmed,
+                null, EvidenceRequestStatus.PENDING, null);
+        TurnTask task = new TurnTask(
+                "PREVIEW:T1", trimmed, TaskOperation.QA, null, null,
+                List.of(evidence), null, List.of());
+        return new TurnTaskPlan(TurnTaskPlan.VERSION, List.of(task));
+    }
+
+    private String failureReason(RouteBindingFailure failure) {
+        return switch (failure) {
+            case CATALOG_INVALID -> "FAILED_CATALOG_INVALID";
+            case CATALOG_TOO_LARGE -> "FAILED_CATALOG_TOO_LARGE";
+            case TIMEOUT -> "ROUTE_BINDING_TIMEOUT";
+            case PROVIDER_FAILURE -> "ROUTE_BINDING_PROVIDER_FAILURE";
+            default -> "ROUTE_BINDING_MALFORMED";
+        };
     }
 
     /**

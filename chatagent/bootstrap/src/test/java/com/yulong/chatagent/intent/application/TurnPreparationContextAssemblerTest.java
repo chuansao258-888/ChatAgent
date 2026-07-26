@@ -11,7 +11,7 @@ class TurnPreparationContextAssemblerTest {
 
     @Test
     void shouldExcludeCurrentSystemAndToolMessages() {
-        IntentPolicyProperties properties = new IntentPolicyProperties();
+        IntentOperationalProperties properties = new IntentOperationalProperties();
         TurnPreparationContextAssembler assembler = new TurnPreparationContextAssembler(properties);
         List<ChatMessageDTO> history = List.of(
                 message("u1", "t1", 1L, ChatMessageDTO.RoleType.USER, "visible question", true),
@@ -31,7 +31,7 @@ class TurnPreparationContextAssemblerTest {
 
     @Test
     void shouldKeepNewestConfiguredTurnsAndTruncateOldestCharacters() {
-        IntentPolicyProperties properties = new IntentPolicyProperties();
+        IntentOperationalProperties properties = new IntentOperationalProperties();
         properties.setRecentContextTurns(2);
         properties.setRecentContextMaxChars(12);
         TurnPreparationContextAssembler assembler = new TurnPreparationContextAssembler(properties);

@@ -58,7 +58,7 @@ class IntentNodeRouteBinderTest {
     private IntentNodeRouteBinder binder(AgentKnowledgeBaseRepository links,
                                          KnowledgeBaseRepository bases) {
         return new IntentNodeRouteBinder(
-                null, null, null, null, null, new ObjectMapper(),
+                new IntentTreeQualityValidator(), null, null, null, new ObjectMapper(),
                 new AgentKnowledgeBaseScopeResolver(links, bases), "model", false);
     }
 

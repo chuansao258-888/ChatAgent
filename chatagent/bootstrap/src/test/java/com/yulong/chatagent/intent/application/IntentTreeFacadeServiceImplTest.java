@@ -1,13 +1,23 @@
 package com.yulong.chatagent.intent.application;
 
 import com.yulong.chatagent.agent.application.InternalAssistantService;
+import com.yulong.chatagent.agent.runtime.contract.EvidenceRequest;
+import com.yulong.chatagent.agent.runtime.contract.EvidenceRequestStatus;
+import com.yulong.chatagent.agent.runtime.contract.EvidenceSource;
+import com.yulong.chatagent.agent.runtime.contract.IntentBindingStatus;
+import com.yulong.chatagent.agent.runtime.contract.IntentNodeBinding;
+import com.yulong.chatagent.agent.runtime.contract.TaskOperation;
+import com.yulong.chatagent.agent.runtime.contract.TurnTask;
+import com.yulong.chatagent.agent.runtime.contract.TurnTaskPlan;
 import com.yulong.chatagent.exception.BizException;
 import com.yulong.chatagent.intent.model.IntentKind;
 import com.yulong.chatagent.intent.model.IntentNodeLevel;
 import com.yulong.chatagent.intent.model.ScopePolicy;
+import com.yulong.chatagent.intent.model.request.RoutePreviewRequest;
 import com.yulong.chatagent.intent.model.request.SetIntentNodeKnowledgeBasesRequest;
 import com.yulong.chatagent.intent.model.request.UpsertIntentNodeRequest;
 import com.yulong.chatagent.intent.model.response.GetIntentTreeResponse;
+import com.yulong.chatagent.intent.model.response.RoutePreviewResponse;
 import com.yulong.chatagent.intent.model.vo.IntentNodeVO;
 import com.yulong.chatagent.intent.port.IntentKnowledgeBaseRepository;
 import com.yulong.chatagent.intent.port.IntentNodeRepository;
@@ -57,6 +67,9 @@ class IntentTreeFacadeServiceImplTest {
     @Mock
     private IntentTreeCacheManager intentTreeCacheManager;
 
+    @Mock
+    private IntentNodeRouteBinder routeBinder;
+
     private IntentTreeFacadeServiceImpl facadeService;
 
     @BeforeEach
@@ -66,7 +79,8 @@ class IntentTreeFacadeServiceImplTest {
                 intentNodeRepository,
                 intentKnowledgeBaseRepository,
                 knowledgeBaseRepository,
-                intentTreeCacheManager
+                intentTreeCacheManager,
+                routeBinder
         );
     }
 
@@ -233,6 +247,75 @@ class IntentTreeFacadeServiceImplTest {
                 .isInstanceOf(BizException.class)
                 .hasMessageContaining("ACTIVE");
         verify(intentTreeCacheManager, never()).evictCurrentTree(anyString());
+    }
+
+    @Test
+    void routePreviewShouldRejectBlankTaskText() {
+        assertThatThrownBy(() -> facadeService.routePreview(previewRequest("   ")))
+                .isInstanceOf(BizException.class)
+                .hasMessageContaining("taskText is required");
+        verify(routeBinder, never()).bind(anyString(), any(), any());
+    }
+
+    @Test
+    void routePreviewShouldRejectOversizeTaskText() {
+        RoutePreviewRequest request = previewRequest("x".repeat(RoutePreviewRequest.MAX_TASK_TEXT_CHARS + 1));
+        assertThatThrownBy(() -> facadeService.routePreview(request))
+                .isInstanceOf(BizException.class)
+                .hasMessageContaining("must not exceed");
+        verify(routeBinder, never()).bind(anyString(), any(), any());
+    }
+
+    @Test
+    void routePreviewShouldSurfaceBinderMatchWithoutMutatingState() {
+        when(internalAssistantService.getRequiredAssistant()).thenReturn(assistant());
+        when(intentTreeCacheManager.loadCurrentTree(ASSISTANT_ID)).thenReturn(CurrentIntentTree.empty(ASSISTANT_ID));
+        IntentNodeBinding matched = new IntentNodeBinding(
+                IntentBindingStatus.MATCHED, "topic-1", IntentKind.KB, "采购订单查询",
+                List.of(), ScopePolicy.STRICT, List.of(), null, "MATCHED_INTENT_NODE");
+        when(routeBinder.bind(anyString(), any(), any())).thenReturn(
+                new IntentNodeRouteBinder.Result(planWith(matched), RouteBindingFailure.NONE));
+
+        RoutePreviewResponse response = facadeService.routePreview(previewRequest("我的采购单到哪了"));
+
+        assertThat(response.getStatus()).isEqualTo(IntentBindingStatus.MATCHED);
+        assertThat(response.getNodeId()).isEqualTo("topic-1");
+        assertThat(response.getReasonCode()).isEqualTo("MATCHED_INTENT_NODE");
+        assertThat(response.isTreeRoutable()).isTrue();
+        // Read-only contract: no node write, no cache eviction, no knowledge-base write.
+        verify(intentNodeRepository, never()).save(any());
+        verify(intentTreeCacheManager, never()).evictCurrentTree(anyString());
+    }
+
+    @Test
+    void routePreviewShouldMapCatalogInvalidToFailedWithoutLeakingDetail() {
+        when(internalAssistantService.getRequiredAssistant()).thenReturn(assistant());
+        when(intentTreeCacheManager.loadCurrentTree(ASSISTANT_ID)).thenReturn(CurrentIntentTree.empty(ASSISTANT_ID));
+        when(routeBinder.bind(anyString(), any(), any())).thenReturn(
+                IntentNodeRouteBinder.Result.failure(RouteBindingFailure.CATALOG_INVALID));
+
+        RoutePreviewResponse response = facadeService.routePreview(previewRequest("anything"));
+
+        assertThat(response.getStatus()).isEqualTo(IntentBindingStatus.FAILED);
+        assertThat(response.getNodeId()).isNull();
+        assertThat(response.getReasonCode()).isEqualTo("FAILED_CATALOG_INVALID");
+        assertThat(response.isTreeRoutable()).isFalse();
+    }
+
+    private RoutePreviewRequest previewRequest(String taskText) {
+        RoutePreviewRequest request = new RoutePreviewRequest();
+        request.setTaskText(taskText);
+        return request;
+    }
+
+    private TurnTaskPlan planWith(IntentNodeBinding binding) {
+        EvidenceRequest evidence = new EvidenceRequest(
+                "PREVIEW:E1", EvidenceSource.KNOWLEDGE_BASE, "preview",
+                binding, EvidenceRequestStatus.PENDING, null);
+        TurnTask task = new TurnTask(
+                "PREVIEW:T1", "preview", TaskOperation.QA, null, binding,
+                List.of(evidence), null, List.of());
+        return new TurnTaskPlan(TurnTaskPlan.VERSION, List.of(task));
     }
 
     private AgentDTO assistant() {

@@ -3,12 +3,16 @@ package com.yulong.chatagent.intent.controller;
 import com.yulong.chatagent.access.RequireRole;
 import com.yulong.chatagent.access.UserRole;
 import com.yulong.chatagent.intent.application.IntentTreeFacadeService;
+import com.yulong.chatagent.intent.model.request.RoutePreviewRequest;
 import com.yulong.chatagent.intent.model.request.SetIntentNodeKnowledgeBasesRequest;
 import com.yulong.chatagent.intent.model.request.UpsertIntentNodeRequest;
 import com.yulong.chatagent.intent.model.response.CreateIntentNodeResponse;
 import com.yulong.chatagent.intent.model.response.GetIntentTreeResponse;
+import com.yulong.chatagent.intent.model.response.RoutePreviewResponse;
 import com.yulong.chatagent.model.common.ApiResponse;
+import com.yulong.chatagent.ratelimit.entry.EntryRateLimiter;
 
+import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -33,6 +37,7 @@ import org.springframework.web.bind.annotation.RestController;
 public class IntentTreeController {
 
     private final IntentTreeFacadeService intentTreeFacadeService;
+    private final EntryRateLimiter entryRateLimiter;
 
     /**
      * 返回当前意图树的全部节点。
@@ -89,5 +94,19 @@ public class IntentTreeController {
                                                          @RequestBody SetIntentNodeKnowledgeBasesRequest request) {
         intentTreeFacadeService.setIntentNodeKnowledgeBases(nodeId, request);
         return ApiResponse.success();
+    }
+
+    /**
+     * 只读诊断：在不持久化、不派发工具、不改缓存的前提下，预览一段 bounded task text
+     * 的生产路由决策。
+     *
+     * <p>沿用 controller 级 ADMIN 鉴权与现有入口限流，task text 固定 4,000 字符上限，
+     * 并与生产 route 共享 catalog-quality 与 input/output budget。</p>
+     */
+    @PostMapping("/route-preview")
+    public ApiResponse<RoutePreviewResponse> routePreview(@RequestBody RoutePreviewRequest request,
+                                                          HttpServletRequest httpRequest) {
+        entryRateLimiter.checkAllowed(httpRequest);
+        return ApiResponse.success(intentTreeFacadeService.routePreview(request));
     }
 }
