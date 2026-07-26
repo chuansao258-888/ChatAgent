@@ -56,4 +56,12 @@ public interface Tool {
     default boolean requiresConfirmation() {
         return effectClass() != ToolEffectClass.READ_ONLY;
     }
+
+    /**
+     * Optional run-wide dispatch cap owned by this tool adapter.
+     * A non-positive value means the generic Agent run budget is the only cap.
+     */
+    default int perRunDispatchCap() {
+        return 0;
+    }
 }

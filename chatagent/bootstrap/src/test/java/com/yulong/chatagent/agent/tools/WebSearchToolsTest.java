@@ -50,6 +50,7 @@ class WebSearchToolsTest {
         assertThat(tool.getName()).isEqualTo("webSearchTool");
         assertThat(tool.getType()).isEqualTo(ToolType.OPTIONAL);
         assertThat(tool.getDescription()).containsIgnoringCase("web");
+        assertThat(tool.perRunDispatchCap()).isEqualTo(3);
     }
 
     @Test

@@ -78,7 +78,7 @@ public class RedisPendingToolApprovalStore implements PendingToolApprovalStore {
                 pending.continuation(),
                 pending.planHash(),
                 pending.budgetSnapshot(),
-                pending.completedOutcomeReferences());
+                pending.cursorSnapshot());
         try {
             redis.opsForValue().set(
                     key(stored.sessionId()), objectMapper.writeValueAsString(stored), ttl);

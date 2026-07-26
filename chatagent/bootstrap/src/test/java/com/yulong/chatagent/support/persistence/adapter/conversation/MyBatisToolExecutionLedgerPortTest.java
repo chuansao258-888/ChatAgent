@@ -5,6 +5,10 @@ import com.yulong.chatagent.conversation.application.ChatMessageFacadeService;
 import com.yulong.chatagent.conversation.model.response.CreateChatMessageResponse;
 import com.yulong.chatagent.support.dto.ChatMessageDTO;
 import com.yulong.chatagent.support.persistence.mapper.ToolExecutionJournalMapper;
+import com.yulong.chatagent.support.persistence.entity.ToolExecutionJournal;
+import com.yulong.chatagent.conversation.port.ChatMessageRepository;
+import com.yulong.chatagent.rag.model.CitationMetadata;
+import com.yulong.chatagent.rag.model.RagSourceType;
 import org.junit.jupiter.api.Test;
 import org.springframework.ai.chat.messages.ToolResponseMessage;
 
@@ -14,6 +18,66 @@ import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 class MyBatisToolExecutionLedgerPortTest {
+
+    @Test
+    void committedEvidenceRequiresExactLedgerMessageSessionAndOriginatingTurn() {
+        ToolExecutionJournalMapper mapper = mock(ToolExecutionJournalMapper.class);
+        ChatMessageRepository repository = mock(ChatMessageRepository.class);
+        ToolExecutionJournal journal = new ToolExecutionJournal();
+        journal.setExecutionKey("exec-1");
+        journal.setState("SUCCEEDED");
+        journal.setSessionId("session-1");
+        journal.setTurnId("turn-1");
+        journal.setResponseMessageId("message-1");
+        journal.setToolCallId("call-1");
+        journal.setToolName("tool-1");
+        journal.setResponseHash(
+                com.yulong.chatagent.agent.tools.ToolArgumentCanonicalizer.sha256("ok"));
+        CitationMetadata citation = new CitationMetadata(
+                RagSourceType.KNOWLEDGE_BASE, "kb-1", "doc-1", "document",
+                "section", 0, "snippet", 1.0, "RERANK", false);
+        ToolResponseMessage.ToolResponse response =
+                new ToolResponseMessage.ToolResponse("call-1", "tool-1", "ok");
+        ChatMessageDTO message = ChatMessageDTO.builder()
+                .sessionId("session-1")
+                .turnId("turn-1")
+                .role(ChatMessageDTO.RoleType.TOOL)
+                .content("ok")
+                .metadata(ChatMessageDTO.MetaData.builder()
+                        .toolResponse(response)
+                        .citations(java.util.List.of(citation))
+                        .build())
+                .build();
+        when(mapper.selectByExecutionKey("exec-1")).thenReturn(journal);
+        when(repository.findById("message-1")).thenReturn(message);
+        MyBatisToolExecutionLedgerPort port =
+                new MyBatisToolExecutionLedgerPort(mapper, mock(ChatMessageFacadeService.class), repository);
+
+        assertThat(port.loadCommittedEvidence(
+                "exec-1", "message-1", "session-1", "turn-1"))
+                .hasValueSatisfying(evidence -> {
+                    assertThat(evidence.response()).isEqualTo(response);
+                    assertThat(evidence.citations()).containsExactly(citation);
+                });
+        assertThat(port.loadCommittedEvidence(
+                "exec-1", "message-1", "other-session", "turn-1")).isEmpty();
+        assertThat(port.loadCommittedEvidence(
+                "exec-1", "message-1", "session-1", "other-turn")).isEmpty();
+        assertThat(port.loadCommittedEvidence(
+                "exec-1", "other-message", "session-1", "turn-1")).isEmpty();
+
+        journal.setToolCallId("other-call");
+        assertThat(port.loadCommittedEvidence(
+                "exec-1", "message-1", "session-1", "turn-1")).isEmpty();
+        journal.setToolCallId("call-1");
+        journal.setToolName("other-tool");
+        assertThat(port.loadCommittedEvidence(
+                "exec-1", "message-1", "session-1", "turn-1")).isEmpty();
+        journal.setToolName("tool-1");
+        journal.setResponseHash("wrong-hash");
+        assertThat(port.loadCommittedEvidence(
+                "exec-1", "message-1", "session-1", "turn-1")).isEmpty();
+    }
 
     @Test
     void atomicCommitUsesPersistedMessageIdAndMatchingAttempt() {

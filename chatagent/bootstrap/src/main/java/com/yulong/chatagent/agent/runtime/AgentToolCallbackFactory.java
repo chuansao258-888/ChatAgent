@@ -85,7 +85,7 @@ public class AgentToolCallbackFactory {
                         tool.effectClass(),
                         tool.deadlineMode(),
                         returnDirect,
-                        0,
+                        tool.perRunDispatchCap(),
                         tool.requiresConfirmation()),
                 tool.getName());
     }

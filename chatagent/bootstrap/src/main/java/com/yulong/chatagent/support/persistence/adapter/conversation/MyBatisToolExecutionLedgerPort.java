@@ -107,6 +107,8 @@ public class MyBatisToolExecutionLedgerPort implements ToolExecutionLedgerPort {
                 .turnId(response.turnId())
                 .metadata(ChatMessageDTO.MetaData.builder()
                         .toolResponse(response.response())
+                        .citations(response.citations().isEmpty() ? null : response.citations())
+                        .retrieval(response.retrieval())
                         .build())
                 .build();
         CreateChatMessageResponse created = chatMessageFacadeService.createChatMessage(dto);
@@ -143,7 +145,7 @@ public class MyBatisToolExecutionLedgerPort implements ToolExecutionLedgerPort {
             return Optional.empty();
         }
         ToolExecutionJournal journal = mapper.selectByExecutionKey(executionKey);
-        if (journal == null || !"SUCCEEDED".equals(journal.getState())
+        if (journal == null || !terminal(journal.getState())
                 || journal.getResponseMessageId() == null) {
             return Optional.empty();
         }
@@ -153,6 +155,52 @@ public class MyBatisToolExecutionLedgerPort implements ToolExecutionLedgerPort {
             return Optional.empty();
         }
         return Optional.of(message.getMetadata().getToolResponse());
+    }
+
+    @Override
+    public Optional<CommittedToolEvidence> loadCommittedEvidence(
+            String executionKey,
+            String responseMessageId,
+            String sessionId,
+            String originatingTurnId) {
+        if (chatMessageRepository == null || executionKey == null || responseMessageId == null) {
+            return Optional.empty();
+        }
+        ToolExecutionJournal journal = mapper.selectByExecutionKey(executionKey);
+        if (journal == null || !terminal(journal.getState())
+                || !responseMessageId.equals(journal.getResponseMessageId())
+                || !java.util.Objects.equals(sessionId, journal.getSessionId())
+                || !java.util.Objects.equals(originatingTurnId, journal.getTurnId())) {
+            return Optional.empty();
+        }
+        ChatMessageDTO message = chatMessageRepository.findById(responseMessageId);
+        if (message == null || message.getMetadata() == null
+                || message.getMetadata().getToolResponse() == null
+                || !java.util.Objects.equals(sessionId, message.getSessionId())
+                || !java.util.Objects.equals(originatingTurnId, message.getTurnId())) {
+            return Optional.empty();
+        }
+        org.springframework.ai.chat.messages.ToolResponseMessage.ToolResponse response =
+                message.getMetadata().getToolResponse();
+        if (!java.util.Objects.equals(journal.getToolCallId(), response.id())
+                || !java.util.Objects.equals(journal.getToolName(), response.name())
+                || journal.getResponseHash() == null
+                || response.responseData() == null
+                || !journal.getResponseHash().equals(
+                com.yulong.chatagent.agent.tools.ToolArgumentCanonicalizer.sha256(
+                        response.responseData()))) {
+            return Optional.empty();
+        }
+        return Optional.of(new CommittedToolEvidence(
+                response,
+                message.getMetadata().getCitations(),
+                message.getMetadata().getRetrieval()));
+    }
+
+    private static boolean terminal(String state) {
+        return "SUCCEEDED".equals(state)
+                || "FAILED_KNOWN".equals(state)
+                || "OUTCOME_UNKNOWN".equals(state);
     }
 
     private static ToolExecutionJournal toEntity(JournalEntry entry) {

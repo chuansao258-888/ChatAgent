@@ -2,6 +2,8 @@ package com.yulong.chatagent.mq.consumer;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.rabbitmq.client.Channel;
+import com.yulong.chatagent.agent.AgentRunException;
+import com.yulong.chatagent.agent.AgentRunResult;
 import com.yulong.chatagent.conversation.event.ChatEvent;
 import com.yulong.chatagent.conversation.event.ChatEventProcessor;
 import com.yulong.chatagent.conversation.application.SessionRunCoordinator;
@@ -276,6 +278,30 @@ class AgentRunTaskListenerTest {
                 .containsEntry(MqMessageHeaders.RETRY_COUNT, 1);
         verify(channel).basicAck(7L, false);
         verify(chatEventProcessor, never()).publishFailure(any(), any());
+    }
+
+    @Test
+    void typedAgentErrorMustRetryInsteadOfCompletingTheMqTask() throws Exception {
+        AgentRunTaskListener listener = newListener();
+        when(distributedLockManager.tryAcquire(any(), anyString())).thenReturn(acquiredLock());
+        when(distributedLockManager.acquireSessionExecLock(eq("session-1"), anyString()))
+                .thenReturn(acquiredSessionLock());
+        when(lockWatchdog.watch(any(), any())).thenReturn(() -> {
+        });
+        when(distributedLockManager.releaseRunning(any())).thenReturn(true);
+        AgentRunException failure = new AgentRunException(
+                "task plan failed",
+                null,
+                AgentRunResult.failure(1L, false, "TASK_PLAN_FAILURE"));
+        doThrow(failure).when(chatEventProcessor).process(any());
+
+        listener.handle(buildMessage(0, false), channel);
+
+        verify(distributedLockManager, never()).markCompleted(any());
+        verify(distributedLockManager).releaseRunning(any());
+        verify(rabbitMqMessagePublisher).publish(
+                eq("retry.direct"), eq("retry.agent"), any(), anyString());
+        verify(channel).basicAck(7L, false);
     }
 
     @Test

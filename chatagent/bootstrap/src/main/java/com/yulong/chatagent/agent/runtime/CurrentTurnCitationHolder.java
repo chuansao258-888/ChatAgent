@@ -151,6 +151,31 @@ public class CurrentTurnCitationHolder {
         });
     }
 
+    public void restore(String sessionId,
+                        String turnId,
+                        List<CitationMetadata> citations,
+                        RetrievalOutcomeMetadata retrievalMetadata) {
+        if (!hasValidKey(sessionId, turnId)) {
+            return;
+        }
+        if (citations != null && !citations.isEmpty()) {
+            citationsByTurn.compute(key(sessionId, turnId), (ignored, existing) -> {
+                List<CitationMetadata> restored = new ArrayList<>(
+                        (existing == null ? 0 : existing.size()) + citations.size());
+                if (existing != null) {
+                    restored.addAll(existing);
+                }
+                // Citation indexes address metadata slots, not unique values. Preserve
+                // duplicate entries and their exact order across approval continuation.
+                restored.addAll(citations);
+                return List.copyOf(restored);
+            });
+        }
+        if (retrievalMetadata != null) {
+            retrievalMetadataByTurn.put(key(sessionId, turnId), retrievalMetadata);
+        }
+    }
+
     /**
      * Atomically appends one numbered retrieval batch and returns its first citation number.
      *

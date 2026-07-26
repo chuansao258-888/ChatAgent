@@ -64,6 +64,14 @@ public interface ToolExecutionLedgerPort {
         return Optional.empty();
     }
 
+    default Optional<CommittedToolEvidence> loadCommittedEvidence(
+            String executionKey,
+            String responseMessageId,
+            String sessionId,
+            String originatingTurnId) {
+        return Optional.empty();
+    }
+
     /**
      * Sanitized journal 输入/读取 DTO。只承载规范化身份、状态、哈希，不承载原始参数/结果。
      */
@@ -110,7 +118,28 @@ public interface ToolExecutionLedgerPort {
     record ToolResponseCommitRequest(
             String sessionId,
             String turnId,
-            org.springframework.ai.chat.messages.ToolResponseMessage.ToolResponse response) {
+            org.springframework.ai.chat.messages.ToolResponseMessage.ToolResponse response,
+            java.util.List<com.yulong.chatagent.rag.model.CitationMetadata> citations,
+            com.yulong.chatagent.rag.model.RetrievalOutcomeMetadata retrieval) {
+        public ToolResponseCommitRequest {
+            citations = citations == null ? java.util.List.of() : java.util.List.copyOf(citations);
+        }
+
+        public ToolResponseCommitRequest(
+                String sessionId,
+                String turnId,
+                org.springframework.ai.chat.messages.ToolResponseMessage.ToolResponse response) {
+            this(sessionId, turnId, response, java.util.List.of(), null);
+        }
+    }
+
+    record CommittedToolEvidence(
+            org.springframework.ai.chat.messages.ToolResponseMessage.ToolResponse response,
+            java.util.List<com.yulong.chatagent.rag.model.CitationMetadata> citations,
+            com.yulong.chatagent.rag.model.RetrievalOutcomeMetadata retrieval) {
+        public CommittedToolEvidence {
+            citations = citations == null ? java.util.List.of() : java.util.List.copyOf(citations);
+        }
     }
 
     record PersistedToolResponse(

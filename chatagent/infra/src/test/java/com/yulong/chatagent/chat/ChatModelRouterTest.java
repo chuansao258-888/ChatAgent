@@ -1,6 +1,9 @@
 package com.yulong.chatagent.chat;
 import org.junit.jupiter.api.Test;
 import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.ai.chat.prompt.ChatOptions;
+import org.springframework.ai.deepseek.DeepSeekChatOptions;
+import org.springframework.ai.deepseek.api.ResponseFormat;
 
 import java.util.Set;
 
@@ -50,5 +53,23 @@ class ChatModelRouterTest {
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("Unsupported chat model: unknown-model")
                 .hasMessageContaining("deepseek-v4-flash");
+    }
+
+    @Test
+    void shouldMapJsonObjectIntentOnlyForDeepSeek() {
+        ChatModelRouter router = new ChatModelRouter(mock(ChatClientRegistry.class), "glm-4.6");
+        ChatOptions neutral = ChatOptions.builder().temperature(0.0).maxTokens(1536).build();
+
+        ChatOptions deepSeek = router.adaptOptions(
+                "deepseek-v4-flash", neutral, ChatModelRouter.OutputIntent.JSON_OBJECT);
+        ChatOptions other = router.adaptOptions(
+                "glm-4.6", neutral, ChatModelRouter.OutputIntent.JSON_OBJECT);
+
+        assertThat(deepSeek).isInstanceOf(DeepSeekChatOptions.class);
+        assertThat(((DeepSeekChatOptions) deepSeek).getResponseFormat().getType())
+                .isEqualTo(ResponseFormat.Type.JSON_OBJECT);
+        assertThat(deepSeek.getTemperature()).isZero();
+        assertThat(deepSeek.getMaxTokens()).isEqualTo(1536);
+        assertThat(other).isSameAs(neutral);
     }
 }

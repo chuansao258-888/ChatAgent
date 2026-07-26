@@ -2,9 +2,15 @@ package com.yulong.chatagent.agent.runtime;
 
 import com.yulong.chatagent.agent.AgentToolExecutionEngine;
 import com.yulong.chatagent.agent.RetrievalToolCallPlanner;
+import com.yulong.chatagent.agent.ToolCallOutcome;
 import com.yulong.chatagent.agent.runtime.contract.EvidenceRequest;
 import com.yulong.chatagent.agent.runtime.contract.EvidenceRequestStatus;
 import com.yulong.chatagent.agent.runtime.contract.EvidenceSource;
+import com.yulong.chatagent.agent.runtime.contract.TaskExecutionKind;
+import com.yulong.chatagent.agent.runtime.contract.TaskOperation;
+import com.yulong.chatagent.agent.runtime.contract.TaskToolPolicy;
+import com.yulong.chatagent.agent.runtime.contract.TurnTask;
+import com.yulong.chatagent.agent.runtime.contract.TurnTaskPlan;
 import org.junit.jupiter.api.Test;
 import org.springframework.ai.chat.messages.ToolResponseMessage;
 
@@ -49,8 +55,8 @@ class ReactRuntimeEngineTest {
                 new ToolResponseMessage.ToolResponse(
                         emptyCallId, "SessionFileSearchTool", "No evidence found in session files")
         )).build();
-        AgentToolExecutionEngine.ExecutionOutcome outcome = new AgentToolExecutionEngine.ExecutionOutcome(
-                false, false, false, null, response);
+        AgentToolExecutionEngine.ExecutionOutcome outcome = outcome(
+                response, AgentToolExecutionEngine.ExecutionStatus.SUCCESS);
 
         EvidenceRequestStatus hitStatus = invokeReducer(outcome, turnId, hitRequest);
         EvidenceRequestStatus emptyStatus = invokeReducer(outcome, turnId, emptyRequest);
@@ -60,9 +66,9 @@ class ReactRuntimeEngineTest {
     }
 
     @Test
-    void shouldFallbackToAggregateStatusWhenNoMatchingResponse() throws Exception {
-        // A request whose deterministic id has no matching response must still resolve to a
-        // terminal status via the aggregate path rather than throwing or silently succeeding.
+    void shouldFailRequestWhenNoMatchingResponseExists() throws Exception {
+        // A request whose deterministic id has no matching response is a protocol failure.
+        // It must not inherit a sibling response's empty/success semantics.
         String turnId = "turn-1";
         EvidenceRequest orphanRequest = new EvidenceRequest(
                 "T1:E9", EvidenceSource.KNOWLEDGE_BASE, "orphan", null,
@@ -72,20 +78,18 @@ class ReactRuntimeEngineTest {
                 new ToolResponseMessage.ToolResponse(
                         "unrelated-call-id", "SessionFileSearchTool", "No evidence anywhere")
         )).build();
-        AgentToolExecutionEngine.ExecutionOutcome outcome = new AgentToolExecutionEngine.ExecutionOutcome(
-                false, false, false, null, response);
+        AgentToolExecutionEngine.ExecutionOutcome outcome = outcome(
+                response, AgentToolExecutionEngine.ExecutionStatus.SUCCESS);
 
         EvidenceRequestStatus status = invokeReducer(outcome, turnId, orphanRequest);
-        // Aggregate path sees the "no evidence" phrase and returns NO_EVIDENCE.
-        assertThat(status).isEqualTo(EvidenceRequestStatus.NO_EVIDENCE);
+        assertThat(status).isEqualTo(EvidenceRequestStatus.FAILED);
     }
 
     @Test
-    void shouldTerminalDisabledWebRequestAsFailedWithoutInheritingKbSuccess() throws Exception {
-        // F-1: in a mixed KB+WEB run with Web search disabled, the webSearch tool is absent,
-        // so the WEB request has no matching response. It must terminal as FAILED rather than
-        // fall through to the aggregate path, which would inspect the KB hit response and
-        // mislabel the disabled Web request as SUCCESS (SRMW-AC-014).
+    void shouldFailMissingWebResponseWithoutInheritingKbSuccess() throws Exception {
+        // Disabled Web is terminalled earlier as DISABLED. This reducer case covers a
+        // protocol-incomplete enabled batch: the planned Web response is missing and must
+        // not inherit a sibling KB hit (SRMW-AC-014).
         String turnId = "turn-1";
         EvidenceRequest webRequest = new EvidenceRequest(
                 "T1:W1", EvidenceSource.WEB, "external rules", null,
@@ -95,13 +99,13 @@ class ReactRuntimeEngineTest {
                 EvidenceRequestStatus.PENDING, null);
         String kbCallId = RetrievalToolCallPlanner.deterministicId(turnId, "T1:E1");
 
-        // Only the KB response exists; the Web response is absent (tool disabled).
+        // Only the KB response exists; the planned Web response is absent.
         ToolResponseMessage response = ToolResponseMessage.builder().responses(List.of(
                 new ToolResponseMessage.ToolResponse(
                         kbCallId, "SessionFileSearchTool", "Found 3 relevant facts in the knowledge base")
         )).build();
-        AgentToolExecutionEngine.ExecutionOutcome outcome = new AgentToolExecutionEngine.ExecutionOutcome(
-                false, false, false, null, response);
+        AgentToolExecutionEngine.ExecutionOutcome outcome = outcome(
+                response, AgentToolExecutionEngine.ExecutionStatus.SUCCESS);
 
         assertThat(invokeReducer(outcome, turnId, webRequest))
                 .isEqualTo(EvidenceRequestStatus.FAILED);
@@ -111,11 +115,10 @@ class ReactRuntimeEngineTest {
     }
 
     @Test
-    void shouldMapWebErrorResponseToFailedButKeepKbErrorPrefixUnchanged() throws Exception {
-        // F-2: the "error:" FAILED mapping is Web-only. A Web "Error: ..." resolves FAILED,
-        // while a KB/session-file response that happens to start with "error:" keeps the
-        // established aggregate-only semantics (NO_EVIDENCE/SUCCESS) — it must NOT be
-        // reclassified as FAILED by the per-request Web branch.
+    void shouldPreserveClassifierDistinctionBetweenWebErrorAndLowercaseKbContent() throws Exception {
+        // This focused reducer test mirrors the public-runtime coordinator regression:
+        // exact "Error:" is a typed failure, while lowercase "error:" remains legal
+        // evidence content. No source-specific runtime classifier is introduced.
         String turnId = "turn-1";
         EvidenceRequest webRequest = new EvidenceRequest(
                 "T1:W1", EvidenceSource.WEB, "external", null,
@@ -133,13 +136,86 @@ class ReactRuntimeEngineTest {
                         kbCallId, "SessionFileSearchTool", "error: something unexpected")
         )).build();
         AgentToolExecutionEngine.ExecutionOutcome outcome = new AgentToolExecutionEngine.ExecutionOutcome(
-                false, false, false, null, response);
+                false,
+                AgentToolExecutionEngine.ExecutionStatus.FAILURE,
+                "TOOL_RETRYABLE_FAILURE",
+                response,
+                List.of(
+                        ToolCallOutcome.classify(response.getResponses().get(0)),
+                        ToolCallOutcome.classify(response.getResponses().get(1))));
 
         assertThat(invokeReducer(outcome, turnId, webRequest))
                 .isEqualTo(EvidenceRequestStatus.FAILED);
-        // KB matched response keeps pre-PHASE-03 semantics: no "no evidence" phrase → SUCCESS.
         assertThat(invokeReducer(outcome, turnId, kbRequest))
                 .isEqualTo(EvidenceRequestStatus.SUCCESS);
+    }
+
+    @Test
+    void shouldPersistRequestLocalReasonsAcrossMixedBatchSnapshotRoundTrip() throws Exception {
+        String turnId = "turn-mixed";
+        List<EvidenceRequest> requests = List.of(
+                request("T1:E1"),
+                request("T1:E2"),
+                request("T1:E3"));
+        List<String> callIds = requests.stream()
+                .map(request -> RetrievalToolCallPlanner.deterministicId(
+                        turnId, request.evidenceRequestId()))
+                .toList();
+        ToolResponseMessage response = ToolResponseMessage.builder().responses(List.of(
+                new ToolResponseMessage.ToolResponse(
+                        callIds.get(0), "SessionFileSearchTool", "Found relevant evidence"),
+                new ToolResponseMessage.ToolResponse(
+                        callIds.get(1), "SessionFileSearchTool", "Error: dependency unavailable"),
+                new ToolResponseMessage.ToolResponse(
+                        callIds.get(2), "webSearch", "WEB_DISPATCH_BUDGET_EXHAUSTED")
+        )).build();
+        AgentToolExecutionEngine.ExecutionOutcome outcome =
+                new AgentToolExecutionEngine.ExecutionOutcome(
+                        false,
+                        AgentToolExecutionEngine.ExecutionStatus.BUDGET_EXHAUSTED,
+                        "TOOL_RETRYABLE_FAILURE",
+                        response,
+                        List.of(
+                                new ToolCallOutcome(callIds.get(0), ToolCallOutcome.Code.SUCCESS, null),
+                                new ToolCallOutcome(
+                                        callIds.get(1),
+                                        ToolCallOutcome.Code.CALLBACK_FAILURE,
+                                        "TOOL_RETRYABLE_FAILURE"),
+                                new ToolCallOutcome(
+                                        callIds.get(2),
+                                        ToolCallOutcome.Code.BUDGET_EXHAUSTED,
+                                        "WEB_DISPATCH_BUDGET_EXHAUSTED")));
+
+        TurnTaskPlan plan = new TurnTaskPlan(TurnTaskPlan.VERSION, List.of(
+                new TurnTask(
+                        "T1", "retrieve", TaskOperation.QA, TaskExecutionKind.ANSWER,
+                        null, requests, TaskToolPolicy.none(), List.of()),
+                new TurnTask(
+                        "T2", "approve", TaskOperation.ACT, TaskExecutionKind.TOOL_ACTION,
+                        null, List.of(), new TaskToolPolicy(List.of("MailTool"), null), List.of())));
+        TurnTaskCursor cursor = new TurnTaskCursor(
+                plan, new AgentRunBudget(new AgentRunPolicy(4, 4), System.nanoTime()));
+
+        for (EvidenceRequest request : requests) {
+            ReductionView reduction = invokeReduction(outcome, turnId, request);
+            cursor.recordEvidence(
+                    request.evidenceRequestId(),
+                    reduction.status(),
+                    reduction.safeReasonCode());
+        }
+        TurnTaskCursor restored = new TurnTaskCursor(
+                plan,
+                new AgentRunBudget(new AgentRunPolicy(4, 4), System.nanoTime()),
+                cursor.snapshot());
+
+        assertThat(restored.evidenceStatus("T1:E1")).isEqualTo(EvidenceRequestStatus.SUCCESS);
+        assertThat(restored.evidenceReason("T1:E1")).isNull();
+        assertThat(restored.evidenceStatus("T1:E2")).isEqualTo(EvidenceRequestStatus.FAILED);
+        assertThat(restored.evidenceReason("T1:E2")).isEqualTo("TOOL_RETRYABLE_FAILURE");
+        assertThat(restored.evidenceStatus("T1:E3"))
+                .isEqualTo(EvidenceRequestStatus.BUDGET_EXHAUSTED);
+        assertThat(restored.evidenceReason("T1:E3"))
+                .isEqualTo("WEB_DISPATCH_BUDGET_EXHAUSTED");
     }
 
     private static EvidenceRequestStatus invokeReducer(
@@ -157,6 +233,61 @@ class ReactRuntimeEngineTest {
                 EvidenceRequest.class);
         method.setAccessible(true);
         return (EvidenceRequestStatus) method.invoke(engine, outcome, turnId, request);
+    }
+
+    private static ReductionView invokeReduction(
+            AgentToolExecutionEngine.ExecutionOutcome outcome,
+            String turnId,
+            EvidenceRequest request) throws Exception {
+        ReactRuntimeEngine engine = createBareEngine();
+        Method method = ReactRuntimeEngine.class.getDeclaredMethod(
+                "retrievalOutcomeForRequest",
+                AgentToolExecutionEngine.ExecutionOutcome.class,
+                String.class,
+                EvidenceRequest.class);
+        method.setAccessible(true);
+        Object reduction = method.invoke(engine, outcome, turnId, request);
+        Method status = reduction.getClass().getDeclaredMethod("status");
+        Method reason = reduction.getClass().getDeclaredMethod("safeReasonCode");
+        status.setAccessible(true);
+        reason.setAccessible(true);
+        return new ReductionView(
+                (EvidenceRequestStatus) status.invoke(reduction),
+                (String) reason.invoke(reduction));
+    }
+
+    private static EvidenceRequest request(String id) {
+        return new EvidenceRequest(
+                id,
+                EvidenceSource.KNOWLEDGE_BASE,
+                "query-" + id,
+                null,
+                EvidenceRequestStatus.PENDING,
+                null);
+    }
+
+    private record ReductionView(
+            EvidenceRequestStatus status,
+            String safeReasonCode
+    ) {
+    }
+
+    private static AgentToolExecutionEngine.ExecutionOutcome outcome(
+            ToolResponseMessage response,
+            AgentToolExecutionEngine.ExecutionStatus status) {
+        List<ToolCallOutcome> outcomes = response.getResponses().stream()
+                .map(ToolCallOutcome::classify)
+                .toList();
+        return new AgentToolExecutionEngine.ExecutionOutcome(
+                false,
+                status,
+                outcomes.stream()
+                        .map(ToolCallOutcome::safeReasonCode)
+                        .filter(java.util.Objects::nonNull)
+                        .findFirst()
+                        .orElse(null),
+                response,
+                outcomes);
     }
 
     private static ReactRuntimeEngine createBareEngine() {

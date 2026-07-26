@@ -162,6 +162,48 @@ class AgentMessageBridgeImplTest {
     }
 
     @Test
+    void shouldResolveAdjacentKnowledgeSessionAndWebCitationsFromTheirOwnLines() {
+        currentTurnCitationHolder.put("session-1", "turn-1", List.of(
+                citation(
+                        "kb-doc",
+                        RagSourceType.KNOWLEDGE_BASE,
+                        "alpha-readiness.md",
+                        "Knowledge marker ALPHA-KB-401."),
+                citation(
+                        "file-doc",
+                        RagSourceType.SESSION_FILE,
+                        "gamma-upload.txt",
+                        "Uploaded marker GAMMA-FILE-402."),
+                webCitation(
+                        "web-doc",
+                        "Public status",
+                        "Public marker E2E-WEB-SEARCH-BEACON-ORCHARD-GREEN.")
+        ));
+        AssistantMessage assistantMessage = org.mockito.Mockito.mock(AssistantMessage.class);
+        when(assistantMessage.getText()).thenReturn("""
+                Knowledge says ALPHA-KB-401 [1].
+                The uploaded note says GAMMA-FILE-402 [1].
+                The public Web status says E2E-WEB-SEARCH-BEACON-ORCHARD-GREEN [1].
+                """);
+        when(assistantMessage.getToolCalls()).thenReturn(List.of());
+
+        agentMessageBridge.persistAndPublish("session-1", "turn-1", assistantMessage);
+
+        ArgumentCaptor<ChatMessageDTO> dtoCaptor = ArgumentCaptor.forClass(ChatMessageDTO.class);
+        verify(chatMessageFacadeService).createChatMessage(dtoCaptor.capture());
+        assertThat(dtoCaptor.getValue().getContent())
+                .contains("ALPHA-KB-401 [1]")
+                .contains("GAMMA-FILE-402 [2]")
+                .contains("E2E-WEB-SEARCH-BEACON-ORCHARD-GREEN [3]");
+        assertThat(dtoCaptor.getValue().getMetadata().getCitations())
+                .extracting(CitationMetadata::sourceType)
+                .containsExactly(
+                        com.yulong.chatagent.rag.model.CitationSourceType.KNOWLEDGE_BASE,
+                        com.yulong.chatagent.rag.model.CitationSourceType.SESSION_FILE,
+                        com.yulong.chatagent.rag.model.CitationSourceType.WEB);
+    }
+
+    @Test
     void shouldRemoveOrphanCitationReferencesWithoutCurrentTurnEvidence() {
         AssistantMessage assistantMessage = org.mockito.Mockito.mock(AssistantMessage.class);
         when(assistantMessage.getText()).thenReturn("The readiness code is MIXED-B-KB [1].");
@@ -1364,6 +1406,29 @@ class AgentMessageBridgeImplTest {
                 0.95d,
                 "reranker",
                 false
+        );
+    }
+
+    private CitationMetadata webCitation(String documentId,
+                                         String documentName,
+                                         String snippet) {
+        return new CitationMetadata(
+                com.yulong.chatagent.rag.model.CitationSourceType.WEB,
+                "brave",
+                documentId,
+                documentName,
+                null,
+                null,
+                snippet,
+                null,
+                "provider",
+                false,
+                null,
+                null,
+                null,
+                "https://example.test/status",
+                null,
+                "brave"
         );
     }
 }

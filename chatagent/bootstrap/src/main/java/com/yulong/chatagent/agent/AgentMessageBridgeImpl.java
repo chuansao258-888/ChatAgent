@@ -222,6 +222,8 @@ public class AgentMessageBridgeImpl implements AgentMessageBridge {
                 .turnId(committed.turnId())
                 .metadata(ChatMessageDTO.MetaData.builder()
                         .toolResponse(committed.response())
+                        .citations(committed.citations().isEmpty() ? null : committed.citations())
+                        .retrieval(committed.retrieval())
                         .build())
                 .build();
         ChatMessageVO vo = chatMessageConverter.toVO(dto);
@@ -230,6 +232,28 @@ public class AgentMessageBridgeImpl implements AgentMessageBridge {
                 .payload(SseMessage.Payload.builder().message(vo).build())
                 .metadata(SseMessage.Metadata.builder().chatMessageId(persisted.messageId()).build())
                 .build());
+    }
+
+    @Override
+    public EvidenceSnapshot snapshotCurrentEvidence(String chatSessionId, String turnId) {
+        return new EvidenceSnapshot(
+                currentTurnCitationHolder.peek(chatSessionId, turnId),
+                currentTurnCitationHolder.peekRetrievalMetadata(chatSessionId, turnId));
+    }
+
+    @Override
+    public void restoreContinuationEvidence(String chatSessionId,
+                                            String turnId,
+                                            List<EvidenceSnapshot> evidence) {
+        if (evidence == null) {
+            return;
+        }
+        evidence.forEach(snapshot -> {
+            if (snapshot != null) {
+                currentTurnCitationHolder.restore(
+                        chatSessionId, turnId, snapshot.citations(), snapshot.retrieval());
+            }
+        });
     }
 
     @Override
@@ -1268,9 +1292,40 @@ public class AgentMessageBridgeImpl implements AgentMessageBridge {
         if (!StringUtils.hasText(content)) {
             return "";
         }
-        int start = Math.max(0, citationStart - 220);
-        int end = Math.min(content.length(), citationEnd + 80);
+        int windowStart = Math.max(0, citationStart - 220);
+        int windowEnd = Math.min(content.length(), citationEnd + 80);
+        int start = citationClauseStart(content, windowStart, citationStart);
+        int end = citationClauseEnd(content, citationEnd, windowEnd);
         return content.substring(start, end);
+    }
+
+    private int citationClauseStart(String content, int windowStart, int citationStart) {
+        for (int i = citationStart - 1; i >= windowStart; i--) {
+            if (isCitationClauseBoundary(content.charAt(i))) {
+                return i + 1;
+            }
+        }
+        return windowStart;
+    }
+
+    private int citationClauseEnd(String content, int citationEnd, int windowEnd) {
+        for (int i = citationEnd; i < windowEnd; i++) {
+            if (isCitationClauseBoundary(content.charAt(i))) {
+                return i;
+            }
+        }
+        return windowEnd;
+    }
+
+    private boolean isCitationClauseBoundary(char value) {
+        return value == '\n'
+                || value == '\r'
+                || value == '.'
+                || value == '!'
+                || value == '?'
+                || value == '。'
+                || value == '！'
+                || value == '？';
     }
 
     private List<String> distinctiveEvidenceTokens(String context) {

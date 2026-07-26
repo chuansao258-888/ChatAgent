@@ -37,6 +37,21 @@ class AgentRunBudgetTest {
     }
 
     @Test
+    void webDispatchCapIsIndependentAndRejectedAttemptConsumesNeitherCounter() {
+        AgentRunBudget budget = new AgentRunBudget(
+                policy(10, 5, 5, 60_000L), 2, System.nanoTime());
+
+        assertThat(budget.consumeActualDispatch(true)).isTrue();
+        assertThat(budget.consumeActualDispatch(false)).isTrue();
+        assertThat(budget.consumeActualDispatch(true)).isTrue();
+        assertThat(budget.consumeActualDispatch(true)).isFalse();
+
+        assertThat(budget.getWebDispatchesConsumed()).isEqualTo(2);
+        assertThat(budget.getActualDispatchesConsumed()).isEqualTo(3);
+        assertThat(budget.exhaustedCounter()).isEqualTo("WEB_DISPATCH_BUDGET_EXHAUSTED");
+    }
+
+    @Test
     void consumeLlmDecisionRespectsLimit() {
         AgentRunBudget budget = new AgentRunBudget(policy(10, 10, 1, 60_000L), System.nanoTime());
 

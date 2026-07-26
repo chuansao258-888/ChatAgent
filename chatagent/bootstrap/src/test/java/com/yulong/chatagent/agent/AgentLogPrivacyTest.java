@@ -108,7 +108,7 @@ class AgentLogPrivacyTest {
         // The structured metadata (count, outcome, duration) must still be present for observability.
         assertThat(infoWarn).anySatisfy(line -> {
             assertThat(line).contains("responses=1");
-            assertThat(line).contains("outcome=success");
+            assertThat(line).contains("outcome=SUCCESS");
         });
     }
 

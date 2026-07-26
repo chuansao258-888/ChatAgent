@@ -37,9 +37,13 @@ const WEB_SEARCH_MARKER =
   process.env.E2E_WEB_SEARCH_MARKER ?? "E2E-WEB-SEARCH-BEACON-ORCHARD-GREEN";
 const WEB_SEARCH_SOURCE_URL =
   process.env.E2E_WEB_SEARCH_SOURCE_URL ??
-  "https://example.test/e2e/beacon-orchard-status";
+  "https://example.com/e2e/beacon-orchard-status";
 const EMPTY_WEB_NEEDLE =
   process.env.E2E_WEB_SEARCH_EMPTY_QUERY_NEEDLE ?? "E2E-NO-WEB-RESULTS";
+const FAILURE_WEB_NEEDLE =
+  process.env.E2E_WEB_SEARCH_FAILURE_QUERY_NEEDLE ?? "E2E-WEB-FAILURE";
+const BRAVE_FIXTURE_BASE_URL =
+  process.env.PLAYWRIGHT_BRAVE_FIXTURE_BASE_URL ?? "http://localhost:8891";
 
 interface KnowledgeBaseListItem {
   id: string;
@@ -291,6 +295,29 @@ async function requireWebSearchTool(adminUser: E2eUser) {
   }
 }
 
+async function resetBraveFixture() {
+  const response = await fetch(`${BRAVE_FIXTURE_BASE_URL}/__brave-fixture/reset`, {
+    method: "POST",
+  });
+  if (!response.ok) {
+    throw new Error(
+      `Brave fixture reset failed: ${response.status} ${response.statusText}`,
+    );
+  }
+}
+
+async function readBraveFixtureState() {
+  const response = await fetch(`${BRAVE_FIXTURE_BASE_URL}/__brave-fixture/state`);
+  if (!response.ok) {
+    throw new Error(
+      `Brave fixture state failed: ${response.status} ${response.statusText}`,
+    );
+  }
+  return await response.json() as {
+    calls: Array<{ scenario: string; count: number | null; at: string }>;
+  };
+}
+
 async function continueConversation(
   page: Parameters<typeof sendMessage>[0],
   sessionId: string,
@@ -305,7 +332,12 @@ async function continueConversation(
     throw new Error("Persisted priority E2E user message has no turnId.");
   }
   await waitForTurnCompletion(sessionId, evidence.user.turnId);
-  return evidence;
+  // The first stable browser snapshot can still be the provisional assistant
+  // message. Re-read after the durable completion watermark so assertions use
+  // the final content and citation metadata written by AgentMessageBridge.
+  return await waitForAssistantTurn(page, sessionId, prompt, {
+    timeoutMs: TURN_TIMEOUT_MS,
+  });
 }
 
 test.describe("@priority @web-search RAG/web/model source order", () => {
@@ -498,6 +530,327 @@ test.describe("@priority @web-search RAG/web/model source order", () => {
           `Failed to delete generated priority KBs: ${error instanceof Error ? error.message : String(error)}`,
         );
       });
+    }
+  });
+
+  test("@multitask-web-fixture executes exact mixed single-turn plans and preserves three-source citations", async ({
+    page,
+  }, testInfo) => {
+    test.setTimeout(1_200_000);
+    const users = await readE2eUsers();
+    const suffix = generatedSuffix();
+    const knowledgeBaseName = `${GENERATED_KB_PREFIX}Mixed ${suffix}`;
+    const firstKbMarker = `MIXED-KB-ALPHA-${suffix}`;
+    const secondKbMarker = `MIXED-KB-BETA-${suffix}`;
+    const fileMarker = `MIXED-FILE-GAMMA-${suffix}`;
+    const kbFilename = `mixed-kb-${suffix}.md`;
+    const sessionFilename = `mixed-session-${suffix}.txt`;
+    let createdKnowledgeBaseId: string | null = null;
+    let originalBindingIds: string[] | null = null;
+    let originalAllowedTools: string[] | null = null;
+
+    try {
+      await resetBraveFixture();
+      await deleteGeneratedKnowledgeBasesByApi(users.admin);
+      originalBindingIds = await readAssistantBindingIdsByApi(users.admin);
+      originalAllowedTools = (await readAssistantAllowedTools(SYSTEM_ASSISTANT_ID)).allowedTools;
+      await requireWebSearchTool(users.admin);
+      await setAssistantAllowedTools(
+        SYSTEM_ASSISTANT_ID,
+        uniqueTools([
+          ...originalAllowedTools,
+          SESSION_FILE_TOOL_NAME,
+          WEB_SEARCH_BACKEND_TOOL_NAME,
+        ]),
+      );
+      createdKnowledgeBaseId = await createKnowledgeBaseByApi(
+        users.admin,
+        knowledgeBaseName,
+        "Exact mixed-task headed evidence.",
+      );
+      await uploadKnowledgeDocumentByApi(users.admin, createdKnowledgeBaseId, {
+        name: kbFilename,
+        mimeType: "text/markdown",
+        buffer: Buffer.from([
+          "# Mixed task evidence",
+          "",
+          `The Alpha internal marker is ${firstKbMarker}.`,
+          `The Beta internal marker is ${secondKbMarker}.`,
+        ].join("\n")),
+      });
+      await waitForKnowledgeBaseEvidence(
+        createdKnowledgeBaseId,
+        [firstKbMarker, secondKbMarker],
+        (evidence) =>
+          evidence.documents.length === 1 &&
+          evidence.documents[0]?.parseStatus === "COMPLETED" &&
+          evidence.documents[0]?.indexed &&
+          evidence.documents[0]?.markers[firstKbMarker] &&
+          evidence.documents[0]?.markers[secondKbMarker],
+        { timeoutMs: INGESTION_TIMEOUT_MS },
+      );
+      await setAssistantBindingsByApi(users.admin, [createdKnowledgeBaseId]);
+      await loginThroughUi(page, users.normal, normalStorageStatePath);
+
+      const kbKbWebPrompt = [
+        "Complete these three independent tasks in the exact listed order.",
+        "1. From the internal source, report the exact Alpha internal marker.",
+        "2. From the internal source, report the exact Beta internal marker.",
+        "3. Search the public web for the Beacon Orchard public status marker and include its source URL.",
+        "Return all three labelled results and citations.",
+      ].join("\n");
+      const firstTurn = await startChatAndWaitForAssistant(page, kbKbWebPrompt, {
+        timeoutMs: TURN_TIMEOUT_MS,
+      });
+      expect(firstTurn.user.turnId).toBeTruthy();
+      await waitForTurnCompletion(firstTurn.sessionId, firstTurn.user.turnId!);
+      expect(firstTurn.assistant.content).toContain(firstKbMarker);
+      expect(firstTurn.assistant.content).toContain(secondKbMarker);
+      expect(firstTurn.assistant.content).toContain(WEB_SEARCH_MARKER);
+      expect(firstTurn.assistant.content).toContain(WEB_SEARCH_SOURCE_URL);
+      const kbKbWebEvidence = await waitForToolCallEvidence(
+        firstTurn.sessionId,
+        firstTurn.user.turnId!,
+        [SESSION_FILE_TOOL_NAME, WEB_SEARCH_MODEL_TOOL_NAME],
+        { timeoutMs: TURN_TIMEOUT_MS },
+      );
+      expect(kbKbWebEvidence.calls.map((call) => call.name)).toEqual([
+        SESSION_FILE_TOOL_NAME,
+        SESSION_FILE_TOOL_NAME,
+        WEB_SEARCH_MODEL_TOOL_NAME,
+      ]);
+      const firstFixtureState = await readBraveFixtureState();
+      expect(firstFixtureState.calls).toHaveLength(1);
+
+      const kbWebWebPrompt = [
+        "Complete these three independent tasks in the exact listed order.",
+        "1. Re-check the internal Alpha marker.",
+        "2. Search the public web for the Beacon Orchard current public marker.",
+        "3. Search the public web again for the Beacon Orchard status source URL.",
+        "Return three labelled results with citations.",
+      ].join("\n");
+      const secondTurn = await continueConversation(
+        page,
+        firstTurn.sessionId,
+        kbWebWebPrompt,
+      );
+      expect(secondTurn.assistant.content).toContain(firstKbMarker);
+      expect(secondTurn.assistant.content).toContain(WEB_SEARCH_MARKER);
+      expect(secondTurn.assistant.content).toContain(WEB_SEARCH_SOURCE_URL);
+      const kbWebWebEvidence = await waitForToolCallEvidence(
+        firstTurn.sessionId,
+        secondTurn.user.turnId!,
+        [SESSION_FILE_TOOL_NAME, WEB_SEARCH_MODEL_TOOL_NAME],
+        { timeoutMs: TURN_TIMEOUT_MS },
+      );
+      expect(kbWebWebEvidence.calls.map((call) => call.name)).toEqual([
+        SESSION_FILE_TOOL_NAME,
+        WEB_SEARCH_MODEL_TOOL_NAME,
+        WEB_SEARCH_MODEL_TOOL_NAME,
+      ]);
+      const secondFixtureState = await readBraveFixtureState();
+      expect(secondFixtureState.calls).toHaveLength(3);
+
+      await page.locator("input[type='file']").setInputFiles({
+        name: sessionFilename,
+        mimeType: "text/plain",
+        buffer: Buffer.from(
+          `Uploaded mixed-task note\nThe session-only Gamma marker is ${fileMarker}.\n`,
+        ),
+      });
+      await waitForSessionFileEvidence(
+        firstTurn.sessionId,
+        sessionFilename,
+        [fileMarker],
+        (evidence) =>
+          evidence.parseStatus === "COMPLETED" &&
+          evidence.chunks.length > 0 &&
+          evidence.markers[fileMarker],
+        { timeoutMs: INGESTION_TIMEOUT_MS },
+      );
+      const threeSourcePrompt = [
+        "Complete these three independent tasks in the exact listed order.",
+        "1. From the internal knowledge base, report the exact Alpha marker and cite it.",
+        "2. From the uploaded session note, report the exact Gamma marker and cite it.",
+        "3. Search the public web for the Beacon Orchard public marker and cite its URL.",
+        "Return all three labelled results with one citation per result.",
+      ].join("\n");
+      const threeSourceTurn = await continueConversation(
+        page,
+        firstTurn.sessionId,
+        threeSourcePrompt,
+      );
+      const threeSourceToolEvidence = await waitForToolCallEvidence(
+        firstTurn.sessionId,
+        threeSourceTurn.user.turnId!,
+        [SESSION_FILE_TOOL_NAME, WEB_SEARCH_MODEL_TOOL_NAME],
+        { timeoutMs: TURN_TIMEOUT_MS },
+      );
+      expect(threeSourceToolEvidence.calls.map((call) => call.name)).toEqual([
+        SESSION_FILE_TOOL_NAME,
+        SESSION_FILE_TOOL_NAME,
+        WEB_SEARCH_MODEL_TOOL_NAME,
+      ]);
+      const citations = threeSourceTurn.assistant.metadata?.citations ?? [];
+      expectKnowledgeCitation(citations, "KNOWLEDGE_BASE", kbFilename);
+      expectKnowledgeCitation(citations, "SESSION_FILE", sessionFilename);
+      const webCitations = citations.filter((citation) => citation.sourceType === "WEB");
+      expect(webCitations.length).toBeGreaterThan(0);
+      expect(webCitations.some((citation) => citation.url === WEB_SEARCH_SOURCE_URL)).toBe(true);
+      expect(webCitations.every((citation) =>
+        citation.url?.startsWith("https://") &&
+        !/localhost|127\.0\.0\.1|10\./.test(citation.url),
+      )).toBe(true);
+
+      const messageRoot = page.locator(
+        `[data-chat-message-id='${threeSourceTurn.assistant.id}']`,
+      );
+      await expect(messageRoot).toHaveCount(1);
+      const sourceCards = messageRoot.locator(
+        `[id^='citation-source-${threeSourceTurn.assistant.id}-']`,
+      );
+      await expect(sourceCards).toHaveCount(citations.length);
+      expect(
+        await sourceCards.evaluateAll((cards) =>
+          cards.map((card) => ({
+            index: card.getAttribute("data-citation-index"),
+            documentName: card.getAttribute("data-document-name"),
+          })),
+        ),
+      ).toEqual(
+        citations.map((citation, index) => ({
+          index: String(index + 1),
+          documentName:
+            citation.documentName || citation.documentId || "Unknown source",
+        })),
+      );
+      const referencedIndexes = [
+        ...new Set(
+          Array.from(
+            threeSourceTurn.assistant.content.matchAll(/\[(\d+)\]/g),
+            (match) => Number(match[1]),
+          ),
+        ),
+      ];
+      expect(referencedIndexes.length).toBeGreaterThan(0);
+      expect(referencedIndexes.every(
+        (index) => index >= 1 && index <= citations.length,
+      )).toBe(true);
+      expect(
+        new Set(referencedIndexes.map((index) => citations[index - 1]?.sourceType)),
+      ).toEqual(new Set(["KNOWLEDGE_BASE", "SESSION_FILE", "WEB"]));
+      const inlineCitationTags = messageRoot.getByRole("button", {
+        name: /^Citation \d+:/,
+      });
+      await expect(inlineCitationTags).toHaveCount(
+        Array.from(threeSourceTurn.assistant.content.matchAll(/\[(\d+)\]/g)).length,
+      );
+      const webCardIndex = citations.findIndex(
+        (citation) => citation.sourceType === "WEB" && citation.url === WEB_SEARCH_SOURCE_URL,
+      );
+      expect(webCardIndex).toBeGreaterThanOrEqual(0);
+      const webLink = sourceCards.nth(webCardIndex).getByRole("link", {
+        name: WEB_SEARCH_SOURCE_URL,
+      });
+      await expect(webLink).toHaveAttribute("href", WEB_SEARCH_SOURCE_URL);
+      await expect(webLink).toHaveAttribute("target", "_blank");
+      await expect(webLink).toHaveAttribute("rel", /noopener/);
+
+      const emptyPrompt = [
+        "Complete these two independent tasks once, in order.",
+        `1. From the internal source, report the exact Alpha marker ${firstKbMarker}.`,
+        `2. Search the public web once for ${EMPTY_WEB_NEEDLE}.`,
+        "Keep the internal answer and explicitly state when public evidence is empty.",
+      ].join("\n");
+      const emptyTurn = await continueConversation(
+        page, firstTurn.sessionId, emptyPrompt,
+      );
+      expect(emptyTurn.assistant.content).toContain(firstKbMarker);
+      expect(emptyTurn.assistant.content).toMatch(/no (?:web )?(?:evidence|results)|not found/i);
+      const emptyEvidence = await waitForToolCallEvidence(
+        firstTurn.sessionId,
+        emptyTurn.user.turnId!,
+        [SESSION_FILE_TOOL_NAME, WEB_SEARCH_MODEL_TOOL_NAME],
+        { timeoutMs: TURN_TIMEOUT_MS },
+      );
+      expect(emptyEvidence.calls.map((call) => call.name)).toEqual([
+        SESSION_FILE_TOOL_NAME,
+        WEB_SEARCH_MODEL_TOOL_NAME,
+      ]);
+
+      const failurePrompt = [
+        "Complete these two independent tasks once, in order.",
+        `1. From the internal source, report the exact Alpha marker ${firstKbMarker}.`,
+        `2. Search the public web once for ${FAILURE_WEB_NEEDLE}.`,
+        "Keep the internal answer and explicitly state if public search fails.",
+      ].join("\n");
+      const failureTurn = await continueConversation(
+        page, firstTurn.sessionId, failurePrompt,
+      );
+      expect(failureTurn.assistant.content).toContain(firstKbMarker);
+      expect(failureTurn.assistant.content).toMatch(/fail|unavailable|could not/i);
+      const failureEvidence = await waitForToolCallEvidence(
+        firstTurn.sessionId,
+        failureTurn.user.turnId!,
+        [SESSION_FILE_TOOL_NAME, WEB_SEARCH_MODEL_TOOL_NAME],
+        { timeoutMs: TURN_TIMEOUT_MS },
+      );
+      expect(failureEvidence.calls.map((call) => call.name)).toEqual([
+        SESSION_FILE_TOOL_NAME,
+        WEB_SEARCH_MODEL_TOOL_NAME,
+      ]);
+
+      await setAssistantAllowedTools(
+        SYSTEM_ASSISTANT_ID,
+        uniqueTools([...originalAllowedTools, SESSION_FILE_TOOL_NAME]).filter(
+          (toolName) => toolName !== WEB_SEARCH_BACKEND_TOOL_NAME,
+        ),
+      );
+      const disabledPrompt = [
+        "Complete these two independent tasks once, in order.",
+        `1. From the internal source, report the exact Alpha marker ${firstKbMarker}.`,
+        "2. Search the public web once for the Beacon Orchard marker.",
+        "Keep the internal answer and explicitly state if web search is disabled.",
+      ].join("\n");
+      const disabledTurn = await continueConversation(
+        page, firstTurn.sessionId, disabledPrompt,
+      );
+      expect(disabledTurn.assistant.content).toContain(firstKbMarker);
+      expect(disabledTurn.assistant.content).toMatch(/disabled|unavailable|could not/i);
+      const disabledEvidence = await readToolCallEvidence(
+        firstTurn.sessionId, disabledTurn.user.turnId!,
+      );
+      expect(disabledEvidence.calls.map((call) => call.name)).toEqual([
+        SESSION_FILE_TOOL_NAME,
+      ]);
+
+      const fixtureState = await readBraveFixtureState();
+      expect(fixtureState.calls).toHaveLength(6);
+      expect(fixtureState.calls.map((call) => call.scenario)).toEqual([
+        "success", "success", "success", "success", "empty", "failure",
+      ]);
+      await attachTurnEvidence(testInfo, "mixed-task-tool-evidence", {
+        kbKbWeb: kbKbWebEvidence,
+        kbWebWeb: kbWebWebEvidence,
+        threeSource: threeSourceToolEvidence,
+        threeSourceCitations: citations,
+        empty: emptyEvidence,
+        failure: failureEvidence,
+        disabled: disabledEvidence,
+        fixtureState,
+      });
+    } finally {
+      if (originalAllowedTools) {
+        await setAssistantAllowedTools(
+          SYSTEM_ASSISTANT_ID,
+          originalAllowedTools,
+        ).catch(() => undefined);
+      }
+      if (originalBindingIds) {
+        await setAssistantBindingsByApi(users.admin, originalBindingIds)
+          .catch(() => undefined);
+      }
+      await deleteGeneratedKnowledgeBasesByApi(users.admin).catch(() => undefined);
     }
   });
 

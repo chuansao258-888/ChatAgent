@@ -11,8 +11,6 @@ import com.yulong.chatagent.agent.runtime.contract.TaskOperation;
 import com.yulong.chatagent.agent.runtime.contract.TurnTask;
 import com.yulong.chatagent.agent.runtime.contract.TurnTaskPlan;
 import com.yulong.chatagent.chat.ChatModelRouter;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.prompt.ChatOptions;
 import org.springframework.beans.factory.annotation.Value;
@@ -24,18 +22,21 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /** Owns the single structured model call that identifies ordered User Tasks. */
 @Component
 public class StructuredUserTaskPlanner {
 
     static final int MAX_TOKENS = 1536;
-    private static final Logger log = LoggerFactory.getLogger(StructuredUserTaskPlanner.class);
     private static final Set<String> ROOT_FIELDS = Set.of("tasks");
     private static final Set<String> TASK_FIELDS = Set.of(
             "taskId", "objective", "operation", "evidenceRequests", "missingDimensions");
     private static final Set<String> REQUEST_FIELDS = Set.of(
             "evidenceRequestId", "source", "query");
+    private static final Pattern NUMBERED_TASK =
+            Pattern.compile("(?m)^\\s*\\d+[.)、]\\s*(.+)$");
 
     private final PromptLoader promptLoader;
     private final ChatModelRouter chatModelRouter;
@@ -64,13 +65,14 @@ public class StructuredUserTaskPlanner {
                     "sessionAssetsJson", objectMapper.writeValueAsString(
                             context.sessionAssetSummary() == null ? "" : context.sessionAssetSummary())
             ));
-            ChatOptions options = ChatOptions.builder().temperature(0.0d).maxTokens(MAX_TOKENS).build();
+            ChatOptions options = plannerOptions();
             ChatClient client = chatModelRouter.route(plannerModel);
-            return parseResponse(client.prompt(prompt).options(options).call().content());
+            return parseResponse(
+                    client.prompt(prompt).options(options).call().content(),
+                    context.userInput());
         } catch (Exception exception) {
             TaskPlanningFailure failure = isTimeout(exception)
                     ? TaskPlanningFailure.TIMEOUT : TaskPlanningFailure.PROVIDER_FAILURE;
-            log.warn("Structured User Task planning failed: failure={}", failure);
             return Result.failure(failure);
         }
     }
@@ -114,6 +116,99 @@ public class StructuredUserTaskPlanner {
         } catch (Exception exception) {
             return Result.failure(TaskPlanningFailure.MALFORMED_RESPONSE);
         }
+    }
+
+    Result parseResponse(String content, String userInput) {
+        return alignExplicitSources(parseResponse(content), userInput);
+    }
+
+    ChatOptions plannerOptions() {
+        ChatOptions neutral = ChatOptions.builder()
+                .temperature(0.0d)
+                .maxTokens(MAX_TOKENS)
+                .build();
+        return chatModelRouter.adaptOptions(
+                plannerModel, neutral, ChatModelRouter.OutputIntent.JSON_OBJECT);
+    }
+
+    private Result alignExplicitSources(Result parsed, String userInput) {
+        if (!parsed.successful() || !StringUtils.hasText(userInput)) {
+            return parsed;
+        }
+        List<String> numberedTasks = new ArrayList<>();
+        Matcher matcher = NUMBERED_TASK.matcher(userInput);
+        while (matcher.find()) {
+            numberedTasks.add(matcher.group(1));
+        }
+        if (numberedTasks.size() != parsed.plan().tasks().size()) {
+            return parsed;
+        }
+
+        boolean changed = false;
+        List<TurnTask> alignedTasks = new ArrayList<>();
+        for (int index = 0; index < parsed.plan().tasks().size(); index++) {
+            TurnTask task = parsed.plan().tasks().get(index);
+            EvidenceSource explicitSource = explicitSource(numberedTasks.get(index));
+            if (explicitSource == null || task.evidenceRequests().isEmpty()
+                    || task.evidenceRequests().stream()
+                    .allMatch(request -> request.source() == explicitSource)) {
+                alignedTasks.add(task);
+                continue;
+            }
+            List<EvidenceRequest> requests = task.evidenceRequests().stream()
+                    .map(request -> new EvidenceRequest(
+                            request.evidenceRequestId(),
+                            explicitSource,
+                            request.query(),
+                            request.intentNodeBinding(),
+                            request.initialStatus(),
+                            request.safeReasonCode()))
+                    .toList();
+            alignedTasks.add(new TurnTask(
+                    task.taskId(),
+                    task.objective(),
+                    task.operation(),
+                    task.executionKind(),
+                    task.governanceBinding(),
+                    requests,
+                    task.toolPolicy(),
+                    task.missingDimensions()));
+            changed = true;
+        }
+        return changed
+                ? new Result(
+                new TurnTaskPlan(parsed.plan().version(), alignedTasks),
+                TaskPlanningFailure.NONE)
+                : parsed;
+    }
+
+    private EvidenceSource explicitSource(String taskText) {
+        String normalized = taskText.toLowerCase(java.util.Locale.ROOT);
+        Set<EvidenceSource> sources = new LinkedHashSet<>();
+        if (normalized.contains("knowledge base")
+                || normalized.contains("知识库")) {
+            sources.add(EvidenceSource.KNOWLEDGE_BASE);
+        }
+        if (normalized.contains("uploaded")
+                || normalized.contains("attachment")
+                || normalized.contains("attached file")
+                || normalized.contains("session file")
+                || normalized.contains("session note")
+                || normalized.contains("上传")
+                || normalized.contains("附件")
+                || normalized.contains("会话文件")) {
+            sources.add(EvidenceSource.SESSION_FILE);
+        }
+        if (normalized.contains("public web")
+                || normalized.contains("search the web")
+                || normalized.contains("internet")
+                || normalized.contains("online source")
+                || normalized.contains("公网")
+                || normalized.contains("互联网")
+                || normalized.contains("网页搜索")) {
+            sources.add(EvidenceSource.WEB);
+        }
+        return sources.size() == 1 ? sources.iterator().next() : null;
     }
 
     private List<EvidenceRequest> parseRequests(JsonNode array, String taskId, Set<String> ids) {

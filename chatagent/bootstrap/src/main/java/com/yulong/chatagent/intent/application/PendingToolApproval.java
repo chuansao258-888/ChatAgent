@@ -1,10 +1,10 @@
 package com.yulong.chatagent.intent.application;
 
 import com.yulong.chatagent.agent.runtime.AgentRunBudgetSnapshot;
+import com.yulong.chatagent.agent.runtime.TurnTaskCursorSnapshot;
 import com.yulong.chatagent.agent.runtime.contract.TurnExecutionContract;
 
 import java.time.Instant;
-import java.util.List;
 
 /** Runtime approval continuation, isolated from pre-execution task clarification. */
 public record PendingToolApproval(
@@ -27,13 +27,11 @@ public record PendingToolApproval(
         TurnExecutionContract continuation,
         String planHash,
         AgentRunBudgetSnapshot budgetSnapshot,
-        List<String> completedOutcomeReferences
+        TurnTaskCursorSnapshot cursorSnapshot
 ) {
     public static final String VERSION = "v2";
 
     public PendingToolApproval {
         version = version == null ? VERSION : version;
-        completedOutcomeReferences = completedOutcomeReferences == null
-                ? List.of() : List.copyOf(completedOutcomeReferences);
     }
 }

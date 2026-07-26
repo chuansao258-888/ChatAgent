@@ -36,10 +36,12 @@ class CleanSchemaFlywayIntegrationTest {
         JdbcTemplate jdbc = new JdbcTemplate(dataSource);
 
         assertThat(result.success).isTrue();
-        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("39");
+        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("40");
         assertThat(tableExists(jdbc, "chat_message")).isTrue();
         assertThat(tableExists(jdbc, "t_mq_outbox")).isTrue();
         assertThat(tableExists(jdbc, "knowledge_enrichment_draft")).isTrue();
+        assertThat(statusConstraint(jdbc))
+                .contains("SUCCESS", "PARTIAL", "BLOCKED", "ERROR");
     }
 
     private static boolean tableExists(JdbcTemplate jdbc, String tableName) {
@@ -48,5 +50,15 @@ class CleanSchemaFlywayIntegrationTest {
                 Boolean.class,
                 tableName);
         return Boolean.TRUE.equals(exists);
+    }
+
+    private static String statusConstraint(JdbcTemplate jdbc) {
+        return jdbc.queryForObject(
+                """
+                SELECT pg_get_constraintdef(oid)
+                  FROM pg_constraint
+                 WHERE conname = 'ck_t_chat_turn_metric_status'
+                """,
+                String.class);
     }
 }

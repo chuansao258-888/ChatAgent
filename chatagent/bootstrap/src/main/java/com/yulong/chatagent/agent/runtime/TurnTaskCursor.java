@@ -20,14 +20,12 @@ public final class TurnTaskCursor {
     private final AgentRunBudget budget;
     private final Map<String, EvidenceRequestStatus> evidenceStates = new LinkedHashMap<>();
     private final Map<String, String> evidenceReasons = new LinkedHashMap<>();
+    private final Map<String, TurnTaskCursorSnapshot.CompletedEvidenceReference> evidenceReferences =
+            new LinkedHashMap<>();
     private final List<TurnTaskExecutionState> taskStates = new ArrayList<>();
     private int currentTaskIndex;
 
     public TurnTaskCursor(TurnTaskPlan plan, AgentRunBudget budget) {
-        this(plan, budget, 0);
-    }
-
-    public TurnTaskCursor(TurnTaskPlan plan, AgentRunBudget budget, int startTaskIndex) {
         if (plan == null || plan.tasks().isEmpty()) {
             throw new IllegalArgumentException("A non-empty task plan is required");
         }
@@ -38,16 +36,28 @@ public final class TurnTaskCursor {
             for (EvidenceRequest request : task.evidenceRequests()) {
                 evidenceStates.put(request.evidenceRequestId(), request.initialStatus());
                 evidenceReasons.put(request.evidenceRequestId(), request.safeReasonCode());
+                evidenceReferences.put(request.evidenceRequestId(), null);
             }
         }
-        if (startTaskIndex < 0 || startTaskIndex >= plan.tasks().size()) {
-            throw new IllegalArgumentException("Task continuation index is outside the plan");
+        this.currentTaskIndex = 0;
+    }
+
+    public TurnTaskCursor(TurnTaskPlan plan,
+                          AgentRunBudget budget,
+                          TurnTaskCursorSnapshot snapshot) {
+        this(plan, budget);
+        validateSnapshot(plan, snapshot);
+        taskStates.clear();
+        taskStates.addAll(snapshot.taskStates());
+        evidenceStates.clear();
+        evidenceReasons.clear();
+        evidenceReferences.clear();
+        for (TurnTaskCursorSnapshot.EvidenceState state : snapshot.evidenceStates()) {
+            evidenceStates.put(state.evidenceRequestId(), state.status());
+            evidenceReasons.put(state.evidenceRequestId(), state.safeReasonCode());
+            evidenceReferences.put(state.evidenceRequestId(), state.completedReference());
         }
-        for (int i = 0; i < startTaskIndex; i++) {
-            TurnTask task = plan.tasks().get(i);
-            taskStates.set(i, new TurnTaskExecutionState(task.taskId(), TurnTaskStatus.SUCCESS, null));
-        }
-        this.currentTaskIndex = startTaskIndex;
+        this.currentTaskIndex = snapshot.currentTaskIndex();
     }
 
     public TurnTask currentTask() {
@@ -82,11 +92,20 @@ public final class TurnTaskCursor {
     public void recordEvidence(String requestId,
                                EvidenceRequestStatus status,
                                String safeReasonCode) {
+        recordEvidence(requestId, status, safeReasonCode, null);
+    }
+
+    public void recordEvidence(
+            String requestId,
+            EvidenceRequestStatus status,
+            String safeReasonCode,
+            TurnTaskCursorSnapshot.CompletedEvidenceReference completedReference) {
         if (!evidenceStates.containsKey(requestId) || status == EvidenceRequestStatus.PENDING) {
             throw new IllegalArgumentException("Evidence outcome must target a known request and be terminal");
         }
         evidenceStates.put(requestId, status);
         evidenceReasons.put(requestId, safeReasonCode);
+        evidenceReferences.put(requestId, completedReference);
         reduceCurrentAnswer(safeReasonCode);
     }
 
@@ -132,29 +151,75 @@ public final class TurnTaskCursor {
                         || state.status() == TurnTaskStatus.BUDGET_EXHAUSTED);
     }
 
-    public boolean partial() {
-        boolean success = taskStates.stream()
-                .anyMatch(state -> state.status() == TurnTaskStatus.SUCCESS);
-        boolean failure = taskStates.stream().anyMatch(state ->
-                state.status() == TurnTaskStatus.FAILED
-                        || state.status() == TurnTaskStatus.BUDGET_EXHAUSTED);
-        if (success && failure) {
-            return true;
+    public RunOutcome runOutcome() {
+        if (!allTerminal()) {
+            throw new IllegalStateException("Run outcome requires every task to be terminal");
         }
-        for (TurnTask task : plan.tasks()) {
-            boolean requestSuccess = task.evidenceRequests().stream()
-                    .anyMatch(request -> evidenceStates.get(request.evidenceRequestId())
-                            == EvidenceRequestStatus.SUCCESS);
-            boolean requestFailure = task.evidenceRequests().stream()
-                    .anyMatch(request -> switch (evidenceStates.get(request.evidenceRequestId())) {
-                        case FAILED, DISABLED, NO_AUTHORIZED_SCOPE, BUDGET_EXHAUSTED -> true;
-                        default -> false;
-                    });
-            if (requestSuccess && requestFailure) {
-                return true;
+        boolean positive = false;
+        boolean negative = false;
+        for (TurnTaskExecutionState state : taskStates) {
+            switch (state.status()) {
+                case SUCCESS -> positive = true;
+                case NO_TOOL_CALL, FAILED, BUDGET_EXHAUSTED -> negative = true;
+                case PENDING, RUNNING, WAITING_APPROVAL ->
+                        throw new IllegalStateException("Run outcome contains a non-terminal task");
             }
         }
-        return false;
+        for (EvidenceRequestStatus status : evidenceStates.values()) {
+            switch (status) {
+                case SUCCESS -> positive = true;
+                case NO_EVIDENCE -> {
+                    // Legal empty evidence is neither a failure nor an independent success signal.
+                }
+                case DISABLED, NO_AUTHORIZED_SCOPE, FAILED, BUDGET_EXHAUSTED -> negative = true;
+                case PENDING -> throw new IllegalStateException(
+                        "Run outcome contains a non-terminal evidence request");
+            }
+        }
+        if (negative) {
+            return positive ? RunOutcome.PARTIAL : RunOutcome.FAILURE;
+        }
+        return RunOutcome.SUCCESS;
+    }
+
+    public String terminalReason() {
+        for (TurnTaskExecutionState state : taskStates) {
+            if (state.status() != TurnTaskStatus.SUCCESS && state.safeReasonCode() != null) {
+                return state.safeReasonCode();
+            }
+        }
+        for (String reason : evidenceReasons.values()) {
+            if (reason != null) {
+                return reason;
+            }
+        }
+        return "TASK_PLAN_FAILURE";
+    }
+
+    public void exhaustRemaining(String safeReasonCode) {
+        while (!allTerminal()) {
+            TurnTask task = currentTask();
+            if (task.executionKind() == TaskExecutionKind.ANSWER) {
+                if (task.evidenceRequests().isEmpty()) {
+                    setCurrent(TurnTaskStatus.BUDGET_EXHAUSTED, safeReasonCode);
+                    advance();
+                    continue;
+                }
+                task.evidenceRequests().stream()
+                        .filter(request -> evidenceStates.get(request.evidenceRequestId())
+                                == EvidenceRequestStatus.PENDING)
+                        .forEach(request -> {
+                            evidenceStates.put(
+                                    request.evidenceRequestId(),
+                                    EvidenceRequestStatus.BUDGET_EXHAUSTED);
+                            evidenceReasons.put(request.evidenceRequestId(), safeReasonCode);
+                        });
+                reduceCurrentAnswer(safeReasonCode);
+                continue;
+            }
+            setCurrent(TurnTaskStatus.BUDGET_EXHAUSTED, safeReasonCode);
+            advance();
+        }
     }
 
     public List<TurnTaskExecutionState> taskStates() {
@@ -167,6 +232,113 @@ public final class TurnTaskCursor {
 
     public String evidenceReason(String requestId) {
         return evidenceReasons.get(requestId);
+    }
+
+    public TurnTaskCursorSnapshot snapshot() {
+        List<TurnTaskCursorSnapshot.EvidenceState> evidence = plan.tasks().stream()
+                .flatMap(task -> task.evidenceRequests().stream())
+                .map(request -> new TurnTaskCursorSnapshot.EvidenceState(
+                        request.evidenceRequestId(),
+                        evidenceStates.get(request.evidenceRequestId()),
+                        evidenceReasons.get(request.evidenceRequestId()),
+                        evidenceReferences.get(request.evidenceRequestId())))
+                .toList();
+        return new TurnTaskCursorSnapshot(
+                TurnTaskCursorSnapshot.VERSION,
+                currentTaskIndex,
+                taskStates,
+                evidence);
+    }
+
+    public static boolean isValidSnapshot(TurnTaskPlan plan,
+                                          TurnTaskCursorSnapshot snapshot,
+                                          int expectedTaskIndex,
+                                          String expectedTaskId) {
+        try {
+            validateSnapshot(plan, snapshot);
+            return snapshot.currentTaskIndex() == expectedTaskIndex
+                    && java.util.Objects.equals(
+                    plan.tasks().get(expectedTaskIndex).taskId(), expectedTaskId);
+        } catch (IllegalArgumentException invalid) {
+            return false;
+        }
+    }
+
+    public enum RunOutcome {
+        SUCCESS,
+        PARTIAL,
+        FAILURE
+    }
+
+    private static void validateSnapshot(TurnTaskPlan plan, TurnTaskCursorSnapshot snapshot) {
+        if (plan == null || snapshot == null
+                || !TurnTaskCursorSnapshot.VERSION.equals(snapshot.version())
+                || snapshot.currentTaskIndex() < 0
+                || snapshot.currentTaskIndex() >= plan.tasks().size()
+                || snapshot.taskStates().size() != plan.tasks().size()) {
+            throw new IllegalArgumentException("Cursor snapshot is incompatible with the task plan");
+        }
+        for (int index = 0; index < plan.tasks().size(); index++) {
+            TurnTaskExecutionState state = snapshot.taskStates().get(index);
+            if (state == null
+                    || !java.util.Objects.equals(plan.tasks().get(index).taskId(), state.taskId())
+                    || state.status() == null
+                    || index < snapshot.currentTaskIndex() && !terminal(state.status())
+                    || index == snapshot.currentTaskIndex() && terminal(state.status())
+                    || index > snapshot.currentTaskIndex() && state.status() != TurnTaskStatus.PENDING) {
+                throw new IllegalArgumentException("Cursor task snapshot is inconsistent");
+            }
+        }
+        List<EvidenceRequest> requests = plan.tasks().stream()
+                .flatMap(task -> task.evidenceRequests().stream())
+                .toList();
+        if (snapshot.evidenceStates().size() != requests.size()) {
+            throw new IllegalArgumentException("Cursor evidence snapshot size is inconsistent");
+        }
+        int evidenceIndex = 0;
+        for (int taskIndex = 0; taskIndex < plan.tasks().size(); taskIndex++) {
+            for (EvidenceRequest request : plan.tasks().get(taskIndex).evidenceRequests()) {
+                TurnTaskCursorSnapshot.EvidenceState state =
+                        snapshot.evidenceStates().get(evidenceIndex++);
+                if (state == null || state.status() == null) {
+                    throw new IllegalArgumentException("Cursor evidence snapshot is inconsistent");
+                }
+                boolean pastTaskStillPending = taskIndex < snapshot.currentTaskIndex()
+                        && state.status() == EvidenceRequestStatus.PENDING;
+                boolean futureTaskChanged = taskIndex > snapshot.currentTaskIndex()
+                        && (state.status() != request.initialStatus()
+                        || !java.util.Objects.equals(
+                        state.safeReasonCode(), request.safeReasonCode())
+                        || state.completedReference() != null);
+                TurnTaskCursorSnapshot.CompletedEvidenceReference reference =
+                        state.completedReference();
+                boolean invalidReference = reference != null
+                        && (taskIndex >= snapshot.currentTaskIndex()
+                        || state.status() == EvidenceRequestStatus.PENDING
+                        || !hasText(reference.executionKey())
+                        || !hasText(reference.responseMessageId())
+                        || !hasText(reference.originatingTurnId())
+                        || !hasText(reference.toolCallId()));
+                if (!java.util.Objects.equals(
+                        request.evidenceRequestId(), state.evidenceRequestId())
+                        || pastTaskStillPending
+                        || futureTaskChanged
+                        || invalidReference) {
+                    throw new IllegalArgumentException("Cursor evidence snapshot is inconsistent");
+                }
+            }
+        }
+    }
+
+    private static boolean terminal(TurnTaskStatus status) {
+        return switch (status) {
+            case SUCCESS, NO_TOOL_CALL, FAILED, BUDGET_EXHAUSTED -> true;
+            case PENDING, RUNNING, WAITING_APPROVAL -> false;
+        };
+    }
+
+    private static boolean hasText(String value) {
+        return value != null && !value.isBlank();
     }
 
     private void reduceCurrentAnswer(String safeReasonCode) {

@@ -59,6 +59,15 @@ public record AgentRunResult(
                 CurrentTurnKnowledgeHitHolder.metadataSnapshot());
     }
 
+    public static AgentRunResult failure(long durationMs, boolean knowledgeHit, String errorType) {
+        return new AgentRunResult(
+                Status.ERROR,
+                durationMs,
+                StringUtils.hasText(errorType) ? errorType : "TASK_PLAN_FAILURE",
+                knowledgeHit,
+                CurrentTurnKnowledgeHitHolder.metadataSnapshot());
+    }
+
     /**
      * 构造部分完成结果：run 在仍有有效进展时被预算/轮次耗尽或验证未通过中止，
      * 例如可选工作在工具预算耗尽后带显式限制收尾。

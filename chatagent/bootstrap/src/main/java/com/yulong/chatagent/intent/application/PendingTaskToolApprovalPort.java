@@ -10,7 +10,6 @@ import org.springframework.stereotype.Component;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.HexFormat;
-import java.util.List;
 import java.util.UUID;
 
 /** Stages runtime approvals in their own v2 state and Redis namespace. */
@@ -55,7 +54,7 @@ public class PendingTaskToolApprovalPort implements ToolApprovalPort {
                 request.continuation(),
                 planHash(request),
                 request.budgetSnapshot(),
-                List.of()));
+                request.cursorSnapshot()));
         return challenge;
     }
 

@@ -3,6 +3,11 @@ package com.yulong.chatagent.agent;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.yulong.chatagent.agent.runtime.AgentRunBudget;
 import com.yulong.chatagent.agent.runtime.AgentRunPolicy;
+import com.yulong.chatagent.agent.runtime.TurnTaskCursor;
+import com.yulong.chatagent.agent.runtime.contract.ApprovedToolProposal;
+import com.yulong.chatagent.agent.runtime.contract.ContractTestSupport;
+import com.yulong.chatagent.agent.runtime.contract.ToolPolicy;
+import com.yulong.chatagent.agent.runtime.contract.TurnExecutionContract;
 import com.yulong.chatagent.agent.tools.DescribedToolCallback;
 import com.yulong.chatagent.agent.tools.ToolApprovalChallenge;
 import com.yulong.chatagent.agent.tools.ToolApprovalChallengeBuilder;
@@ -26,6 +31,10 @@ import org.springframework.ai.tool.ToolCallback;
 import org.springframework.ai.tool.definition.ToolDefinition;
 
 import java.time.LocalDateTime;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -79,6 +88,9 @@ class AgentToolExecutionCoordinatorDispatchTest {
         assertThat(trm.getResponses().get(0).responseData()).doesNotContain("should-not-happen");
         // approval challenge 已 stage。
         assertThat(approval.stagedCount).isEqualTo(1);
+        assertThat(coordinated.outcomes()).singleElement()
+                .satisfies(outcome -> assertThat(outcome.code())
+                        .isEqualTo(ToolCallOutcome.Code.APPROVAL_REQUIRED));
     }
 
     @Test
@@ -248,6 +260,524 @@ class AgentToolExecutionCoordinatorDispatchTest {
                 .isEqualTo("TOOL_PROPOSAL_BUDGET_EXHAUSTED");
     }
 
+    @Test
+    void exactApprovalDispatchesOnceAndLedgerReplayConsumesNoBudget() {
+        AtomicInteger dispatchCount = new AtomicInteger();
+        ToolCallback callback = describedCallback(
+                "sendEmail", "sent", dispatchCount, ToolEffectClass.NON_IDEMPOTENT);
+        ToolExecutionDescriptor descriptor =
+                ((DescribedToolCallback) callback).descriptor();
+        AgentRunBudget budget = new AgentRunBudget(
+                new AgentRunPolicy(4, 2, 4, 4, 4, 60_000), System.nanoTime());
+        RecordingLedgerPort ledger = new RecordingLedgerPort();
+        TurnExecutionContract continuation = approvedContinuation(
+                "c1", descriptor, "task-1", 0);
+        ToolDispatchContext context = new ToolDispatchContext(
+                "session-1", "turn-1", null, ledger, budget,
+                new ToolExecutionDescriptorResolver(List.of(callback)),
+                continuation.tools().approvedProposal(), "policy-v2",
+                TurnExecutionContract.VERSION, "task-1", 0, continuation, null);
+        AgentToolExecutionCoordinator coordinator =
+                new AgentToolExecutionCoordinator(List.of(callback), 4);
+
+        AgentToolExecutionCoordinator.CoordinatedExecution first =
+                coordinator.executeCoordinated(promptFor("c1", "sendEmail", "{}"), responseFor(
+                        "c1", "sendEmail", "{}"), context);
+
+        assertThat(dispatchCount).hasValue(1);
+        assertThat(budget.getToolProposalsConsumed()).isZero();
+        assertThat(budget.getActualDispatchesConsumed()).isEqualTo(1);
+        assertThat(first.outcomes()).singleElement()
+                .satisfies(outcome -> assertThat(outcome.code()).isEqualTo(ToolCallOutcome.Code.SUCCESS));
+
+        String key = "approval:v1:" + sha256("c1");
+        ledger.preloadSucceeded(key, "c1", "sendEmail", "sent");
+        AgentToolExecutionCoordinator.CoordinatedExecution replay =
+                coordinator.executeCoordinated(promptFor("c1", "sendEmail", "{}"), responseFor(
+                        "c1", "sendEmail", "{}"), context);
+
+        assertThat(dispatchCount).hasValue(1);
+        assertThat(budget.getToolProposalsConsumed()).isZero();
+        assertThat(budget.getActualDispatchesConsumed()).isEqualTo(1);
+        assertThat(replay.outcomes()).singleElement()
+                .satisfies(outcome -> assertThat(outcome.code()).isEqualTo(ToolCallOutcome.Code.SUCCESS));
+    }
+
+    @Test
+    void stageThenConfirmConsumesProposalOnceAndDispatchesCallbackOnce() {
+        AtomicInteger dispatchCount = new AtomicInteger();
+        ToolCallback callback = describedCallback(
+                "sendEmail", "sent", dispatchCount, ToolEffectClass.NON_IDEMPOTENT);
+        ToolExecutionDescriptor descriptor =
+                ((DescribedToolCallback) callback).descriptor();
+        AgentRunBudget budget = new AgentRunBudget(
+                new AgentRunPolicy(4, 2, 4, 4, 4, 60_000), System.nanoTime());
+        RecordingLedgerPort ledger = new RecordingLedgerPort();
+        RecordingApprovalPort approval = new RecordingApprovalPort();
+        TurnExecutionContract base = ContractTestSupport.contract("approved action");
+        ToolExecutionDescriptorResolver resolver =
+                new ToolExecutionDescriptorResolver(List.of(callback));
+        AgentToolExecutionCoordinator coordinator =
+                new AgentToolExecutionCoordinator(List.of(callback), 4);
+        ToolDispatchContext proposalContext = new ToolDispatchContext(
+                "session-1", "turn-1", approval, ledger, budget, resolver,
+                null, "policy-v2", TurnExecutionContract.VERSION,
+                "task-1", 0, base,
+                new TurnTaskCursor(base.taskPlan(), budget).snapshot());
+
+        var staged = coordinator.executeCoordinated(
+                promptFor("model-call", "sendEmail", "{}"),
+                responseFor("model-call", "sendEmail", "{}"),
+                proposalContext);
+
+        assertThat(staged.outcomes().get(0).code())
+                .isEqualTo(ToolCallOutcome.Code.APPROVAL_REQUIRED);
+        assertThat(approval.lastRequest).isNotNull();
+        assertThat(dispatchCount).hasValue(0);
+        assertThat(budget.getToolProposalsConsumed()).isEqualTo(1);
+        assertThat(budget.getActualDispatchesConsumed()).isZero();
+
+        TurnExecutionContract approved = approvedContinuation(
+                "appr-1", descriptor, "task-1", 0);
+        ToolDispatchContext approvedContext = new ToolDispatchContext(
+                "session-1", "turn-1", approval, ledger, budget, resolver,
+                approved.tools().approvedProposal(), "policy-v2",
+                TurnExecutionContract.VERSION, "task-1", 0, approved,
+                approval.lastRequest.cursorSnapshot());
+        coordinator.executeCoordinated(
+                promptFor("appr-1", "sendEmail", "{}"),
+                responseFor("appr-1", "sendEmail", "{}"),
+                approvedContext);
+
+        assertThat(dispatchCount).hasValue(1);
+        assertThat(budget.getToolProposalsConsumed()).isEqualTo(1);
+        assertThat(budget.getActualDispatchesConsumed()).isEqualTo(1);
+
+        ledger.preloadSucceeded(
+                "approval:v1:" + sha256("appr-1"),
+                "appr-1",
+                "sendEmail",
+                "sent");
+        coordinator.executeCoordinated(
+                promptFor("appr-1", "sendEmail", "{}"),
+                responseFor("appr-1", "sendEmail", "{}"),
+                approvedContext);
+        assertThat(dispatchCount).hasValue(1);
+        assertThat(budget.getToolProposalsConsumed()).isEqualTo(1);
+        assertThat(budget.getActualDispatchesConsumed()).isEqualTo(1);
+    }
+
+    @Test
+    void staleApprovalIdentityConsumesNeitherProposalNorDispatchBudget() {
+        AtomicInteger dispatchCount = new AtomicInteger();
+        ToolCallback callback = describedCallback(
+                "sendEmail", "sent", dispatchCount, ToolEffectClass.NON_IDEMPOTENT);
+        ToolExecutionDescriptor descriptor =
+                ((DescribedToolCallback) callback).descriptor();
+        AgentRunBudget budget = new AgentRunBudget(
+                new AgentRunPolicy(4, 2, 4, 4, 4, 60_000), System.nanoTime());
+        TurnExecutionContract continuation = approvedContinuation(
+                "c1", descriptor, "task-1", 0);
+        ToolDispatchContext context = new ToolDispatchContext(
+                "session-1", "turn-1", null, new RecordingLedgerPort(), budget,
+                new ToolExecutionDescriptorResolver(List.of(callback)),
+                continuation.tools().approvedProposal(), "policy-v2",
+                TurnExecutionContract.VERSION, "task-1", 0, continuation, null);
+        AgentToolExecutionCoordinator coordinator =
+                new AgentToolExecutionCoordinator(List.of(callback), 4);
+
+        AgentToolExecutionCoordinator.CoordinatedExecution result =
+                coordinator.executeCoordinated(
+                        promptFor("wrong-id", "sendEmail", "{}"),
+                        responseFor("wrong-id", "sendEmail", "{}"),
+                        context);
+
+        assertThat(dispatchCount).hasValue(0);
+        assertThat(budget.getToolProposalsConsumed()).isZero();
+        assertThat(budget.getActualDispatchesConsumed()).isZero();
+        assertThat(result.outcomes()).singleElement().satisfies(outcome -> {
+            assertThat(outcome.code()).isEqualTo(ToolCallOutcome.Code.APPROVAL_FAILURE);
+            assertThat(outcome.safeReasonCode()).isEqualTo("TOOL_APPROVAL_STALE");
+        });
+    }
+
+    @Test
+    void webCapCountsActualCallbacksAndDoesNotBlockNonWebDispatch() {
+        AtomicInteger webDispatches = new AtomicInteger();
+        AtomicInteger otherDispatches = new AtomicInteger();
+        ToolCallback web = describedCallback(
+                "webSearch", "web-result", webDispatches, ToolEffectClass.READ_ONLY, 2);
+        ToolCallback other = describedCallback(
+                "SessionFileSearchTool", "kb-result", otherDispatches, ToolEffectClass.READ_ONLY);
+        AgentRunBudget budget = new AgentRunBudget(
+                new AgentRunPolicy(8, 4, 8, 8, 8, 60_000), 2, System.nanoTime());
+        AgentToolExecutionCoordinator coordinator =
+                new AgentToolExecutionCoordinator(List.of(web, other), 4);
+        ToolDispatchContext context = new ToolDispatchContext(
+                "session-1", "turn-1", null, null, budget,
+                new ToolExecutionDescriptorResolver(List.of(web, other)));
+
+        var first = coordinator.executeCoordinated(
+                promptFor("w1", "webSearch", "{\"q\":\"one\"}"),
+                responseFor("w1", "webSearch", "{\"q\":\"one\"}"), context);
+        var second = coordinator.executeCoordinated(
+                promptFor("w2", "webSearch", "{\"q\":\"two\"}"),
+                responseFor("w2", "webSearch", "{\"q\":\"two\"}"), context);
+        var exhausted = coordinator.executeCoordinated(
+                promptFor("w3", "webSearch", "{\"q\":\"three\"}"),
+                responseFor("w3", "webSearch", "{\"q\":\"three\"}"), context);
+        var nonWeb = coordinator.executeCoordinated(
+                promptFor("k1", "SessionFileSearchTool", "{\"q\":\"kb\"}"),
+                responseFor("k1", "SessionFileSearchTool", "{\"q\":\"kb\"}"), context);
+
+        assertThat(first.outcomes().get(0).code()).isEqualTo(ToolCallOutcome.Code.SUCCESS);
+        assertThat(second.outcomes().get(0).code()).isEqualTo(ToolCallOutcome.Code.SUCCESS);
+        assertThat(exhausted.outcomes().get(0).safeReasonCode())
+                .isEqualTo("WEB_DISPATCH_BUDGET_EXHAUSTED");
+        assertThat(nonWeb.outcomes().get(0).code()).isEqualTo(ToolCallOutcome.Code.SUCCESS);
+        assertThat(webDispatches).hasValue(2);
+        assertThat(otherDispatches).hasValue(1);
+        assertThat(budget.getActualDispatchesConsumed()).isEqualTo(3);
+    }
+
+    @Test
+    void webRetryCannotExceedActualDispatchCap() {
+        AtomicInteger dispatches = new AtomicInteger();
+        ToolCallback delegate = stubCallback(
+                "webSearch",
+                "Error: web search is temporarily unavailable.",
+                dispatches,
+                true);
+        ToolCallback web = new DescribedToolCallback(
+                delegate,
+                new ToolExecutionDescriptor(
+                        "webSearch", ToolEffectClass.READ_ONLY,
+                        DeadlineMode.ENFORCED, false, 1));
+        RecordingLedgerPort ledger = new RecordingLedgerPort();
+        ledger.retryEnabled = true;
+        AgentRunBudget budget = new AgentRunBudget(
+                new AgentRunPolicy(4, 2, 4, 4, 4, 60_000), 1, System.nanoTime());
+        AgentToolExecutionCoordinator coordinator =
+                new AgentToolExecutionCoordinator(List.of(web), 4);
+        ToolDispatchContext context = new ToolDispatchContext(
+                "session-1", "turn-1", null, ledger, budget,
+                new ToolExecutionDescriptorResolver(List.of(web)));
+
+        var result = coordinator.executeCoordinated(
+                promptFor("w1", "webSearch", "{\"q\":\"one\"}"),
+                responseFor("w1", "webSearch", "{\"q\":\"one\"}"),
+                context);
+
+        assertThat(dispatches).hasValue(1);
+        assertThat(budget.getWebDispatchesConsumed()).isEqualTo(1);
+        assertThat(result.outcomes().get(0).code())
+                .isEqualTo(ToolCallOutcome.Code.CALLBACK_FAILURE);
+    }
+
+    @Test
+    void allowedWebRetryConsumesSecondActualWebDispatch() {
+        AtomicInteger dispatches = new AtomicInteger();
+        ToolDefinition definition = ToolDefinition.builder()
+                .name("webSearch")
+                .description("webSearch")
+                .inputSchema("{}")
+                .build();
+        ToolCallback delegate = new ToolCallback() {
+            @Override
+            public ToolDefinition getToolDefinition() {
+                return definition;
+            }
+
+            @Override
+            public String call(String toolInput) {
+                return dispatches.incrementAndGet() == 1
+                        ? "Error: web search is temporarily unavailable."
+                        : "web-result";
+            }
+
+            @Override
+            public String call(String toolInput, ToolContext toolContext) {
+                return call(toolInput);
+            }
+        };
+        ToolCallback web = new DescribedToolCallback(
+                delegate,
+                new ToolExecutionDescriptor(
+                        "webSearch", ToolEffectClass.READ_ONLY,
+                        DeadlineMode.ENFORCED, false, 2));
+        RecordingLedgerPort ledger = new RecordingLedgerPort();
+        ledger.retryEnabled = true;
+        AgentRunBudget budget = new AgentRunBudget(
+                new AgentRunPolicy(4, 2, 4, 4, 4, 60_000), 2, System.nanoTime());
+        AgentToolExecutionCoordinator coordinator =
+                new AgentToolExecutionCoordinator(List.of(web), 4);
+        ToolDispatchContext context = new ToolDispatchContext(
+                "session-1", "turn-1", null, ledger, budget,
+                new ToolExecutionDescriptorResolver(List.of(web)));
+
+        var result = coordinator.executeCoordinated(
+                promptFor("w1", "webSearch", "{\"q\":\"one\"}"),
+                responseFor("w1", "webSearch", "{\"q\":\"one\"}"),
+                context);
+
+        assertThat(result.outcomes().get(0).code()).isEqualTo(ToolCallOutcome.Code.SUCCESS);
+        assertThat(dispatches).hasValue(2);
+        assertThat(budget.getActualDispatchesConsumed()).isEqualTo(2);
+        assertThat(budget.getWebDispatchesConsumed()).isEqualTo(2);
+    }
+
+    @Test
+    void retryDeadlineExhaustionTerminatesAttemptTwoAndRedeliveryReplaysIt() {
+        AtomicInteger dispatches = new AtomicInteger();
+        ToolCallback delegate = stubCallback(
+                "webSearch",
+                "Error: web search is temporarily unavailable.",
+                dispatches,
+                true);
+        ToolCallback web = new DescribedToolCallback(
+                delegate,
+                new ToolExecutionDescriptor(
+                        "webSearch", ToolEffectClass.READ_ONLY,
+                        DeadlineMode.ENFORCED, false, 2));
+        Instant now = Instant.parse("2026-07-26T00:00:00Z");
+        MutableClock clock = new MutableClock(now);
+        AgentRunBudget budget = AgentRunBudget.restore(
+                new com.yulong.chatagent.agent.runtime.AgentRunBudgetSnapshot(
+                        com.yulong.chatagent.agent.runtime.AgentRunBudgetSnapshot.VERSION,
+                        4, 4, 4, 4,
+                        0, 0, 0, 0,
+                        null, now.plusSeconds(1)),
+                System.nanoTime(),
+                clock);
+        RecordingLedgerPort ledger = new RecordingLedgerPort();
+        ledger.retryEnabled = true;
+        ledger.afterPrepareRetry = () -> clock.advanceSeconds(2);
+        AgentToolExecutionCoordinator coordinator =
+                new AgentToolExecutionCoordinator(List.of(web), 4);
+        ToolDispatchContext context = new ToolDispatchContext(
+                "session-1", "turn-1", null, ledger, budget,
+                new ToolExecutionDescriptorResolver(List.of(web)));
+
+        var first = coordinator.executeCoordinated(
+                promptFor("w1", "webSearch", "{\"q\":\"one\"}"),
+                responseFor("w1", "webSearch", "{\"q\":\"one\"}"),
+                context);
+
+        assertThat(dispatches).hasValue(1);
+        assertThat(budget.getActualDispatchesConsumed()).isEqualTo(1);
+        assertThat(budget.getWebDispatchesConsumed()).isEqualTo(1);
+        assertThat(first.outcomes()).singleElement().satisfies(outcome -> {
+            assertThat(outcome.code()).isEqualTo(ToolCallOutcome.Code.BUDGET_EXHAUSTED);
+            assertThat(outcome.safeReasonCode()).isEqualTo("ELAPSED_DEADLINE_EXHAUSTED");
+        });
+        AgentToolExecutionCoordinator.TerminalCommit commit =
+                first.terminalCommits().get(0);
+        assertThat(commit.expectedAttempt()).isEqualTo(2);
+        assertThat(ledger.commitTerminalResponse(
+                commit.executionKey(),
+                commit.expectedState(),
+                new ToolExecutionLedgerPort.TerminalUpdate(
+                        commit.terminalState(), null, commit.responseHash(),
+                        commit.safeErrorCode(), commit.expectedAttempt()),
+                new ToolExecutionLedgerPort.ToolResponseCommitRequest(
+                        "session-1", "turn-1", first.response().getResponses().get(0))))
+                .isNotNull();
+        assertThat(ledger.row(commit.executionKey())).satisfies(row -> {
+            assertThat(row.state()).isEqualTo("FAILED_KNOWN");
+            assertThat(row.attempt()).isEqualTo(2);
+        });
+
+        var replay = coordinator.executeCoordinated(
+                promptFor("w1", "webSearch", "{\"q\":\"one\"}"),
+                responseFor("w1", "webSearch", "{\"q\":\"one\"}"),
+                context);
+
+        assertThat(dispatches).hasValue(1);
+        assertThat(replay.terminalCommits()).isEmpty();
+        assertThat(replay.outcomes()).singleElement().satisfies(outcome -> {
+            assertThat(outcome.code()).isEqualTo(ToolCallOutcome.Code.BUDGET_EXHAUSTED);
+            assertThat(outcome.safeReasonCode()).isEqualTo("ELAPSED_DEADLINE_EXHAUSTED");
+        });
+    }
+
+    @Test
+    void retryDispatchCasFailureTerminatesPreparedAttemptTwoAndReplays() {
+        AtomicInteger dispatches = new AtomicInteger();
+        ToolCallback web = describedCallback(
+                "webSearch", "Error: web search is temporarily unavailable.",
+                dispatches, ToolEffectClass.READ_ONLY, 2);
+        RecordingLedgerPort ledger = new RecordingLedgerPort();
+        ledger.retryEnabled = true;
+        ledger.failRetryDispatch = true;
+        AgentRunBudget budget = new AgentRunBudget(
+                new AgentRunPolicy(4, 2, 4, 4, 4, 60_000), 2, System.nanoTime());
+        AgentToolExecutionCoordinator coordinator =
+                new AgentToolExecutionCoordinator(List.of(web), 4);
+        ToolDispatchContext context = new ToolDispatchContext(
+                "session-1", "turn-1", null, ledger, budget,
+                new ToolExecutionDescriptorResolver(List.of(web)));
+
+        var first = coordinator.executeCoordinated(
+                promptFor("w1", "webSearch", "{\"q\":\"one\"}"),
+                responseFor("w1", "webSearch", "{\"q\":\"one\"}"), context);
+
+        assertThat(dispatches).hasValue(1);
+        assertThat(first.outcomes().get(0).code())
+                .isEqualTo(ToolCallOutcome.Code.REPEATED_CALL_BLOCKED);
+        AgentToolExecutionCoordinator.TerminalCommit commit = first.terminalCommits().get(0);
+        assertThat(commit.expectedState()).isEqualTo("PREPARED");
+        assertThat(commit.expectedAttempt()).isEqualTo(2);
+        ledger.commitTerminalResponse(
+                commit.executionKey(), commit.expectedState(),
+                new ToolExecutionLedgerPort.TerminalUpdate(
+                        commit.terminalState(), null, commit.responseHash(),
+                        commit.safeErrorCode(), commit.expectedAttempt()),
+                new ToolExecutionLedgerPort.ToolResponseCommitRequest(
+                        "session-1", "turn-1", first.response().getResponses().get(0)));
+        assertThat(ledger.row(commit.executionKey()).state()).isEqualTo("FAILED_KNOWN");
+
+        var replay = coordinator.executeCoordinated(
+                promptFor("w1", "webSearch", "{\"q\":\"one\"}"),
+                responseFor("w1", "webSearch", "{\"q\":\"one\"}"), context);
+        assertThat(dispatches).hasValue(1);
+        assertThat(replay.terminalCommits()).isEmpty();
+        assertThat(replay.outcomes().get(0).code())
+                .isEqualTo(ToolCallOutcome.Code.REPEATED_CALL_BLOCKED);
+    }
+
+    @Test
+    void retryDispatchCasFailureReplaysLedgerWhenAnotherOwnerAdvancedIt() {
+        AtomicInteger dispatches = new AtomicInteger();
+        ToolCallback web = describedCallback(
+                "webSearch", "Error: web search is temporarily unavailable.",
+                dispatches, ToolEffectClass.READ_ONLY, 2);
+        RecordingLedgerPort ledger = new RecordingLedgerPort();
+        ledger.retryEnabled = true;
+        ledger.advanceRetryToTerminal = true;
+        AgentRunBudget budget = new AgentRunBudget(
+                new AgentRunPolicy(4, 2, 4, 4, 4, 60_000), 2, System.nanoTime());
+        AgentToolExecutionCoordinator coordinator =
+                new AgentToolExecutionCoordinator(List.of(web), 4);
+        ToolDispatchContext context = new ToolDispatchContext(
+                "session-1", "turn-1", null, ledger, budget,
+                new ToolExecutionDescriptorResolver(List.of(web)));
+
+        var result = coordinator.executeCoordinated(
+                promptFor("w1", "webSearch", "{\"q\":\"one\"}"),
+                responseFor("w1", "webSearch", "{\"q\":\"one\"}"), context);
+
+        assertThat(dispatches).hasValue(1);
+        assertThat(result.terminalCommits()).isEmpty();
+        assertThat(result.outcomes().get(0).code()).isEqualTo(ToolCallOutcome.Code.SUCCESS);
+        assertThat(result.response().getResponses().get(0).responseData())
+                .isEqualTo("advanced-result");
+    }
+
+    @Test
+    void coordinatorProducesTypedUnknownSchemaDeadlineAndRepeatedOutcomes() {
+        AgentRunBudget unknownBudget = new AgentRunBudget(
+                new AgentRunPolicy(4, 2, 4, 4, 4, 60_000), System.nanoTime());
+        var unknown = new AgentToolExecutionCoordinator(List.of(), 4)
+                .executeCoordinated(
+                        promptFor("u1", "missingTool", "{}"),
+                        responseFor("u1", "missingTool", "{}"),
+                        new ToolDispatchContext(
+                                "session", "turn", null, null, unknownBudget,
+                                new ToolExecutionDescriptorResolver(List.of())));
+        assertThat(unknown.outcomes().get(0).code())
+                .isEqualTo(ToolCallOutcome.Code.UNKNOWN_TOOL);
+
+        AtomicInteger schemaDispatches = new AtomicInteger();
+        ToolDefinition schemaDefinition = ToolDefinition.builder()
+                .name("strictTool")
+                .description("strict")
+                .inputSchema("""
+                        {"type":"object","required":["q"],"properties":{"q":{"type":"string"}}}
+                        """)
+                .build();
+        ToolCallback schemaDelegate = new ToolCallback() {
+            @Override
+            public ToolDefinition getToolDefinition() {
+                return schemaDefinition;
+            }
+
+            @Override
+            public String call(String toolInput) {
+                schemaDispatches.incrementAndGet();
+                return "unexpected";
+            }
+        };
+        ToolCallback strict = new DescribedToolCallback(
+                schemaDelegate,
+                new ToolExecutionDescriptor(
+                        "strictTool", ToolEffectClass.READ_ONLY,
+                        DeadlineMode.ENFORCED, false, 0));
+        var schema = new AgentToolExecutionCoordinator(List.of(strict), 4)
+                .executeCoordinated(
+                        promptFor("s1", "strictTool", "{}"),
+                        responseFor("s1", "strictTool", "{}"),
+                        new ToolDispatchContext(
+                                "session", "turn", null, null,
+                                new AgentRunBudget(
+                                        new AgentRunPolicy(4, 2, 4, 4, 4, 60_000),
+                                        System.nanoTime()),
+                                new ToolExecutionDescriptorResolver(List.of(strict))));
+        assertThat(schema.outcomes().get(0).code())
+                .isEqualTo(ToolCallOutcome.Code.SCHEMA_FAILURE);
+        assertThat(schemaDispatches).hasValue(0);
+
+        AtomicInteger deadlineDispatches = new AtomicInteger();
+        ToolCallback unsupported = new DescribedToolCallback(
+                stubCallback("unsupported", "unexpected", deadlineDispatches, true),
+                new ToolExecutionDescriptor(
+                        "unsupported", ToolEffectClass.READ_ONLY,
+                        DeadlineMode.UNSUPPORTED, false, 0));
+        var deadline = new AgentToolExecutionCoordinator(List.of(unsupported), 4)
+                .executeCoordinated(
+                        promptFor("d1", "unsupported", "{}"),
+                        responseFor("d1", "unsupported", "{}"),
+                        new ToolDispatchContext(
+                                "session", "turn", null, null,
+                                new AgentRunBudget(
+                                        new AgentRunPolicy(4, 2, 4, 4, 4, 60_000),
+                                        System.nanoTime()),
+                                new ToolExecutionDescriptorResolver(List.of(unsupported))));
+        assertThat(deadline.outcomes().get(0).code())
+                .isEqualTo(ToolCallOutcome.Code.DEADLINE_FAILURE);
+        assertThat(deadlineDispatches).hasValue(0);
+
+        AtomicInteger repeatedDispatches = new AtomicInteger();
+        ToolCallback readOnly = describedCallback(
+                "webSearch", "unexpected", repeatedDispatches, ToolEffectClass.READ_ONLY);
+        RecordingLedgerPort ledger = new RecordingLedgerPort();
+        ledger.preloadPrepared("dispatch:v1:" + sha256(
+                "turn\0webSearch\0" + sha256("{\"q\":\"same\"}")));
+        AgentRunBudget repeatedBudget = new AgentRunBudget(
+                new AgentRunPolicy(4, 2, 4, 4, 4, 60_000), System.nanoTime());
+        var repeated = new AgentToolExecutionCoordinator(List.of(readOnly), 4)
+                .executeCoordinated(
+                        promptFor("r1", "webSearch", "{\"q\":\"same\"}"),
+                        responseFor("r1", "webSearch", "{\"q\":\"same\"}"),
+                        new ToolDispatchContext(
+                                "session", "turn", null, ledger, repeatedBudget,
+                                new ToolExecutionDescriptorResolver(List.of(readOnly))));
+        assertThat(repeated.outcomes().get(0).code())
+                .isEqualTo(ToolCallOutcome.Code.REPEATED_CALL_BLOCKED);
+        assertThat(repeatedDispatches).hasValue(0);
+        assertThat(repeatedBudget.getActualDispatchesConsumed()).isZero();
+    }
+
+    @Test
+    void springToolRetrievalFailureProducesTypedRetryableFailure() {
+        ToolCallOutcome outcome = ToolCallOutcome.classify(
+                "call-1", "Contract retrieval failed: DEPENDENCY_FAILURE");
+
+        assertThat(outcome.code()).isEqualTo(ToolCallOutcome.Code.CALLBACK_FAILURE);
+        assertThat(outcome.safeReasonCode())
+                .isEqualTo("TOOL_RETRIEVAL_DEPENDENCY_FAILURE");
+        assertThat(outcome.retryable("Contract retrieval failed: DEPENDENCY_FAILURE")).isTrue();
+    }
+
     // ── helpers ──────────────────────────────────────────────────────────
 
     private static ToolCallback stubCallback(String name, String result, AtomicInteger dispatchCount, boolean readOnly) {
@@ -274,17 +804,74 @@ class AgentToolExecutionCoordinatorDispatchTest {
     private static ToolCallback describedCallback(String name, String result,
                                                    AtomicInteger dispatchCount,
                                                    ToolEffectClass effectClass) {
+        return describedCallback(name, result, dispatchCount, effectClass, 0);
+    }
+
+    private static ToolCallback describedCallback(String name, String result,
+                                                   AtomicInteger dispatchCount,
+                                                   ToolEffectClass effectClass,
+                                                   int perRunDispatchCap) {
         ToolCallback delegate = stubCallback(name, result, dispatchCount, effectClass == ToolEffectClass.READ_ONLY);
         return new DescribedToolCallback(delegate, new ToolExecutionDescriptor(
-                name, effectClass, DeadlineMode.ENFORCED, false, 0));
+                name, effectClass, DeadlineMode.ENFORCED, false, perRunDispatchCap));
+    }
+
+    private static TurnExecutionContract approvedContinuation(
+            String approvalId,
+            ToolExecutionDescriptor descriptor,
+            String taskId,
+            int taskIndex) {
+        TurnExecutionContract base = ContractTestSupport.contract("approved action");
+        ApprovedToolProposal approved = new ApprovedToolProposal(
+                approvalId,
+                descriptor.callbackName(),
+                "{}",
+                sha256("{}"),
+                descriptor.stableHash(),
+                "policy-v2",
+                TurnExecutionContract.VERSION);
+        ToolPolicy tools = new ToolPolicy(
+                base.tools().allowedTools(),
+                base.tools().retrievalVisible(),
+                approved,
+                taskId,
+                taskIndex,
+                null,
+                null);
+        return new TurnExecutionContract(
+                base.version(), base.taskPlan(), base.clarification(), tools,
+                base.memory(), base.answer(), base.ordering());
+    }
+
+    private static Prompt promptFor(String id, String name, String arguments) {
+        AssistantMessage assistant = AssistantMessage.builder()
+                .content("")
+                .toolCalls(List.of(new AssistantMessage.ToolCall(
+                        id, "function", name, arguments)))
+                .build();
+        return Prompt.builder().messages(List.of(assistant))
+                .chatOptions(DefaultToolCallingChatOptions.builder()
+                        .internalToolExecutionEnabled(false).build())
+                .build();
+    }
+
+    private static ChatResponse responseFor(String id, String name, String arguments) {
+        AssistantMessage assistant = AssistantMessage.builder()
+                .content("")
+                .toolCalls(List.of(new AssistantMessage.ToolCall(
+                        id, "function", name, arguments)))
+                .build();
+        return new ChatResponse(List.of(new Generation(assistant)));
     }
 
     static class RecordingApprovalPort implements ToolApprovalPort {
         int stagedCount;
+        ToolApprovalRequest lastRequest;
 
         @Override
         public ToolApprovalChallenge stageProposal(ToolApprovalRequest request) {
             stagedCount++;
+            lastRequest = request;
             return new ToolApprovalChallenge("appr-1", request.toolName(), request.rawArguments(),
                     sha256(request.rawArguments()), "{}", null);
         }
@@ -310,7 +897,12 @@ class AgentToolExecutionCoordinatorDispatchTest {
         int commitTerminalCount;
         String lastTerminalState;
         String lastPreparedKey;
+        boolean retryEnabled;
+        boolean failRetryDispatch;
+        boolean advanceRetryToTerminal;
+        Runnable afterPrepareRetry = () -> { };
         private final Map<String, JournalEntry> rows = new HashMap<>();
+        private final Map<String, ToolResponseMessage.ToolResponse> committedResponses = new HashMap<>();
 
         @Override
         public Optional<JournalEntry> prepare(JournalEntry entry) {
@@ -326,6 +918,50 @@ class AgentToolExecutionCoordinatorDispatchTest {
         @Override
         public boolean tryDispatch(String executionKey, String expectedState, int attempt, LocalDateTime dispatchedAt) {
             tryDispatchCount++;
+            JournalEntry entry = rows.get(executionKey);
+            if (entry == null || !expectedState.equals(entry.state()) || attempt != entry.attempt()) {
+                return false;
+            }
+            if (attempt == 2 && (failRetryDispatch || advanceRetryToTerminal)) {
+                if (advanceRetryToTerminal) {
+                    rows.put(executionKey, new JournalEntry(
+                            entry.id(), entry.executionKey(), entry.sessionId(), entry.turnId(),
+                            entry.approvalId(), entry.assistantMessageId(), entry.toolCallId(),
+                            entry.toolName(), entry.argumentHash(), entry.effectClass(), 2,
+                            "SUCCEEDED", null, "advanced-message", "advanced-hash",
+                            dispatchedAt, entry.callDeadlineMs(), entry.createdAt(), LocalDateTime.now()));
+                    committedResponses.put(executionKey, new ToolResponseMessage.ToolResponse(
+                            entry.toolCallId(), entry.toolName(), "advanced-result"));
+                }
+                return false;
+            }
+            rows.put(executionKey, new JournalEntry(
+                    entry.id(), entry.executionKey(), entry.sessionId(), entry.turnId(), entry.approvalId(),
+                    entry.assistantMessageId(), entry.toolCallId(), entry.toolName(), entry.argumentHash(),
+                    entry.effectClass(), attempt, "DISPATCHING", entry.safeErrorCode(),
+                    entry.responseMessageId(), entry.responseHash(), dispatchedAt,
+                    entry.callDeadlineMs(), entry.createdAt(), LocalDateTime.now()));
+            return true;
+        }
+
+        @Override
+        public boolean prepareRetry(
+                String executionKey,
+                int expectedAttempt,
+                int nextAttempt,
+                String safeErrorCode) {
+            JournalEntry entry = rows.get(executionKey);
+            if (!retryEnabled || entry == null || entry.attempt() != expectedAttempt
+                    || !"DISPATCHING".equals(entry.state())) {
+                return false;
+            }
+            rows.put(executionKey, new JournalEntry(
+                    entry.id(), entry.executionKey(), entry.sessionId(), entry.turnId(), entry.approvalId(),
+                    entry.assistantMessageId(), entry.toolCallId(), entry.toolName(), entry.argumentHash(),
+                    entry.effectClass(), nextAttempt, "PREPARED", safeErrorCode,
+                    entry.responseMessageId(), entry.responseHash(), entry.dispatchedAt(),
+                    entry.callDeadlineMs(), entry.createdAt(), LocalDateTime.now()));
+            afterPrepareRetry.run();
             return true;
         }
 
@@ -334,15 +970,38 @@ class AgentToolExecutionCoordinatorDispatchTest {
             commitTerminalCount++;
             lastTerminalState = update.newState();
             JournalEntry e = rows.get(executionKey);
-            if (e != null) {
-                rows.put(executionKey, new JournalEntry(
-                        e.id(), e.executionKey(), e.sessionId(), e.turnId(), e.approvalId(),
-                        e.assistantMessageId(), e.toolCallId(), e.toolName(), e.argumentHash(),
-                        e.effectClass(), e.attempt(), update.newState(), update.safeErrorCode(),
-                        update.responseMessageId(), update.responseHash(), e.dispatchedAt(),
-                        e.callDeadlineMs(), e.createdAt(), LocalDateTime.now()));
+            if (e == null || !expectedState.equals(e.state())
+                    || e.attempt() != update.expectedAttempt()) {
+                return false;
             }
+            rows.put(executionKey, new JournalEntry(
+                    e.id(), e.executionKey(), e.sessionId(), e.turnId(), e.approvalId(),
+                    e.assistantMessageId(), e.toolCallId(), e.toolName(), e.argumentHash(),
+                    e.effectClass(), e.attempt(), update.newState(), update.safeErrorCode(),
+                    update.responseMessageId(), update.responseHash(), e.dispatchedAt(),
+                    e.callDeadlineMs(), e.createdAt(), LocalDateTime.now()));
             return true;
+        }
+
+        @Override
+        public PersistedToolResponse commitTerminalResponse(
+                String executionKey,
+                String expectedState,
+                TerminalUpdate update,
+                ToolResponseCommitRequest response) {
+            if (!commitTerminal(executionKey, expectedState, update)) {
+                throw new IllegalStateException("terminal CAS conflict");
+            }
+            JournalEntry e = rows.get(executionKey);
+            String messageId = "message-" + commitTerminalCount;
+            rows.put(executionKey, new JournalEntry(
+                    e.id(), e.executionKey(), e.sessionId(), e.turnId(), e.approvalId(),
+                    e.assistantMessageId(), e.toolCallId(), e.toolName(), e.argumentHash(),
+                    e.effectClass(), e.attempt(), e.state(), e.safeErrorCode(),
+                    messageId, e.responseHash(), e.dispatchedAt(), e.callDeadlineMs(),
+                    e.createdAt(), LocalDateTime.now()));
+            committedResponses.put(executionKey, response.response());
+            return new PersistedToolResponse(messageId, 1L, response);
         }
 
         @Override
@@ -350,10 +1009,60 @@ class AgentToolExecutionCoordinatorDispatchTest {
             return Optional.ofNullable(rows.get(executionKey));
         }
 
+        @Override
+        public Optional<ToolResponseMessage.ToolResponse> loadCommittedResponse(String executionKey) {
+            return Optional.ofNullable(committedResponses.get(executionKey));
+        }
+
         void preloadSucceeded(String executionKey) {
+            preloadSucceeded(executionKey, "c1", "webSearch", "stored-result");
+        }
+
+        void preloadSucceeded(String executionKey, String callId, String toolName, String responseData) {
             rows.put(executionKey, new JournalEntry(
-                    "id", executionKey, "session-1", "turn-1", null, null, "c1", "webSearch",
-                    "h", "READ_ONLY", 1, "SUCCEEDED", null, null, "rh", null, null, null, null));
+                    "id", executionKey, "session-1", "turn-1", null, null, callId, toolName,
+                    "h", "READ_ONLY", 1, "SUCCEEDED", null, "message-1", "rh",
+                    null, null, null, null));
+            committedResponses.put(executionKey,
+                    new ToolResponseMessage.ToolResponse(callId, toolName, responseData));
+        }
+
+        void preloadPrepared(String executionKey) {
+            rows.put(executionKey, new JournalEntry(
+                    "id", executionKey, "session", "turn", null, null, "r1", "webSearch",
+                    "h", "READ_ONLY", 1, "PREPARED", null, null, null,
+                    null, null, null, null));
+        }
+
+        JournalEntry row(String executionKey) {
+            return rows.get(executionKey);
+        }
+    }
+
+    static final class MutableClock extends Clock {
+        private Instant instant;
+
+        MutableClock(Instant instant) {
+            this.instant = instant;
+        }
+
+        void advanceSeconds(long seconds) {
+            instant = instant.plusSeconds(seconds);
+        }
+
+        @Override
+        public ZoneId getZone() {
+            return ZoneOffset.UTC;
+        }
+
+        @Override
+        public Clock withZone(ZoneId zone) {
+            return this;
+        }
+
+        @Override
+        public Instant instant() {
+            return instant;
         }
     }
 }

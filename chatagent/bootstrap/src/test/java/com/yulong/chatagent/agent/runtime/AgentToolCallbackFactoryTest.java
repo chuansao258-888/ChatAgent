@@ -8,6 +8,7 @@ import com.yulong.chatagent.agent.runtime.contract.TurnExecutionContract;
 import com.yulong.chatagent.agent.runtime.contract.TurnTask;
 import com.yulong.chatagent.agent.runtime.contract.TurnTaskPlan;
 import com.yulong.chatagent.agent.tools.Tool;
+import com.yulong.chatagent.agent.tools.DescribedToolCallback;
 import com.yulong.chatagent.mcp.runtime.McpRolloutPolicy;
 import com.yulong.chatagent.mcp.runtime.McpRolloutProperties;
 import com.yulong.chatagent.support.dto.AgentDTO;
@@ -114,6 +115,34 @@ class AgentToolCallbackFactoryTest {
         List<ToolCallback> allowedCallbacks = factory.createCatalog(allowedAgent, contract);
         assertThat(allowedCallbacks).extracting(cb -> cb.getToolDefinition().name())
                 .contains("NormalOptionalTool", "mcp_custom_tool");
+    }
+
+    @Test
+    void shouldPropagateOwnedPerRunDispatchCapIntoDescriptor() {
+        DummyTool web = dummyTool("webSearch");
+        when(web.perRunDispatchCap()).thenReturn(3);
+        ToolFacadeService facadeService = mock(ToolFacadeService.class);
+        when(facadeService.getFixedTools()).thenReturn(List.of());
+        when(facadeService.getOptionalTools()).thenReturn(List.of(web));
+        McpRolloutProperties rolloutProps = new McpRolloutProperties();
+        rolloutProps.setMode("ALL");
+        AgentToolCallbackFactory factory = new AgentToolCallbackFactory(
+                facadeService, new McpRolloutPolicy(rolloutProps));
+        TurnExecutionContract contract = new TurnExecutionContract(
+                TurnExecutionContract.VERSION,
+                new TurnTaskPlan(TurnTaskPlan.VERSION, List.of(
+                        new TurnTask("T1", "web", null, null, null,
+                                List.of(new EvidenceRequest(
+                                        "e1", EvidenceSource.WEB, "query", null,
+                                        EvidenceRequestStatus.PENDING, null)),
+                                null, List.of()))),
+                null, null, null, null, null);
+
+        ToolCallback callback = factory.createCatalog(null, contract).get(0);
+
+        assertThat(callback).isInstanceOf(DescribedToolCallback.class);
+        assertThat(((DescribedToolCallback) callback).descriptor().perRunDispatchCap())
+                .isEqualTo(3);
     }
 
     private DummyTool dummyTool(String name) {

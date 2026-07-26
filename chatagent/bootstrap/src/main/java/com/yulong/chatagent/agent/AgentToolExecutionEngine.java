@@ -87,7 +87,7 @@ public class AgentToolExecutionEngine {
 
         // 没有工具调用时不做任何事；正常情况下外层 step() 已经挡住这个分支。
         if (!chatResponse.hasToolCalls()) {
-            return ExecutionOutcome.completed(false, null);
+            return ExecutionOutcome.noCall();
         }
 
         long startTime = System.nanoTime();
@@ -131,31 +131,42 @@ public class AgentToolExecutionEngine {
         // ARRB ARRB-AC-031: 完整工具参数/结果不进入 INFO/WARN 日志。这里只记录 trace/会话、
         // 工具数量、耗时与稳定结果状态（success），便于排查与统计，而不泄露原始工具响应正文。
         long durationMs = (System.nanoTime() - startTime) / 1_000_000;
-        log.info("Tool execution completed: traceId={}, sessionId={}, responses={}, durationMs={}, outcome=success",
+        ExecutionStatus executionStatus = reduceStatus(coordinated.outcomes());
+        String executionReason = firstReason(coordinated.outcomes(), executionStatus);
+        log.info("Tool execution completed: traceId={}, sessionId={}, responses={}, durationMs={}, outcome={}",
                 TraceContext.getTraceId(),
                 chatSessionId,
                 toolResponseMessage.getResponses().size(),
-                durationMs);
-        persistCommittedResponses(effectiveContext, coordinated, toolResponseMessage);
+                durationMs,
+                executionStatus);
+        List<CompletedToolReference> completedReferences =
+                persistCommittedResponses(effectiveContext, coordinated, toolResponseMessage);
 
         // terminate 工具目前虽可能被禁用，但保留这个终止协议，方便未来重新开放。
         boolean terminated = toolResponseMessage.getResponses()
                 .stream()
                 .anyMatch(resp -> resp.name().equals("terminate"));
-        String stopReason = stopReason(toolResponseMessage);
-        return new ExecutionOutcome(terminated, "CONFIRMATION_REQUIRED".equals(stopReason),
-                stopReason != null && !"CONFIRMATION_REQUIRED".equals(stopReason),
-                stopReason, toolResponseMessage);
+        return new ExecutionOutcome(
+                terminated,
+                executionStatus,
+                executionReason,
+                toolResponseMessage,
+                coordinated.outcomes(),
+                completedReferences);
     }
 
-    private void persistCommittedResponses(ToolDispatchContext context,
-                                           AgentToolExecutionCoordinator.CoordinatedExecution coordinated,
-                                           ToolResponseMessage normalized) {
+    private List<CompletedToolReference> persistCommittedResponses(
+            ToolDispatchContext context,
+            AgentToolExecutionCoordinator.CoordinatedExecution coordinated,
+            ToolResponseMessage normalized) {
         java.util.Map<String, AgentToolExecutionCoordinator.TerminalCommit> commits =
                 coordinated.terminalCommits().stream().collect(java.util.stream.Collectors.toMap(
                         AgentToolExecutionCoordinator.TerminalCommit::toolCallId,
                         java.util.function.Function.identity()));
         ToolExecutionLedgerPort ledger = context.ledgerPort();
+        List<CompletedToolReference> references = new java.util.ArrayList<>();
+        AgentMessageBridge.EvidenceSnapshot evidence =
+                messageBridge.snapshotCurrentEvidence(context.sessionId(), turnId);
         for (ToolResponseMessage.ToolResponse response : normalized.getResponses()) {
             AgentToolExecutionCoordinator.TerminalCommit commit = commits.get(response.id());
             if (commit == null) {
@@ -168,15 +179,19 @@ public class AgentToolExecutionEngine {
             }
             ToolExecutionLedgerPort.PersistedToolResponse persisted = ledger.commitTerminalResponse(
                     commit.executionKey(),
-                    "DISPATCHING",
+                    commit.expectedState(),
                     new ToolExecutionLedgerPort.TerminalUpdate(
                             commit.terminalState(), null,
                             ToolArgumentCanonicalizer.sha256(response.responseData()),
                             commit.safeErrorCode(), commit.expectedAttempt()),
                     new ToolExecutionLedgerPort.ToolResponseCommitRequest(
-                            context.sessionId(), turnId, response));
+                            context.sessionId(), turnId, response,
+                            evidence.citations(), evidence.retrieval()));
             messageBridge.publishPersistedToolResponse(persisted);
+            references.add(new CompletedToolReference(
+                    response.id(), commit.executionKey(), persisted.messageId(), turnId));
         }
+        return List.copyOf(references);
     }
 
     /**
@@ -194,26 +209,8 @@ public class AgentToolExecutionEngine {
         return new ToolDispatchContext(sessionId, ctx.turnId(), ctx.approvalPort(),
                 ctx.ledgerPort(), ctx.budget(), ctx.descriptorResolver(),
                 ctx.approvedProposal(), ctx.policyVersion(), ctx.contractVersion(),
-                ctx.currentTaskId(), ctx.currentTaskIndex(), ctx.continuation());
-    }
-
-    private static String stopReason(ToolResponseMessage response) {
-        if (response == null || response.getResponses() == null) {
-            return "TOOL_RESPONSE_MISSING";
-        }
-        for (ToolResponseMessage.ToolResponse item : response.getResponses()) {
-            String data = item.responseData();
-            if (data == null) {
-                continue;
-            }
-            if (data.startsWith("CONFIRMATION_REQUIRED")) return "CONFIRMATION_REQUIRED";
-            if (data.startsWith("TOOL_APPROVAL_STALE")) return "TOOL_APPROVAL_STALE";
-            if (data.startsWith("CONFIRMATION_UNAVAILABLE")) return "CONFIRMATION_UNAVAILABLE";
-            if (data.startsWith("TOOL_DISPATCH_BUDGET_EXHAUSTED")) return "TOOL_DISPATCH_BUDGET_EXHAUSTED";
-            if (data.startsWith("TOOL_PROPOSAL_BUDGET_EXHAUSTED")) return "TOOL_PROPOSAL_BUDGET_EXHAUSTED";
-            if (data.startsWith("TOOL_DEADLINE_")) return data.split(":", 2)[0];
-        }
-        return null;
+                ctx.currentTaskId(), ctx.currentTaskIndex(), ctx.continuation(),
+                ctx.cursorSnapshot());
     }
 
     private ExecutionOutcome completeBaselineExecution(ChatMemory chatMemory,
@@ -228,12 +225,22 @@ public class AgentToolExecutionEngine {
         chatMemory.clear(chatSessionId);
         chatMemory.add(chatSessionId, history);
         messageBridge.persistAndPublish(chatSessionId, turnId, response);
-        log.info("Tool execution completed: traceId={}, sessionId={}, responses={}, durationMs={}, outcome=success",
+        List<ToolCallOutcome> outcomes = response.getResponses().stream()
+                .map(ToolCallOutcome::classify)
+                .toList();
+        ExecutionStatus executionStatus = reduceStatus(outcomes);
+        log.info("Tool execution completed: traceId={}, sessionId={}, responses={}, durationMs={}, outcome={}",
                 TraceContext.getTraceId(), chatSessionId, response.getResponses().size(),
-                (System.nanoTime() - startTime) / 1_000_000);
+                (System.nanoTime() - startTime) / 1_000_000, executionStatus);
         boolean terminated = response.getResponses().stream()
                 .anyMatch(item -> "terminate".equals(item.name()));
-        return ExecutionOutcome.completed(terminated, response);
+        return new ExecutionOutcome(
+                terminated,
+                executionStatus,
+                firstReason(outcomes, executionStatus),
+                response,
+                outcomes,
+                List.of());
     }
 
     private static boolean advancedDispatchConfigured(ToolDispatchContext context) {
@@ -244,15 +251,97 @@ public class AgentToolExecutionEngine {
                 && context.budget() != null;
     }
 
+    private static ExecutionStatus reduceStatus(List<ToolCallOutcome> outcomes) {
+        if (outcomes == null || outcomes.isEmpty()) {
+            return ExecutionStatus.NO_CALL;
+        }
+        if (outcomes.stream().anyMatch(ToolCallOutcome::blocksRun)) {
+            return ExecutionStatus.BLOCKED;
+        }
+        if (outcomes.stream().anyMatch(ToolCallOutcome::budgetExhausted)) {
+            return ExecutionStatus.BUDGET_EXHAUSTED;
+        }
+        if (outcomes.stream().anyMatch(ToolCallOutcome::failure)) {
+            return ExecutionStatus.FAILURE;
+        }
+        return ExecutionStatus.SUCCESS;
+    }
+
+    private static String firstReason(List<ToolCallOutcome> outcomes, ExecutionStatus status) {
+        if (outcomes == null) {
+            return status.name();
+        }
+        return outcomes.stream()
+                .filter(outcome -> switch (status) {
+                    case BLOCKED -> outcome.blocksRun();
+                    case BUDGET_EXHAUSTED -> outcome.budgetExhausted();
+                    case FAILURE -> outcome.failure();
+                    case SUCCESS, NO_CALL -> false;
+                })
+                .map(ToolCallOutcome::safeReasonCode)
+                .filter(java.util.Objects::nonNull)
+                .findFirst()
+                .orElse(status == ExecutionStatus.SUCCESS ? null : status.name());
+    }
+
+    public enum ExecutionStatus {
+        SUCCESS,
+        NO_CALL,
+        BLOCKED,
+        BUDGET_EXHAUSTED,
+        FAILURE
+    }
+
     public record ExecutionOutcome(
             boolean terminated,
-            boolean blocked,
-            boolean partial,
+            ExecutionStatus status,
             String stopReason,
-            ToolResponseMessage response) {
+            ToolResponseMessage response,
+            List<ToolCallOutcome> callOutcomes,
+            List<CompletedToolReference> completedReferences) {
 
-        static ExecutionOutcome completed(boolean terminated, ToolResponseMessage response) {
-            return new ExecutionOutcome(terminated, false, false, null, response);
+        public ExecutionOutcome(boolean terminated,
+                                ExecutionStatus status,
+                                String stopReason,
+                                ToolResponseMessage response,
+                                List<ToolCallOutcome> callOutcomes) {
+            this(terminated, status, stopReason, response, callOutcomes, List.of());
         }
+
+        public CompletedToolReference completedReference(String toolCallId) {
+            return completedReferences == null ? null : completedReferences.stream()
+                    .filter(reference -> java.util.Objects.equals(toolCallId, reference.toolCallId()))
+                    .findFirst().orElse(null);
+        }
+
+        static ExecutionOutcome noCall() {
+            return new ExecutionOutcome(
+                    false, ExecutionStatus.NO_CALL, "TOOL_NO_CALL", null, List.of(), List.of());
+        }
+
+        public boolean blocked() {
+            return status == ExecutionStatus.BLOCKED;
+        }
+
+        public boolean partial() {
+            return status == ExecutionStatus.BUDGET_EXHAUSTED || status == ExecutionStatus.FAILURE;
+        }
+
+        public ToolCallOutcome callOutcome(String toolCallId) {
+            if (callOutcomes == null) {
+                return null;
+            }
+            return callOutcomes.stream()
+                    .filter(outcome -> java.util.Objects.equals(toolCallId, outcome.toolCallId()))
+                    .findFirst()
+                    .orElse(null);
+        }
+    }
+
+    public record CompletedToolReference(
+            String toolCallId,
+            String executionKey,
+            String responseMessageId,
+            String originatingTurnId) {
     }
 }

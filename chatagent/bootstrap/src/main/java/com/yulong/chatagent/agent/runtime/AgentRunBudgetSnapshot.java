@@ -7,12 +7,14 @@ public record AgentRunBudgetSnapshot(
         String version,
         int maxToolProposals,
         int maxActualDispatches,
+        int maxWebDispatches,
         int maxLlmDecisions,
         int toolProposalsConsumed,
         int actualDispatchesConsumed,
+        int webDispatchesConsumed,
         int llmDecisionsConsumed,
         String proposalIdentity,
         Instant expiresAt
 ) {
-    public static final String VERSION = "v1";
+    public static final String VERSION = "v2";
 }

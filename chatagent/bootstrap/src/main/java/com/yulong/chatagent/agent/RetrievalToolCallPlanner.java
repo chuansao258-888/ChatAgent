@@ -3,7 +3,6 @@ package com.yulong.chatagent.agent;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.yulong.chatagent.agent.runtime.contract.EvidenceRequest;
-import com.yulong.chatagent.agent.runtime.contract.EvidenceRequestStatus;
 import com.yulong.chatagent.agent.runtime.contract.EvidenceSource;
 import com.yulong.chatagent.agent.runtime.contract.TurnExecutionContract;
 import org.springframework.ai.chat.messages.AssistantMessage;
@@ -21,59 +20,34 @@ public final class RetrievalToolCallPlanner {
     public static final String WEB_TOOL_NAME = "webSearch";
     private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
 
-    public List<AssistantMessage.ToolCall> plan(TurnExecutionContract contract,
-                                                String turnId,
-                                                String currentTaskId,
-                                                String fallbackQuery,
-                                                int maxToolCalls) {
-        if (contract == null) {
-            return List.of(toToolCall(turnId, "legacy:E1", fallbackQuery, null));
+    /**
+     * Plans exactly the cursor-owned pending slice, preserving request order.
+     * The planner never scans the immutable contract because its initial PENDING
+     * values are not runtime execution state.
+     */
+    public List<AssistantMessage.ToolCall> plan(String turnId,
+                                                List<EvidenceRequest> pendingSlice) {
+        if (pendingSlice == null || pendingSlice.isEmpty()) {
+            return List.of();
         }
-        List<EvidenceRequest> pending = contract.taskPlan().tasks().stream()
-                .filter(task -> task.taskId().equals(currentTaskId))
-                .flatMap(task -> task.evidenceRequests().stream())
-                .filter(request -> request.initialStatus() == EvidenceRequestStatus.PENDING)
-                .filter(request -> request.source() == EvidenceSource.KNOWLEDGE_BASE
-                        || request.source() == EvidenceSource.SESSION_FILE)
-                .limit(Math.max(maxToolCalls, 1))
-                .toList();
-        return pending.stream()
-                .map(request -> toToolCall(
-                        turnId,
-                        request.evidenceRequestId(),
-                        request.query(),
-                        request.evidenceRequestId()))
+        return pendingSlice.stream()
+                .map(request -> switch (request.source()) {
+                    case KNOWLEDGE_BASE, SESSION_FILE -> toToolCall(
+                            turnId,
+                            request.evidenceRequestId(),
+                            request.query(),
+                            request.evidenceRequestId());
+                    case WEB -> toWebToolCall(
+                            turnId,
+                            request.evidenceRequestId(),
+                            request.query(),
+                            request.evidenceRequestId());
+                })
                 .toList();
     }
 
-    /**
-     * Planned Web evidence calls. Each pending WEB request becomes one deterministic
-     * {@code webSearch} call carrying its {@code routeKey}, so the coordinator outcome can
-     * be mapped back to the originating evidence request exactly like KB/session-file.
-     * Only the user-provided query is forwarded; private KB content is never attached
-     * (ADR 0010 Web query isolation, ADR 0007 untrusted-evidence rule).
-     */
-    public List<AssistantMessage.ToolCall> planWeb(TurnExecutionContract contract,
-                                                    String turnId,
-                                                    String currentTaskId,
-                                                    int maxToolCalls) {
-        if (contract == null) {
-            return List.of();
-        }
-        List<EvidenceRequest> pending = contract.taskPlan().tasks().stream()
-                .filter(task -> task.taskId().equals(currentTaskId))
-                .flatMap(task -> task.evidenceRequests().stream())
-                .filter(request -> request.initialStatus() == EvidenceRequestStatus.PENDING)
-                .filter(request -> request.source() == EvidenceSource.WEB)
-                .limit(Math.max(maxToolCalls, 1))
-                .toList();
-        return pending.stream()
-                .map(request -> toWebToolCall(
-                        turnId,
-                        request.evidenceRequestId(),
-                        request.query(),
-                        request.evidenceRequestId()))
-                .toList();
+    public List<AssistantMessage.ToolCall> planLegacy(String turnId, String fallbackQuery) {
+        return List.of(toToolCall(turnId, "legacy:E1", fallbackQuery, null));
     }
 
     private AssistantMessage.ToolCall toToolCall(String turnId,

@@ -1,6 +1,7 @@
 package com.yulong.chatagent.agent.tools;
 
 import com.yulong.chatagent.agent.runtime.AgentRunBudgetSnapshot;
+import com.yulong.chatagent.agent.runtime.TurnTaskCursorSnapshot;
 import com.yulong.chatagent.agent.runtime.contract.TurnExecutionContract;
 
 /**
@@ -39,6 +40,7 @@ public interface ToolApprovalPort {
             String taskId,
             int taskIndex,
             TurnExecutionContract continuation,
-            AgentRunBudgetSnapshot budgetSnapshot) {
+            AgentRunBudgetSnapshot budgetSnapshot,
+            TurnTaskCursorSnapshot cursorSnapshot) {
     }
 }

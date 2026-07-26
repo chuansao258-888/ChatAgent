@@ -93,19 +93,30 @@ public class ReactRuntimeEngine implements AgentRuntimeEngine {
 
         // ARRB Phase 1（cross-review F-1/F-2/F-4/F-5）：构造 run-wide budget、descriptor 解析器、
         // 派发上下文，并注入 tool engine。budget 在每次逻辑模型请求/工具派发处消耗（见 run/step）。
+        this.descriptorResolver = new ToolExecutionDescriptorResolver(context.availableTools());
+        int webDispatchCap = this.descriptorResolver
+                .resolve(com.yulong.chatagent.agent.RetrievalToolCallPlanner.WEB_TOOL_NAME)
+                .perRunDispatchCap();
         this.budget = context.executionContract() != null
                 && context.executionContract().tools() != null
                 && context.executionContract().tools().budgetSnapshot() != null
                 ? AgentRunBudget.restore(
                         context.executionContract().tools().budgetSnapshot(), System.nanoTime())
-                : new AgentRunBudget(policy, System.nanoTime());
-        this.descriptorResolver = new ToolExecutionDescriptorResolver(context.availableTools());
-        this.taskCursor = executionContract == null
-                ? null : new TurnTaskCursor(
-                        executionContract.taskPlan(),
-                        this.budget,
-                        executionContract.tools().approvedTaskIndex() == null
-                                ? 0 : executionContract.tools().approvedTaskIndex());
+                : new AgentRunBudget(policy, webDispatchCap, System.nanoTime());
+        if (executionContract == null) {
+            this.taskCursor = null;
+        } else if (executionContract.tools().cursorSnapshot() != null) {
+            this.taskCursor = new TurnTaskCursor(
+                    executionContract.taskPlan(),
+                    this.budget,
+                    executionContract.tools().cursorSnapshot());
+        } else {
+            if (executionContract.tools().approvedProposal() != null) {
+                throw new IllegalArgumentException(
+                        "Approved tool continuation requires a cursor snapshot");
+            }
+            this.taskCursor = new TurnTaskCursor(executionContract.taskPlan(), this.budget);
+        }
         configureEngines(taskCursor == null ? null : taskCursor.currentTask(), taskCursor == null);
     }
 
@@ -122,6 +133,7 @@ public class ReactRuntimeEngine implements AgentRuntimeEngine {
                 TraceContext.getTraceId(), agentId, chatSessionId, maxSteps);
 
         try {
+            restoreCompletedEvidenceForApproval();
             if (context.executionContract() != null && context.executionContract().tools() != null
                     && context.executionContract().tools().approvedProposal() != null) {
                 replayApprovedProposal(context.executionContract().tools().approvedProposal());
@@ -137,6 +149,7 @@ public class ReactRuntimeEngine implements AgentRuntimeEngine {
                 if (currentStep >= maxSteps && agentState != AgentState.FINISHED) {
                     if (taskCursor != null && !taskCursor.allTerminal()) {
                         log.warn("Max steps reached before all planned tasks became terminal");
+                        taskCursor.exhaustRemaining("TASK_PLAN_STEP_BUDGET_EXHAUSTED");
                         agentState = AgentState.FINISHED;
                         stopStatus = AgentRunResult.Status.PARTIAL;
                         stopReason = "TASK_PLAN_STEP_BUDGET_EXHAUSTED";
@@ -154,20 +167,40 @@ public class ReactRuntimeEngine implements AgentRuntimeEngine {
             if (stopStatus == AgentRunResult.Status.BLOCKED) {
                 return AgentRunResult.blocked(durationMs, CurrentTurnKnowledgeHitHolder.isKnowledgeHit(), stopReason);
             }
-            if (stopStatus == AgentRunResult.Status.PARTIAL) {
-                return AgentRunResult.partial(durationMs, CurrentTurnKnowledgeHitHolder.isKnowledgeHit(), stopReason);
-            }
             if (finalStreamResult != null && !finalStreamResult.complete()) {
                 return AgentRunResult.partial(durationMs,
                         CurrentTurnKnowledgeHitHolder.isKnowledgeHit(),
                         "FINAL_STREAM_" + finalStreamResult.status().name());
             }
-            if (taskCursor != null && taskCursor.partial()) {
-                return AgentRunResult.partial(
-                        durationMs, CurrentTurnKnowledgeHitHolder.isKnowledgeHit(),
-                        "TASK_PLAN_PARTIAL");
+            if (taskCursor != null && taskCursor.allTerminal()) {
+                switch (taskCursor.runOutcome()) {
+                    case SUCCESS -> {
+                        // Continue: a separate final-stream/budget stop may still make the run partial.
+                    }
+                    case PARTIAL -> {
+                        return AgentRunResult.partial(
+                                durationMs, CurrentTurnKnowledgeHitHolder.isKnowledgeHit(),
+                                "TASK_PLAN_PARTIAL");
+                    }
+                    case FAILURE -> {
+                        String reason = taskCursor.terminalReason();
+                        throw new AgentRunException(
+                                "Task plan completed without a successful task or evidence outcome",
+                                null,
+                                AgentRunResult.failure(
+                                        durationMs,
+                                        CurrentTurnKnowledgeHitHolder.isKnowledgeHit(),
+                                        reason));
+                    }
+                }
+            }
+            if (stopStatus == AgentRunResult.Status.PARTIAL) {
+                return AgentRunResult.partial(durationMs, CurrentTurnKnowledgeHitHolder.isKnowledgeHit(), stopReason);
             }
             return AgentRunResult.success(durationMs, CurrentTurnKnowledgeHitHolder.isKnowledgeHit());
+        } catch (AgentRunException e) {
+            agentState = AgentState.ERROR;
+            throw e;
         } catch (Exception e) {
             agentState = AgentState.ERROR;
             long durationMs = (System.nanoTime() - startTime) / 1_000_000;
@@ -251,11 +284,15 @@ public class ReactRuntimeEngine implements AgentRuntimeEngine {
                 taskCursor.completeEmptyAnswer();
                 return;
             }
+            markUnavailableWebRequestsDisabled();
+            if (taskCursor.currentTask() != task) {
+                return;
+            }
             List<EvidenceRequest> pending = taskCursor.pendingEvidence(policy.getMaxToolCallsPerStep());
             if (pending.isEmpty()) {
                 return;
             }
-            configureEngines(task, false);
+            configureEngines(task, false, pending);
             if (!budget.consumeLlmDecision()) {
                 pending.forEach(request -> taskCursor.recordEvidence(
                         request.evidenceRequestId(),
@@ -283,8 +320,20 @@ public class ReactRuntimeEngine implements AgentRuntimeEngine {
                 return;
             }
             pending.forEach(request -> {
-                EvidenceRequestStatus status = retrievalStatusForRequest(outcome, runContext.turnId(), request);
-                taskCursor.recordEvidence(request.evidenceRequestId(), status, outcome.stopReason());
+                EvidenceReduction reduction =
+                        retrievalOutcomeForRequest(outcome, runContext.turnId(), request);
+                String toolCallId = com.yulong.chatagent.agent.RetrievalToolCallPlanner.deterministicId(
+                        runContext.turnId(), request.evidenceRequestId());
+                AgentToolExecutionEngine.CompletedToolReference completed =
+                        outcome.completedReference(toolCallId);
+                taskCursor.recordEvidence(
+                        request.evidenceRequestId(),
+                        reduction.status(),
+                        reduction.safeReasonCode(),
+                        completed == null ? null
+                                : new TurnTaskCursorSnapshot.CompletedEvidenceReference(
+                                completed.executionKey(), completed.responseMessageId(),
+                                completed.originatingTurnId(), completed.toolCallId()));
             });
             return;
         }
@@ -302,30 +351,54 @@ public class ReactRuntimeEngine implements AgentRuntimeEngine {
             }
             AgentToolExecutionEngine.ExecutionOutcome outcome =
                     toolExecutionEngine.executeWithOutcome(chatMemory, chatSessionId, lastChatResponse);
-            if (outcome.blocked()) {
-                taskCursor.completeTool(TurnTaskStatus.WAITING_APPROVAL, outcome.stopReason());
-                agentState = AgentState.FINISHED;
-                stopStatus = AgentRunResult.Status.BLOCKED;
-                stopReason = outcome.stopReason();
-            } else if (outcome.partial()) {
-                taskCursor.completeTool(TurnTaskStatus.FAILED, outcome.stopReason());
-            } else {
-                taskCursor.completeTool(TurnTaskStatus.SUCCESS, null);
+            switch (outcome.status()) {
+                case SUCCESS -> taskCursor.completeTool(TurnTaskStatus.SUCCESS, null);
+                case NO_CALL -> taskCursor.completeTool(TurnTaskStatus.NO_TOOL_CALL, "TOOL_NO_CALL");
+                case BLOCKED -> {
+                    taskCursor.completeTool(TurnTaskStatus.WAITING_APPROVAL, outcome.stopReason());
+                    agentState = AgentState.FINISHED;
+                    stopStatus = AgentRunResult.Status.BLOCKED;
+                    stopReason = outcome.stopReason();
+                }
+                case BUDGET_EXHAUSTED -> taskCursor.completeTool(
+                        TurnTaskStatus.BUDGET_EXHAUSTED, outcome.stopReason());
+                case FAILURE -> taskCursor.completeTool(TurnTaskStatus.FAILED, outcome.stopReason());
             }
             return;
         }
         taskCursor.failCurrent("SYSTEM_TASK_REACHED_REACT");
     }
 
-    private EvidenceRequestStatus retrievalStatusForRequest(AgentToolExecutionEngine.ExecutionOutcome outcome,
-                                                            String turnId,
-                                                            EvidenceRequest request) {
-        if (outcome.partial()) {
-            return outcome.stopReason() != null && outcome.stopReason().contains("BUDGET")
-                    ? EvidenceRequestStatus.BUDGET_EXHAUSTED : EvidenceRequestStatus.FAILED;
+    private void markUnavailableWebRequestsDisabled() {
+        boolean webAvailable = availableToolCatalog.stream()
+                .map(ToolCallback::getToolDefinition)
+                .filter(java.util.Objects::nonNull)
+                .anyMatch(definition -> com.yulong.chatagent.agent.RetrievalToolCallPlanner.WEB_TOOL_NAME
+                        .equals(definition.name()));
+        if (webAvailable) {
+            return;
         }
+        taskCursor.pendingEvidence(Integer.MAX_VALUE).stream()
+                .filter(request -> request.source() == EvidenceSource.WEB)
+                .toList()
+                .forEach(request -> taskCursor.recordEvidence(
+                        request.evidenceRequestId(),
+                        EvidenceRequestStatus.DISABLED,
+                        "WEB_SEARCH_DISABLED"));
+    }
+
+    private EvidenceRequestStatus retrievalStatusForRequest(AgentToolExecutionEngine.ExecutionOutcome outcome,
+                                                             String turnId,
+                                                             EvidenceRequest request) {
+        return retrievalOutcomeForRequest(outcome, turnId, request).status();
+    }
+
+    private EvidenceReduction retrievalOutcomeForRequest(
+            AgentToolExecutionEngine.ExecutionOutcome outcome,
+            String turnId,
+            EvidenceRequest request) {
         if (outcome.response() == null || outcome.response().getResponses() == null) {
-            return EvidenceRequestStatus.FAILED;
+            return new EvidenceReduction(EvidenceRequestStatus.FAILED, "TOOL_RESPONSE_MISSING");
         }
         String expectedToolCallId = com.yulong.chatagent.agent.RetrievalToolCallPlanner.deterministicId(
                 turnId, request.evidenceRequestId());
@@ -337,16 +410,32 @@ public class ReactRuntimeEngine implements AgentRuntimeEngine {
                         .orElse(null);
 
         if (matchedResponse == null || matchedResponse.responseData() == null) {
-            // F-1: a WEB evidence request with no matching planned response means the webSearch
-            // tool was unavailable (Web search disabled while the task planner still emitted a
-            // WEB request). Terminal it as FAILED instead of falling through to the aggregate
-            // retrievalStatus, which inspects every response in the batch and could mislabel a
-            // disabled Web request as SUCCESS by inheriting a KB hit. KB/session-file requests
-            // keep the established aggregate fallback.
-            if (request.source() == EvidenceSource.WEB) {
-                return EvidenceRequestStatus.FAILED;
+            return new EvidenceReduction(EvidenceRequestStatus.FAILED, "TOOL_RESPONSE_MISSING");
+        }
+        com.yulong.chatagent.agent.ToolCallOutcome typedOutcome =
+                outcome.callOutcome(expectedToolCallId);
+        if (typedOutcome == null) {
+            typedOutcome = outcome.callOutcome(request.evidenceRequestId());
+        }
+        if (typedOutcome == null) {
+            return new EvidenceReduction(EvidenceRequestStatus.FAILED, "TOOL_OUTCOME_MISSING");
+        }
+        switch (typedOutcome.code()) {
+            case BUDGET_EXHAUSTED -> {
+                return new EvidenceReduction(
+                        EvidenceRequestStatus.BUDGET_EXHAUSTED,
+                        typedOutcome.safeReasonCode());
             }
-            return retrievalStatus(outcome);
+            case SUCCESS -> {
+                // Continue below: legal tool success may still be an empty evidence result.
+            }
+            case APPROVAL_REQUIRED, APPROVAL_FAILURE, BATCH_STOPPED_FOR_APPROVAL,
+                    DEADLINE_FAILURE, UNKNOWN_TOOL, INVALID_ARGUMENTS, SCHEMA_FAILURE,
+                    REPEATED_CALL_BLOCKED, LEDGER_FAILURE, CALLBACK_FAILURE -> {
+                return new EvidenceReduction(
+                        EvidenceRequestStatus.FAILED,
+                        typedOutcome.safeReasonCode());
+            }
         }
 
         String value = matchedResponse.responseData().toLowerCase(java.util.Locale.ROOT);
@@ -354,35 +443,85 @@ public class ReactRuntimeEngine implements AgentRuntimeEngine {
                 || value.contains("no evidence")
                 || value.contains("no authorized")
                 || value.contains("no web search results");
-        // F-2: the "error:" FAILED mapping is Web-only. Web tool text returns "Error: ..."
-        // prefixes; KB/session-file tool text never starts with "error:", so scoping this
-        // branch to WEB keeps KB/session-file matched-response semantics byte-for-byte
-        // unchanged (the aggregate retrievalStatus only distinguishes NO_EVIDENCE/SUCCESS).
-        if (request.source() == EvidenceSource.WEB && value.startsWith("error:")) {
-            return EvidenceRequestStatus.FAILED;
-        }
-        return noEvidence ? EvidenceRequestStatus.NO_EVIDENCE : EvidenceRequestStatus.SUCCESS;
+        return new EvidenceReduction(
+                noEvidence ? EvidenceRequestStatus.NO_EVIDENCE : EvidenceRequestStatus.SUCCESS,
+                null);
     }
 
-    private EvidenceRequestStatus retrievalStatus(AgentToolExecutionEngine.ExecutionOutcome outcome) {
-        if (outcome.partial()) {
-            return outcome.stopReason() != null && outcome.stopReason().contains("BUDGET")
-                    ? EvidenceRequestStatus.BUDGET_EXHAUSTED : EvidenceRequestStatus.FAILED;
+    private record EvidenceReduction(
+            EvidenceRequestStatus status,
+            String safeReasonCode
+    ) {
+    }
+
+    private void restoreCompletedEvidenceForApproval() {
+        if (taskCursor == null || executionContract == null || executionContract.tools() == null
+                || executionContract.tools().approvedProposal() == null
+                || executionContract.tools().cursorSnapshot() == null
+                || runContext.ledgerPort() == null) {
+            return;
         }
-        if (outcome.response() == null || outcome.response().getResponses() == null) {
-            return EvidenceRequestStatus.FAILED;
+        com.yulong.chatagent.agent.tools.ToolExecutionLedgerPort.CommittedToolEvidence latest = null;
+        for (TurnTaskCursorSnapshot.EvidenceState state
+                : executionContract.tools().cursorSnapshot().evidenceStates()) {
+            TurnTaskCursorSnapshot.CompletedEvidenceReference reference = state.completedReference();
+            if (reference == null) {
+                continue;
+            }
+            String expectedCallId = com.yulong.chatagent.agent.RetrievalToolCallPlanner.deterministicId(
+                    reference.originatingTurnId(), state.evidenceRequestId());
+            EvidenceRequest request = executionContract.taskPlan().tasks().stream()
+                    .flatMap(task -> task.evidenceRequests().stream())
+                    .filter(candidate -> candidate.evidenceRequestId().equals(state.evidenceRequestId()))
+                    .findFirst()
+                    .orElseThrow(this::invalidApprovalEvidenceReference);
+            String expectedToolName = request.source() == EvidenceSource.WEB
+                    ? com.yulong.chatagent.agent.RetrievalToolCallPlanner.WEB_TOOL_NAME
+                    : com.yulong.chatagent.agent.RetrievalToolCallPlanner.TOOL_NAME;
+            if (!expectedCallId.equals(reference.toolCallId())) {
+                throw invalidApprovalEvidenceReference();
+            }
+            var committed = runContext.ledgerPort().loadCommittedEvidence(
+                    reference.executionKey(), reference.responseMessageId(),
+                    runContext.chatSessionId(), reference.originatingTurnId())
+                    .orElseThrow(this::invalidApprovalEvidenceReference);
+            if (committed.response() == null
+                    || !reference.toolCallId().equals(committed.response().id())
+                    || !expectedToolName.equals(committed.response().name())) {
+                throw invalidApprovalEvidenceReference();
+            }
+            // Every TOOL message stores the cumulative turn evidence at its commit.
+            // Validate every reference, then restore the latest snapshot exactly once.
+            latest = committed;
         }
-        boolean noEvidence = outcome.response().getResponses().stream()
-                .map(org.springframework.ai.chat.messages.ToolResponseMessage.ToolResponse::responseData)
-                .filter(java.util.Objects::nonNull)
-                .map(value -> value.toLowerCase(java.util.Locale.ROOT))
-                .anyMatch(value -> value.contains("no relevant")
-                        || value.contains("no evidence")
-                        || value.contains("no authorized"));
-        return noEvidence ? EvidenceRequestStatus.NO_EVIDENCE : EvidenceRequestStatus.SUCCESS;
+        if (latest != null) {
+            messageBridge.restoreContinuationEvidence(
+                    runContext.chatSessionId(), runContext.turnId(),
+                    List.of(new AgentMessageBridge.EvidenceSnapshot(
+                            latest.citations(), latest.retrieval())));
+        }
+    }
+
+    private AgentRunException invalidApprovalEvidenceReference() {
+        return new AgentRunException(
+                "Approval evidence reference failed integrity validation",
+                null,
+                AgentRunResult.failure(
+                        0, CurrentTurnKnowledgeHitHolder.isKnowledgeHit(),
+                        "APPROVAL_EVIDENCE_REFERENCE_INVALID"));
     }
 
     private void configureEngines(TurnTask task, boolean finalSynthesis) {
+        List<EvidenceRequest> pendingSlice = taskCursor == null || task == null
+                || task.executionKind() != TaskExecutionKind.ANSWER || finalSynthesis
+                ? List.of()
+                : taskCursor.pendingEvidence(policy.getMaxToolCallsPerStep());
+        configureEngines(task, finalSynthesis, pendingSlice);
+    }
+
+    private void configureEngines(TurnTask task,
+                                  boolean finalSynthesis,
+                                  List<EvidenceRequest> pendingSlice) {
         List<ToolCallback> callbacks = callbacksFor(task, finalSynthesis);
         this.thinkingEngine = new AgentThinkingEngine(
                 runContext.promptLoader(),
@@ -395,7 +534,7 @@ public class ReactRuntimeEngine implements AgentRuntimeEngine {
                 runContext.messageBridge(),
                 policy.getMaxToolCallsPerStep(),
                 executionContract,
-                task == null ? null : task.taskId(),
+                pendingSlice,
                 finalSynthesis);
         this.toolExecutionEngine = new AgentToolExecutionEngine(
                 callbacks,
@@ -404,17 +543,24 @@ public class ReactRuntimeEngine implements AgentRuntimeEngine {
                 runContext.messageBridge(),
                 policy.getMaxToolCallsPerStep());
         if (runContext.approvalPort() != null && runContext.ledgerPort() != null) {
-            var approved = executionContract != null && executionContract.tools() != null
-                    ? executionContract.tools().approvedProposal() : null;
+            var tools = executionContract == null ? null : executionContract.tools();
+            boolean approvedTask = tools != null
+                    && tools.approvedProposal() != null
+                    && java.util.Objects.equals(tools.approvedTaskId(), task == null ? null : task.taskId())
+                    && java.util.Objects.equals(
+                            tools.approvedTaskIndex(),
+                            taskCursor == null ? null : taskCursor.currentTaskIndex());
+            var approved = approvedTask ? tools.approvedProposal() : null;
             this.toolExecutionEngine.configureDispatchContext(new ToolDispatchContext(
                     runContext.chatSessionId(), runContext.turnId(),
                     runContext.approvalPort(), runContext.ledgerPort(), budget,
                     new ToolExecutionDescriptorResolver(callbacks), approved,
                     "agent-runtime-v2",
-                    executionContract == null ? null : executionContract.version(),
-                    task == null ? null : task.taskId(),
-                    taskCursor == null ? 0 : taskCursor.currentTaskIndex(),
-                    executionContract));
+                     executionContract == null ? null : executionContract.version(),
+                     task == null ? null : task.taskId(),
+                     taskCursor == null ? 0 : taskCursor.currentTaskIndex(),
+                     executionContract,
+                     taskCursor == null ? null : taskCursor.snapshot()));
         }
     }
 
@@ -524,17 +670,22 @@ public class ReactRuntimeEngine implements AgentRuntimeEngine {
         ChatResponse response = new ChatResponse(List.of(new org.springframework.ai.chat.model.Generation(assistant)));
         AgentToolExecutionEngine.ExecutionOutcome outcome =
                 toolExecutionEngine.executeWithOutcome(chatMemory, chatSessionId, response);
-        if (outcome.blocked()) {
-            stopStatus = AgentRunResult.Status.BLOCKED;
-            stopReason = outcome.stopReason();
-            agentState = AgentState.FINISHED;
-        } else if (outcome.partial()) {
-            stopStatus = AgentRunResult.Status.PARTIAL;
-            stopReason = outcome.stopReason();
-            agentState = AgentState.FINISHED;
-        } else if (taskCursor != null && taskCursor.currentTask() != null
-                && taskCursor.currentTask().executionKind() == TaskExecutionKind.TOOL_ACTION) {
-            taskCursor.completeTool(TurnTaskStatus.SUCCESS, null);
+        if (taskCursor == null || taskCursor.currentTask() == null
+                || taskCursor.currentTask().executionKind() != TaskExecutionKind.TOOL_ACTION) {
+            return;
+        }
+        switch (outcome.status()) {
+            case SUCCESS -> taskCursor.completeTool(TurnTaskStatus.SUCCESS, null);
+            case NO_CALL -> taskCursor.completeTool(TurnTaskStatus.NO_TOOL_CALL, "TOOL_NO_CALL");
+            case BLOCKED -> {
+                taskCursor.completeTool(TurnTaskStatus.WAITING_APPROVAL, outcome.stopReason());
+                stopStatus = AgentRunResult.Status.BLOCKED;
+                stopReason = outcome.stopReason();
+                agentState = AgentState.FINISHED;
+            }
+            case BUDGET_EXHAUSTED -> taskCursor.completeTool(
+                    TurnTaskStatus.BUDGET_EXHAUSTED, outcome.stopReason());
+            case FAILURE -> taskCursor.completeTool(TurnTaskStatus.FAILED, outcome.stopReason());
         }
     }
 

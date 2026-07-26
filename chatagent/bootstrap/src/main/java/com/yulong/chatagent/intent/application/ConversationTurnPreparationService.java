@@ -2,8 +2,10 @@ package com.yulong.chatagent.intent.application;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.yulong.chatagent.agent.runtime.AgentRunBudgetSnapshot;
 import com.yulong.chatagent.agent.runtime.AgentRunPolicy;
 import com.yulong.chatagent.agent.runtime.AgentRunPolicyProperties;
+import com.yulong.chatagent.agent.runtime.TurnTaskCursor;
 import com.yulong.chatagent.agent.runtime.contract.ApprovedToolProposal;
 import com.yulong.chatagent.agent.runtime.contract.EvidenceRequest;
 import com.yulong.chatagent.agent.runtime.contract.EvidenceSource;
@@ -14,11 +16,15 @@ import com.yulong.chatagent.agent.runtime.contract.TurnExecutionContract;
 import com.yulong.chatagent.agent.runtime.contract.TurnExecutionContractBuilder;
 import com.yulong.chatagent.agent.runtime.contract.TurnTask;
 import com.yulong.chatagent.agent.runtime.contract.TurnTaskPlan;
+import com.yulong.chatagent.websearch.WebSearchProperties;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
@@ -26,6 +32,8 @@ import java.util.List;
 /** Orchestrates v2 task planning, route binding, clarification and dispatch. */
 @Component
 public class ConversationTurnPreparationService {
+
+    private static final Logger log = LoggerFactory.getLogger(ConversationTurnPreparationService.class);
 
     private final StructuredUserTaskPlanner taskPlanner;
     private final IntentNodeRouteBinder routeBinder;
@@ -38,6 +46,7 @@ public class ConversationTurnPreparationService {
     private final SystemIntentResponseRenderer systemRenderer;
     private final IntentPolicyProperties intentPolicyProperties;
     private final AgentRunPolicy runPolicy;
+    private final WebSearchProperties webSearchProperties;
     private final ObjectMapper objectMapper;
 
     public ConversationTurnPreparationService(StructuredUserTaskPlanner taskPlanner,
@@ -51,6 +60,7 @@ public class ConversationTurnPreparationService {
                                               SystemIntentResponseRenderer systemRenderer,
                                               IntentPolicyProperties intentPolicyProperties,
                                               AgentRunPolicyProperties runPolicyProperties,
+                                              WebSearchProperties webSearchProperties,
                                               ObjectMapper objectMapper) {
         this.taskPlanner = taskPlanner;
         this.routeBinder = routeBinder;
@@ -63,6 +73,7 @@ public class ConversationTurnPreparationService {
         this.systemRenderer = systemRenderer;
         this.intentPolicyProperties = intentPolicyProperties;
         this.runPolicy = AgentRunPolicy.react(runPolicyProperties);
+        this.webSearchProperties = webSearchProperties;
         this.objectMapper = objectMapper;
     }
 
@@ -88,6 +99,7 @@ public class ConversationTurnPreparationService {
         }
         StructuredUserTaskPlanner.Result planned = taskPlanner.plan(context);
         if (!planned.successful()) {
+            logPlanningFailure(planned);
             return TurnPreparationResult.failure(
                     "TASK_PLAN_FAILED",
                     "I could not build a safe task plan for this request. Please rephrase and try again.");
@@ -176,6 +188,9 @@ public class ConversationTurnPreparationService {
                 context.recentVisibleTurns(), context.contextAvailable(),
                 context.contextTruncated(), context.sessionAssetSummary()));
         if (!clarified.successful() || clarified.plan().tasks().size() != 1) {
+            if (!clarified.successful()) {
+                logPlanningFailure(clarified);
+            }
             return TurnPreparationResult.direct(
                     "Please clarify only task " + currentTask.taskId() + " with one concrete source or missing detail.");
         }
@@ -184,6 +199,10 @@ public class ConversationTurnPreparationService {
         List<String> answers = new ArrayList<>(pending.confirmedAnswers());
         answers.add(context.userInput().trim());
         return bindFinalizeAndRoute(context, updated, nextAttempt, List.copyOf(answers));
+    }
+
+    private void logPlanningFailure(StructuredUserTaskPlanner.Result result) {
+        log.warn("Turn task planning failed: failure={}", result.failure());
     }
 
     private TurnPreparationResult resolveApproval(TurnPreparationContext context,
@@ -208,7 +227,7 @@ public class ConversationTurnPreparationService {
             return TurnPreparationResult.direct(
                     "Please reply 'confirm' to execute the exact pending tool action, or 'cancel'.");
         }
-        if (!validApproval(pending)) {
+        if (!validApproval(pending, context.sessionId())) {
             approvalStore.delete(context.sessionId());
             return TurnPreparationResult.failure(
                     "TOOL_APPROVAL_STALE",
@@ -231,7 +250,8 @@ public class ConversationTurnPreparationService {
                 approved,
                 pending.taskId(),
                 pending.taskIndex(),
-                pending.budgetSnapshot());
+                pending.budgetSnapshot(),
+                pending.cursorSnapshot());
         return new TurnExecutionContract(
                 continuation.version(),
                 continuation.taskPlan(),
@@ -243,19 +263,38 @@ public class ConversationTurnPreparationService {
     }
 
     boolean validApproval(PendingToolApproval pending) {
-        return PendingToolApproval.VERSION.equals(pending.version())
+        return validApproval(pending, pending == null ? null : pending.sessionId());
+    }
+
+    boolean validApproval(PendingToolApproval pending, String expectedSessionId) {
+        return pending != null
+                && PendingToolApproval.VERSION.equals(pending.version())
                 && TurnExecutionContract.VERSION.equals(pending.contractVersion())
+                && StringUtils.hasText(expectedSessionId)
+                && expectedSessionId.equals(pending.sessionId())
+                && !pending.cancelled()
+                && pending.expiresAt() != null
+                && pending.expiresAt().isAfter(Instant.now())
                 && pending.continuation() != null
                 && pending.budgetSnapshot() != null
+                && AgentRunBudgetSnapshot.VERSION.equals(pending.budgetSnapshot().version())
+                && pending.cursorSnapshot() != null
                 && StringUtils.hasText(pending.approvalId())
                 && StringUtils.hasText(pending.toolName())
                 && StringUtils.hasText(pending.argumentHash())
                 && StringUtils.hasText(pending.descriptorHash())
+                && StringUtils.hasText(pending.planHash())
                 && pending.planHash().equals(planHash(pending.continuation()))
                 && pending.taskIndex() >= 0
                 && pending.taskIndex() < pending.continuation().taskPlan().tasks().size()
+                && StringUtils.hasText(pending.taskId())
                 && pending.taskId().equals(
-                        pending.continuation().taskPlan().tasks().get(pending.taskIndex()).taskId());
+                        pending.continuation().taskPlan().tasks().get(pending.taskIndex()).taskId())
+                && TurnTaskCursor.isValidSnapshot(
+                        pending.continuation().taskPlan(),
+                        pending.cursorSnapshot(),
+                        pending.taskIndex(),
+                        pending.taskId());
     }
 
     private TurnPreparationResult startClarification(TurnPreparationContext context,
@@ -354,7 +393,7 @@ public class ConversationTurnPreparationService {
                     + Math.max(runPolicy.getMaxToolCallsPerStep(), 1) - 1L)
                     / Math.max(runPolicy.getMaxToolCallsPerStep(), 1);
         }).sum() + 1L;
-        return web > 3
+        return web > Math.max(1, webSearchProperties.getMaxCallsPerRun())
                 || plannedSteps > runPolicy.getMaxSteps()
                 || runPolicy.getMaxTotalToolCalls() > 0
                 && requests > runPolicy.getMaxTotalToolCalls();

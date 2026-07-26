@@ -3,6 +3,7 @@ package com.yulong.chatagent.agent;
 import com.yulong.chatagent.agent.prompt.PromptConstants;
 import com.yulong.chatagent.agent.prompt.PromptLoader;
 import com.yulong.chatagent.agent.tools.ToolCallPreflight;
+import com.yulong.chatagent.agent.runtime.contract.EvidenceRequest;
 import com.yulong.chatagent.agent.runtime.contract.EvidenceRequestStatus;
 import com.yulong.chatagent.agent.runtime.contract.EvidenceSource;
 import com.yulong.chatagent.agent.runtime.contract.TurnExecutionContract;
@@ -109,7 +110,7 @@ public class AgentThinkingEngine {
     private final int maxToolCallsPerStep;
     private final TurnExecutionContract executionContract;
     private final ToolCallPreflight toolCallPreflight;
-    private final String currentTaskId;
+    private final List<EvidenceRequest> currentPendingEvidence;
     private final boolean allowFinalStream;
 
     public AgentThinkingEngine(PromptLoader promptLoader,
@@ -122,23 +123,8 @@ public class AgentThinkingEngine {
                         AgentMessageBridge messageBridge,
                         int maxToolCallsPerStep) {
         this(promptLoader, llmService, chatOptions, availableTools, sessionFileSummary,
-                relevantLongTermMemories, turnId, messageBridge, maxToolCallsPerStep, null, null, true);
-    }
-
-    public AgentThinkingEngine(PromptLoader promptLoader,
-                        LLMService llmService,
-                        ChatOptions chatOptions,
-                        List<ToolCallback> availableTools,
-                        String sessionFileSummary,
-                        String relevantLongTermMemories,
-                        String turnId,
-                        AgentMessageBridge messageBridge,
-                        int maxToolCallsPerStep,
-                        TurnExecutionContract executionContract) {
-        this(promptLoader, llmService, chatOptions, availableTools, sessionFileSummary,
                 relevantLongTermMemories, turnId, messageBridge, maxToolCallsPerStep,
-                executionContract, executionContract == null ? null
-                        : executionContract.taskPlan().tasks().get(0).taskId(), true);
+                null, List.of(), true);
     }
 
     public AgentThinkingEngine(PromptLoader promptLoader,
@@ -151,7 +137,7 @@ public class AgentThinkingEngine {
                                AgentMessageBridge messageBridge,
                                int maxToolCallsPerStep,
                                TurnExecutionContract executionContract,
-                               String currentTaskId,
+                               List<EvidenceRequest> currentPendingEvidence,
                                boolean allowFinalStream) {
         this.promptLoader = promptLoader;
         this.llmService = llmService;
@@ -164,7 +150,8 @@ public class AgentThinkingEngine {
         this.maxToolCallsPerStep = maxToolCallsPerStep;
         this.executionContract = executionContract;
         this.toolCallPreflight = new ToolCallPreflight(maxToolCallsPerStep);
-        this.currentTaskId = currentTaskId;
+        this.currentPendingEvidence = currentPendingEvidence == null
+                ? List.of() : List.copyOf(currentPendingEvidence);
         this.allowFinalStream = allowFinalStream;
     }
 
@@ -320,36 +307,22 @@ public class AgentThinkingEngine {
                 break;
             }
         }
-        if (!StringUtils.hasText(latestUserText) || hasSessionFileResponseAfter(promptMessages, latestUserIndex)) {
+        if (!StringUtils.hasText(latestUserText)
+                || executionContract == null
+                && hasLegacySessionFileResponseAfter(promptMessages, latestUserIndex)) {
             return null;
         }
 
         List<AssistantMessage.ToolCall> toolCalls = new java.util.ArrayList<>();
-        if (needsRagRetrieval && hasNamedRetrievalTool() && shouldRouteSessionFileSearch(latestUserText)) {
-            toolCalls.addAll(RETRIEVAL_CALL_PLANNER.plan(
-                    executionContract,
-                    turnId,
-                    currentTaskId,
-                    latestUserText,
-                    maxToolCallsPerStep));
-        }
-        // Planned Web evidence runs through the same coordinator and budget as KB/session-file
-        // retrieval. Only the user-provided query is forwarded; private KB content is never
-        // attached (ADR 0010 Web query isolation).
-        if (needsWebRetrieval && hasNamedWebTool()) {
-            toolCalls.addAll(RETRIEVAL_CALL_PLANNER.planWeb(
-                    executionContract,
-                    turnId,
-                    currentTaskId,
-                    maxToolCallsPerStep));
+        if (executionContract != null) {
+            toolCalls.addAll(RETRIEVAL_CALL_PLANNER.plan(turnId, currentPendingEvidence));
         }
         if (!needsRagRetrieval && !needsWebRetrieval && toolCalls.isEmpty()) {
             // Legacy non-contract session-file routing path retained verbatim.
             if (!hasNamedRetrievalTool() || !shouldRouteSessionFileSearch(latestUserText)) {
                 return null;
             }
-            toolCalls.addAll(RETRIEVAL_CALL_PLANNER.plan(
-                    null, turnId, currentTaskId, latestUserText, maxToolCallsPerStep));
+            toolCalls.addAll(RETRIEVAL_CALL_PLANNER.planLegacy(turnId, latestUserText));
         }
         if (toolCalls.isEmpty()) {
             return null;
@@ -395,8 +368,7 @@ public class AgentThinkingEngine {
 
     private boolean requiresRetrieval() {
         return executionContract != null
-                && executionContract.taskPlan().tasks().stream()
-                .flatMap(task -> task.evidenceRequests().stream())
+                && currentPendingEvidence.stream()
                 .anyMatch(request -> request.initialStatus() == EvidenceRequestStatus.PENDING
                         && (request.source() == EvidenceSource.KNOWLEDGE_BASE
                         || request.source() == EvidenceSource.SESSION_FILE));
@@ -404,8 +376,7 @@ public class AgentThinkingEngine {
 
     private boolean requiresWebSearch() {
         return executionContract != null
-                && executionContract.taskPlan().tasks().stream()
-                .flatMap(task -> task.evidenceRequests().stream())
+                && currentPendingEvidence.stream()
                 .anyMatch(request -> request.initialStatus() == EvidenceRequestStatus.PENDING
                         && request.source() == EvidenceSource.WEB);
     }
@@ -448,7 +419,7 @@ public class AgentThinkingEngine {
         return tokenCount <= 3 && AMBIGUOUS_TOPIC_FRAGMENT.matcher(normalized).matches();
     }
 
-    private boolean hasSessionFileResponseAfter(List<Message> promptMessages, int latestUserIndex) {
+    private boolean hasLegacySessionFileResponseAfter(List<Message> promptMessages, int latestUserIndex) {
         for (int i = latestUserIndex + 1; i < promptMessages.size(); i++) {
             if (promptMessages.get(i) instanceof ToolResponseMessage toolResponseMessage
                     && toolResponseMessage.getResponses().stream()

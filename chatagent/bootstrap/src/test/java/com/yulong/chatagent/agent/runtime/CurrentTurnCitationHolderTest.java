@@ -62,6 +62,20 @@ class CurrentTurnCitationHolderTest {
     }
 
     @Test
+    void shouldRestoreDuplicateMetadataSlotsInExactOrder() {
+        List<CitationMetadata> restored = List.of(
+                citation("doc-1"), citation("doc-1"), citation("doc-2"));
+
+        currentTurnCitationHolder.restore(
+                "session-1", "turn-1", restored, null);
+
+        assertThat(currentTurnCitationHolder.peek("session-1", "turn-1"))
+                .hasSize(3)
+                .extracting(CitationMetadata::documentId)
+                .containsExactly("doc-1", "doc-1", "doc-2");
+    }
+
+    @Test
     void shouldAggregateSanitizedRetrievalMetadataPerTurnAndConsumeOnce() {
         TurnExecutionContract contract = ContractTestSupport.contractBuilder().build(
                 null, "uploaded report", "uploaded report");

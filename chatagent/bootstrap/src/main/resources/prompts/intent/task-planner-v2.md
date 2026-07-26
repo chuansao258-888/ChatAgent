@@ -9,6 +9,10 @@ For each task:
 - objective must be a self-contained task-level request.
 - operation must be one of QA, COMPARE, SUMMARIZE, EXTRACT, VERIFY, ACT.
 - evidenceRequests lists only explicitly needed sources. source is KNOWLEDGE_BASE, SESSION_FILE, or WEB.
+- Map explicit source wording exactly: knowledge base -> KNOWLEDGE_BASE;
+  uploaded file, attachment, or session note -> SESSION_FILE;
+  public web or internet search -> WEB. Do not replace an uploaded/session
+  source with WEB merely because the task also asks for a citation.
 - evidenceRequestId must be taskId:E1, taskId:E2, ... in source/request order.
 - query must use only the user input, visible recent context, and public/session-asset names.
 - missingDimensions contains only SOURCE, OBJECT, TIME, ACTION, CONFIRMATION.

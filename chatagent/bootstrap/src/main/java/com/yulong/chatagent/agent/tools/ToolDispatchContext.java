@@ -1,6 +1,7 @@
 package com.yulong.chatagent.agent.tools;
 
 import com.yulong.chatagent.agent.runtime.AgentRunBudget;
+import com.yulong.chatagent.agent.runtime.TurnTaskCursorSnapshot;
 import com.yulong.chatagent.agent.runtime.contract.ApprovedToolProposal;
 import com.yulong.chatagent.agent.runtime.contract.TurnExecutionContract;
 
@@ -33,7 +34,8 @@ public record ToolDispatchContext(
         String contractVersion,
         String currentTaskId,
         int currentTaskIndex,
-        TurnExecutionContract continuation) {
+        TurnExecutionContract continuation,
+        TurnTaskCursorSnapshot cursorSnapshot) {
 
     public ToolDispatchContext(String sessionId,
                                String turnId,
@@ -42,7 +44,24 @@ public record ToolDispatchContext(
                                AgentRunBudget budget,
                                ToolExecutionDescriptorResolver descriptorResolver) {
         this(sessionId, turnId, approvalPort, ledgerPort, budget, descriptorResolver,
-                null, "agent-runtime-v1", null, null, 0, null);
+                null, "agent-runtime-v1", null, null, 0, null, null);
+    }
+
+    public ToolDispatchContext(String sessionId,
+                               String turnId,
+                               ToolApprovalPort approvalPort,
+                               ToolExecutionLedgerPort ledgerPort,
+                               AgentRunBudget budget,
+                               ToolExecutionDescriptorResolver descriptorResolver,
+                               ApprovedToolProposal approvedProposal,
+                               String policyVersion,
+                               String contractVersion,
+                               String currentTaskId,
+                               int currentTaskIndex,
+                               TurnExecutionContract continuation) {
+        this(sessionId, turnId, approvalPort, ledgerPort, budget, descriptorResolver,
+                approvedProposal, policyVersion, contractVersion, currentTaskId,
+                currentTaskIndex, continuation, null);
     }
 
     public Optional<ToolApprovalPort> maybeApprovalPort() {
@@ -64,6 +83,6 @@ public record ToolDispatchContext(
     /** 一个没有运行时 ports 的空上下文（向后兼容基线 coordinator 行为）。 */
     public static ToolDispatchContext empty() {
         return new ToolDispatchContext(null, null, null, null, null, null,
-                null, "agent-runtime-v1", null, null, 0, null);
+                null, "agent-runtime-v1", null, null, 0, null, null);
     }
 }

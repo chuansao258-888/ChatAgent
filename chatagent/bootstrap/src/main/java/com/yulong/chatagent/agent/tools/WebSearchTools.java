@@ -67,6 +67,11 @@ public class WebSearchTools implements Tool {
         return DeadlineMode.ENFORCED;
     }
 
+    @Override
+    public int perRunDispatchCap() {
+        return Math.max(1, properties.getMaxCallsPerRun());
+    }
+
     /**
      * Runtime availability used by the tool catalog and optional tool pool.
      */

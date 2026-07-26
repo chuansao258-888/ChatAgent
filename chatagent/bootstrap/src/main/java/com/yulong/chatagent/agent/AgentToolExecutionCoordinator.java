@@ -34,8 +34,8 @@ import java.util.List;
  * {@link PerCallToolExecutor} 做按调用的隔离执行：一个回调失败不再终止整批，
  * 每个 retained call 都得到恰好一条配对响应。
  * <p>
- * 该协调器只做 name 解析、preflight、per-call 隔离、配对；它不持有运行状态，
- * 也不直接做 ledger/approval/budget（那是运行时引擎在上层装配的职责）。
+ * 该协调器不持有跨 run 状态；运行时通过 {@link ToolDispatchContext} 注入唯一的
+ * ledger/approval/budget owners，协调器只按固定顺序消费这些 authority 并生成 typed outcome。
  */
 public final class AgentToolExecutionCoordinator {
 
@@ -103,7 +103,7 @@ public final class AgentToolExecutionCoordinator {
      * 当 {@link ToolDispatchContext} 提供 approval/ledger/budget/descriptor 时，coordinator
      * 按下列顺序处理每个 preflight-retained call：
      * <ol>
-     *   <li>消耗 proposal 预算；</li>
+     *   <li>普通提案消耗 proposal 预算；精确审批 continuation 跳过重复消费；</li>
      *   <li>若 descriptor 需要确认（非 READ_ONLY），stage 一条 approval challenge，
      *       返回 CONFIRMATION_REQUIRED 配对响应，不派发（AC-008）；</li>
      *   <li>否则消耗 dispatch 预算，ledger prepare + CAS DISPATCHING，派发回调，
@@ -123,7 +123,7 @@ public final class AgentToolExecutionCoordinator {
         if (assistantMessage == null || assistantMessage.getToolCalls() == null
                 || assistantMessage.getToolCalls().isEmpty()) {
             ToolExecutionResult result = execute(prompt, response);
-            return new CoordinatedExecution(result, null, List.of());
+            return new CoordinatedExecution(result, null, List.of(), List.of());
         }
         ToolCallPreflight preflight = new ToolCallPreflight(maxCallsPerStep);
         ToolCallPreflight.ToolCallPreflightResult preflightResult = preflight.normalize(assistantMessage);
@@ -131,13 +131,14 @@ public final class AgentToolExecutionCoordinator {
             List<org.springframework.ai.chat.messages.Message> instructions =
                     prompt.getInstructions() != null ? prompt.getInstructions() : List.of();
             ToolExecutionResult result = () -> instructions;
-            return new CoordinatedExecution(result, null, List.of());
+            return new CoordinatedExecution(result, null, List.of(), List.of());
         }
         ToolDispatchContext context = ctx == null ? ToolDispatchContext.empty() : ctx;
         DispatchBatch batch = dispatchWithContext(preflightResult, prompt, context);
         ToolExecutionResult result = () -> appendPaired(
                 prompt, preflightResult.assistantMessage(), batch.response());
-        return new CoordinatedExecution(result, batch.response(), batch.terminalCommits());
+        return new CoordinatedExecution(
+                result, batch.response(), batch.outcomes(), batch.terminalCommits());
     }
 
     /**
@@ -151,40 +152,72 @@ public final class AgentToolExecutionCoordinator {
         ToolExecutionLedgerPort ledger = context.maybeLedgerPort().orElse(null);
 
         java.util.List<ToolResponseMessage.ToolResponse> responses = new java.util.ArrayList<>();
+        java.util.List<ToolCallOutcome> outcomes = new java.util.ArrayList<>();
         java.util.List<TerminalCommit> terminalCommits = new java.util.ArrayList<>();
         boolean stoppedForApproval = false;
         for (ToolCallPreflight.NormalizedToolCall call : preflightResult.calls()) {
+            boolean approvedContinuation = context.approvedProposal() != null;
             // 首个需要确认的 effect 已 stage 后，后续 call 落 BATCH_STOPPED_FOR_APPROVAL（不派发）。
             if (stoppedForApproval) {
-                responses.add(safeResponse(call, "BATCH_STOPPED_FOR_APPROVAL"));
+                addOutcome(responses, outcomes, safeResponse(call, "BATCH_STOPPED_FOR_APPROVAL"),
+                        ToolCallOutcome.Code.BATCH_STOPPED_FOR_APPROVAL,
+                        "BATCH_STOPPED_FOR_APPROVAL");
+                continue;
+            }
+            DispatchOutcome replayed = replayTerminalIfPresent(call, context, ledger);
+            if (replayed != null) {
+                responses.add(replayed.response());
+                outcomes.add(replayed.outcome());
                 continue;
             }
             // 消耗 proposal 预算（AC-007）：在 preflight 之后、派发之前。
-            if (context.maybeBudget().isPresent() && !context.maybeBudget().get().consumeToolProposal()) {
-                responses.add(safeResponse(call, "TOOL_PROPOSAL_BUDGET_EXHAUSTED"));
+            if (!approvedContinuation && context.maybeBudget().isPresent()
+                    && !context.maybeBudget().get().consumeToolProposal()) {
+                addOutcome(responses, outcomes, safeResponse(call, "TOOL_PROPOSAL_BUDGET_EXHAUSTED"),
+                        ToolCallOutcome.Code.BUDGET_EXHAUSTED,
+                        "TOOL_PROPOSAL_BUDGET_EXHAUSTED");
                 continue;
             }
             // preflight violation：不派发，落 typed 修正 observation。
             if (call.hasViolation()) {
-                responses.add(safeResponse(call, violationMessage(call)));
+                if (approvedContinuation) {
+                    addOutcome(responses, outcomes, safeResponse(call, "TOOL_APPROVAL_STALE"),
+                            ToolCallOutcome.Code.APPROVAL_FAILURE, "TOOL_APPROVAL_STALE");
+                } else {
+                    addOutcome(responses, outcomes, safeResponse(call, violationMessage(call)),
+                            ToolCallOutcome.Code.INVALID_ARGUMENTS, "TOOL_ARGUMENTS_INVALID");
+                }
                 continue;
             }
             String canonicalArguments;
             try {
                 canonicalArguments = ToolArgumentCanonicalizer.canonicalize(call.arguments());
             } catch (IllegalArgumentException malformed) {
-                responses.add(safeResponse(call, "TOOL_ARGUMENTS_MALFORMED"));
+                if (approvedContinuation) {
+                    addOutcome(responses, outcomes, safeResponse(call, "TOOL_APPROVAL_STALE"),
+                            ToolCallOutcome.Code.APPROVAL_FAILURE, "TOOL_APPROVAL_STALE");
+                } else {
+                    addOutcome(responses, outcomes, safeResponse(call, "TOOL_ARGUMENTS_MALFORMED"),
+                            ToolCallOutcome.Code.INVALID_ARGUMENTS, "TOOL_ARGUMENTS_MALFORMED");
+                }
                 continue;
             }
             String fingerprint = call.name() + ":" + ToolArgumentCanonicalizer.sha256(canonicalArguments);
-            if (context.maybeBudget().isPresent()
+            if (!approvedContinuation && context.maybeBudget().isPresent()
                     && !context.maybeBudget().get().recordProposalFingerprint(fingerprint)) {
-                responses.add(safeResponse(call, "REPEATED_CALL_BLOCKED"));
+                addOutcome(responses, outcomes, safeResponse(call, "REPEATED_CALL_BLOCKED"),
+                        ToolCallOutcome.Code.REPEATED_CALL_BLOCKED, "REPEATED_CALL_BLOCKED");
                 continue;
             }
             ToolCallback callback = callbackByName.get(call.name());
             if (callback == null) {
-                responses.add(safeResponse(call, "TOOL_UNKNOWN"));
+                if (approvedContinuation) {
+                    addOutcome(responses, outcomes, safeResponse(call, "TOOL_APPROVAL_STALE"),
+                            ToolCallOutcome.Code.APPROVAL_FAILURE, "TOOL_APPROVAL_STALE");
+                } else {
+                    addOutcome(responses, outcomes, safeResponse(call, "TOOL_UNKNOWN"),
+                            ToolCallOutcome.Code.UNKNOWN_TOOL, "TOOL_UNKNOWN");
+                }
                 continue;
             }
             ToolExecutionDescriptor preflightDescriptor = descriptors == null
@@ -197,20 +230,30 @@ public final class AgentToolExecutionCoordinator {
             SafeJsonSchemaValidator.Result schemaResult = schemaValidator.validate(
                     callback.getToolDefinition().inputSchema(), canonicalArguments, trust);
             if (!schemaResult.isValid()) {
-                responses.add(safeResponse(call, "TOOL_SCHEMA_" + schemaResult.name()));
+                String reason = "TOOL_SCHEMA_" + schemaResult.name();
+                if (approvedContinuation) {
+                    addOutcome(responses, outcomes, safeResponse(call, "TOOL_APPROVAL_STALE"),
+                            ToolCallOutcome.Code.APPROVAL_FAILURE, "TOOL_APPROVAL_STALE");
+                } else {
+                    addOutcome(responses, outcomes, safeResponse(call, reason),
+                            ToolCallOutcome.Code.SCHEMA_FAILURE, reason);
+                }
                 continue;
             }
             // F-1（AC-008）：非只读/未知调用首次提案不派发，stage approval challenge。
             ToolExecutionDescriptor descriptor = descriptors == null ? null : descriptors.resolve(call.name());
             boolean needsConfirmation = descriptor == null || descriptor.requiresConfirmation();
-            if (needsConfirmation && !matchesApprovedProposal(call, descriptor, context)) {
-                if (context.approvedProposal() != null) {
-                    responses.add(safeResponse(call, "TOOL_APPROVAL_STALE"));
-                    stoppedForApproval = true;
-                    continue;
-                }
+            boolean approvedMatch = matchesApprovedProposal(call, descriptor, context);
+            if (approvedContinuation && !approvedMatch) {
+                addOutcome(responses, outcomes, safeResponse(call, "TOOL_APPROVAL_STALE"),
+                        ToolCallOutcome.Code.APPROVAL_FAILURE, "TOOL_APPROVAL_STALE");
+                stoppedForApproval = true;
+                continue;
+            }
+            if (needsConfirmation && !approvedMatch) {
                 if (approval == null || context.sessionId() == null) {
-                    responses.add(safeResponse(call, "CONFIRMATION_UNAVAILABLE"));
+                    addOutcome(responses, outcomes, safeResponse(call, "CONFIRMATION_UNAVAILABLE"),
+                            ToolCallOutcome.Code.APPROVAL_FAILURE, "CONFIRMATION_UNAVAILABLE");
                     stoppedForApproval = true;
                     continue;
                 }
@@ -219,26 +262,37 @@ public final class AgentToolExecutionCoordinator {
                                 context.sessionId(), context.turnId(), call.name(), call.arguments(),
                                 descriptor == null ? null : descriptor.stableHash(),
                                 context.policyVersion(), context.contractVersion(),
-                                context.currentTaskId(), context.currentTaskIndex(),
-                                context.continuation(),
-                                context.maybeBudget().map(value -> value.snapshot(fingerprint)).orElse(null)));
-                responses.add(approvalResponse(call, challenge));
+                                 context.currentTaskId(), context.currentTaskIndex(),
+                                 context.continuation(),
+                                 context.maybeBudget().map(value -> value.snapshot(fingerprint)).orElse(null),
+                                 context.cursorSnapshot()));
+                ToolResponseMessage.ToolResponse approvalResult = approvalResponse(call, challenge);
+                addOutcome(responses, outcomes, approvalResult,
+                        challenge.isAcceptable()
+                                ? ToolCallOutcome.Code.APPROVAL_REQUIRED
+                                : ToolCallOutcome.Code.APPROVAL_FAILURE,
+                        challenge.isAcceptable()
+                                ? "CONFIRMATION_REQUIRED"
+                                : "CONFIRMATION_REJECTED");
                 stoppedForApproval = true;
                 continue;
             }
             if (descriptor == null || descriptor.deadlineMode() != DeadlineMode.ENFORCED) {
-                responses.add(safeResponse(call, "TOOL_DEADLINE_UNSUPPORTED"));
+                addOutcome(responses, outcomes, safeResponse(call, "TOOL_DEADLINE_UNSUPPORTED"),
+                        ToolCallOutcome.Code.DEADLINE_FAILURE, "TOOL_DEADLINE_UNSUPPORTED");
                 continue;
             }
             // F-2/F-4（AC-006/009）：派发 + ledger CAS + 一次有限重试。
             DispatchOutcome dispatched = dispatchOne(call, prompt, context, descriptors, ledger);
             responses.add(dispatched.response());
+            outcomes.add(dispatched.outcome());
             if (dispatched.terminalCommit() != null) {
                 terminalCommits.add(dispatched.terminalCommit());
             }
         }
         return new DispatchBatch(
                 ToolResponseMessage.builder().responses(responses).build(),
+                List.copyOf(outcomes),
                 List.copyOf(terminalCommits));
     }
 
@@ -248,32 +302,54 @@ public final class AgentToolExecutionCoordinator {
                                                          ToolDispatchContext context,
                                                          ToolExecutionDescriptorResolver descriptors,
                                                          ToolExecutionLedgerPort ledger) {
-        // 消耗实际派发预算（AC-007）。
-        if (context.maybeBudget().isPresent() && !context.maybeBudget().get().consumeActualDispatch()) {
-            return DispatchOutcome.withoutCommit(safeResponse(call, "TOOL_DISPATCH_BUDGET_EXHAUSTED"));
-        }
-
         // F-2（AC-009）：ledger prepare + CAS DISPATCHING。execution key 对只读调用是
         // turnId + toolName + SHA-256(canonical args)；SUCCEEDED 行避免重复派发（F-4 的一部分）。
         String executionKey = executionKey(context, call);
+        ToolExecutionDescriptor descriptor = descriptors != null ? descriptors.resolve(call.name()) : null;
+        boolean webDispatch = "webSearch".equals(call.name())
+                && descriptor != null
+                && descriptor.hasPerRunDispatchCap();
         if (ledger != null && executionKey != null) {
             java.util.Optional<ToolExecutionLedgerPort.JournalEntry> existing = ledger.findByExecutionKey(executionKey);
-            if (existing.isPresent() && "SUCCEEDED".equals(existing.get().state())) {
+            if (existing.isPresent() && isTerminal(existing.get().state())) {
                 if (existing.get().responseMessageId() == null) {
                     return DispatchOutcome.withoutCommit(
-                            safeResponse(call, "TOOL_LEDGER_INTEGRITY_FAILURE"));
+                            safeResponse(call, "TOOL_LEDGER_INTEGRITY_FAILURE"),
+                            ToolCallOutcome.Code.LEDGER_FAILURE,
+                            "TOOL_LEDGER_INTEGRITY_FAILURE");
                 }
                 java.util.Optional<ToolResponseMessage.ToolResponse> recovered =
                         ledger.loadCommittedResponse(executionKey);
                 if (recovered.isEmpty()) {
                     return DispatchOutcome.withoutCommit(
-                            safeResponse(call, "TOOL_LEDGER_INTEGRITY_FAILURE"));
+                            safeResponse(call, "TOOL_LEDGER_INTEGRITY_FAILURE"),
+                            ToolCallOutcome.Code.LEDGER_FAILURE,
+                            "TOOL_LEDGER_INTEGRITY_FAILURE");
                 }
                 ToolResponseMessage.ToolResponse stored = recovered.get();
-                return DispatchOutcome.withoutCommit(new ToolResponseMessage.ToolResponse(
-                        call.callId(), call.name(), stored.responseData()));
+                ToolResponseMessage.ToolResponse replayed = new ToolResponseMessage.ToolResponse(
+                        call.callId(), call.name(), stored.responseData());
+                return DispatchOutcome.withoutCommit(replayed, ToolCallOutcome.classify(replayed));
             }
-            ToolExecutionDescriptor descriptor = descriptors != null ? descriptors.resolve(call.name()) : null;
+            if (existing.isPresent()) {
+                return DispatchOutcome.withoutCommit(
+                        safeResponse(call, "REPEATED_CALL_BLOCKED"),
+                        ToolCallOutcome.Code.REPEATED_CALL_BLOCKED,
+                        "REPEATED_CALL_BLOCKED");
+            }
+        }
+
+        // Only a dispatch that is not recoverable from the ledger consumes run budget.
+        if (context.maybeBudget().isPresent()
+                && !context.maybeBudget().get().consumeActualDispatch(webDispatch)) {
+            String reason = dispatchBudgetReason(context.maybeBudget().get(), webDispatch);
+            return DispatchOutcome.withoutCommit(
+                    safeResponse(call, reason),
+                    ToolCallOutcome.Code.BUDGET_EXHAUSTED,
+                    reason);
+        }
+
+        if (ledger != null && executionKey != null) {
             String effectClass = descriptor != null ? descriptor.effectClass().name() : "UNKNOWN";
             ToolExecutionLedgerPort.JournalEntry entry = new ToolExecutionLedgerPort.JournalEntry(
                     null, executionKey, context.sessionId(), context.turnId(), null,
@@ -282,11 +358,17 @@ public final class AgentToolExecutionCoordinator {
             java.util.Optional<ToolExecutionLedgerPort.JournalEntry> prepared = ledger.prepare(entry);
             if (prepared.isEmpty()) {
                 // execution key 已存在且非 SUCCEEDED：视为进行中/重复，不重复派发。
-                return DispatchOutcome.withoutCommit(safeResponse(call, "REPEATED_CALL_BLOCKED"));
+                return DispatchOutcome.withoutCommit(
+                        safeResponse(call, "REPEATED_CALL_BLOCKED"),
+                        ToolCallOutcome.Code.REPEATED_CALL_BLOCKED,
+                        "REPEATED_CALL_BLOCKED");
             }
             if (!ledger.tryDispatch(executionKey, "PREPARED", 1, java.time.LocalDateTime.now())) {
                 // CAS 失败：状态已被其它进程推进。
-                return DispatchOutcome.withoutCommit(safeResponse(call, "REPEATED_CALL_BLOCKED"));
+                return DispatchOutcome.withoutCommit(
+                        safeResponse(call, "REPEATED_CALL_BLOCKED"),
+                        ToolCallOutcome.Code.REPEATED_CALL_BLOCKED,
+                        "REPEATED_CALL_BLOCKED");
             }
         }
 
@@ -294,32 +376,170 @@ public final class AgentToolExecutionCoordinator {
         ToolResponseMessage.ToolResponse outcome = executeSingle(call, prompt, context);
 
         // F-4（AC-006）：只读/idempotent 的 typed 失败允许一次有限重试。
-        ToolExecutionDescriptor descriptor = descriptors != null ? descriptors.resolve(call.name()) : null;
         boolean retryable = descriptor != null && descriptor.retryable();
         int terminalAttempt = 1;
-        if (retryable && isRetryableFailure(outcome)
+        ToolCallOutcome typedOutcome = ToolCallOutcome.classify(outcome);
+        if (retryable && typedOutcome.retryable(outcome.responseData())
                 && ledger != null && executionKey != null
-                && ledger.prepareRetry(executionKey, 1, 2, "RETRYABLE_FAILURE")
-                && context.maybeBudget().map(b -> b.consumeActualDispatch()).orElse(false)
-                && ledger.tryDispatch(executionKey, "PREPARED", 2, java.time.LocalDateTime.now())) {
-            outcome = executeSingle(call, prompt, context);
-            terminalAttempt = 2;
+                && context.maybeBudget().isPresent()) {
+            com.yulong.chatagent.agent.runtime.AgentRunBudget budget = context.maybeBudget().get();
+            if (budget.hasActualDispatchCapacity(webDispatch)) {
+                boolean retryPrepared = ledger.prepareRetry(
+                        executionKey, 1, 2, "RETRYABLE_FAILURE");
+                if (!retryPrepared) {
+                    DispatchOutcome authoritative = resolveRetryLedgerAuthority(
+                            call, context, ledger, executionKey, 1);
+                    if (authoritative != null) {
+                        return authoritative;
+                    }
+                } else {
+                    terminalAttempt = 2;
+                    boolean retryDispatched = ledger.tryDispatch(
+                            executionKey, "PREPARED", 2, java.time.LocalDateTime.now());
+                    if (!retryDispatched) {
+                        return resolveRetryDispatchFailure(
+                                call, context, ledger, executionKey);
+                    }
+                    if (budget.consumeActualDispatch(webDispatch)) {
+                        outcome = executeSingle(call, prompt, context);
+                        typedOutcome = ToolCallOutcome.classify(outcome);
+                    } else {
+                        String reason = dispatchBudgetReason(budget, webDispatch);
+                        outcome = safeResponse(call, reason);
+                        typedOutcome = new ToolCallOutcome(
+                                call.callId(), ToolCallOutcome.Code.BUDGET_EXHAUSTED, reason);
+                    }
+                }
+            }
         }
 
         if (ledger != null && executionKey != null) {
-            boolean succeeded = !isFailure(outcome);
+            boolean succeeded = typedOutcome.code() == ToolCallOutcome.Code.SUCCESS;
             boolean ambiguous = !succeeded && descriptor != null
                     && (descriptor.effectClass() == com.yulong.chatagent.agent.tools.ToolEffectClass.NON_IDEMPOTENT
                     || descriptor.effectClass() == com.yulong.chatagent.agent.tools.ToolEffectClass.UNKNOWN);
-            return new DispatchOutcome(outcome, new TerminalCommit(
+            return new DispatchOutcome(outcome, typedOutcome, new TerminalCommit(
                     executionKey,
                     call.callId(),
                     succeeded ? "SUCCEEDED" : ambiguous ? "OUTCOME_UNKNOWN" : "FAILED_KNOWN",
                     sha256(outcome.responseData()),
-                    succeeded ? null : ambiguous ? "CALLBACK_OUTCOME_UNKNOWN" : "CALLBACK_FAILURE",
+                    succeeded ? null : ambiguous
+                            ? "CALLBACK_OUTCOME_UNKNOWN" : typedOutcome.safeReasonCode(),
+                    "DISPATCHING",
                     terminalAttempt));
         }
-        return DispatchOutcome.withoutCommit(outcome);
+        return DispatchOutcome.withoutCommit(outcome, typedOutcome);
+    }
+
+    private DispatchOutcome resolveRetryLedgerAuthority(
+            ToolCallPreflight.NormalizedToolCall call,
+            ToolDispatchContext context,
+            ToolExecutionLedgerPort ledger,
+            String executionKey,
+            int originalAttempt) {
+        DispatchOutcome replay = replayTerminalIfPresent(call, context, ledger);
+        if (replay != null) {
+            return replay;
+        }
+        ToolExecutionLedgerPort.JournalEntry current =
+                ledger.findByExecutionKey(executionKey).orElse(null);
+        if (current != null && "DISPATCHING".equals(current.state())
+                && current.attempt() == originalAttempt) {
+            // Our first callback still owns the authoritative dispatch row; retain
+            // its original terminal commit when retry preparation changed nothing.
+            return null;
+        }
+        return DispatchOutcome.withoutCommit(
+                safeResponse(call, "TOOL_LEDGER_RETRY_STATE_CHANGED"),
+                ToolCallOutcome.Code.LEDGER_FAILURE,
+                "TOOL_LEDGER_RETRY_STATE_CHANGED");
+    }
+
+    private DispatchOutcome resolveRetryDispatchFailure(
+            ToolCallPreflight.NormalizedToolCall call,
+            ToolDispatchContext context,
+            ToolExecutionLedgerPort ledger,
+            String executionKey) {
+        DispatchOutcome replay = replayTerminalIfPresent(call, context, ledger);
+        if (replay != null) {
+            return replay;
+        }
+        ToolExecutionLedgerPort.JournalEntry current =
+                ledger.findByExecutionKey(executionKey).orElse(null);
+        if (current != null && current.attempt() == 2
+                && "PREPARED".equals(current.state())) {
+            ToolResponseMessage.ToolResponse response =
+                    safeResponse(call, "REPEATED_CALL_BLOCKED");
+            return new DispatchOutcome(
+                    response,
+                    new ToolCallOutcome(
+                            call.callId(), ToolCallOutcome.Code.REPEATED_CALL_BLOCKED,
+                            "REPEATED_CALL_BLOCKED"),
+                    new TerminalCommit(
+                            executionKey, call.callId(), "FAILED_KNOWN",
+                            sha256(response.responseData()), "REPEATED_CALL_BLOCKED",
+                            "PREPARED", 2));
+        }
+        return DispatchOutcome.withoutCommit(
+                safeResponse(call, "TOOL_LEDGER_RETRY_DISPATCH_CONFLICT"),
+                ToolCallOutcome.Code.LEDGER_FAILURE,
+                "TOOL_LEDGER_RETRY_DISPATCH_CONFLICT");
+    }
+
+    private DispatchOutcome replayTerminalIfPresent(
+            ToolCallPreflight.NormalizedToolCall call,
+            ToolDispatchContext context,
+            ToolExecutionLedgerPort ledger) {
+        if (ledger == null || context.turnId() == null || call.hasViolation()) {
+            return null;
+        }
+        String key;
+        try {
+            key = executionKey(context, call);
+        } catch (IllegalArgumentException malformed) {
+            return null;
+        }
+        java.util.Optional<ToolExecutionLedgerPort.JournalEntry> existing =
+                ledger.findByExecutionKey(key);
+        if (existing.isEmpty() || !isTerminal(existing.get().state())) {
+            return null;
+        }
+        if (existing.get().responseMessageId() == null) {
+            return DispatchOutcome.withoutCommit(
+                    safeResponse(call, "TOOL_LEDGER_INTEGRITY_FAILURE"),
+                    ToolCallOutcome.Code.LEDGER_FAILURE,
+                    "TOOL_LEDGER_INTEGRITY_FAILURE");
+        }
+        java.util.Optional<ToolResponseMessage.ToolResponse> recovered =
+                ledger.loadCommittedResponse(key);
+        if (recovered.isEmpty()) {
+            return DispatchOutcome.withoutCommit(
+                    safeResponse(call, "TOOL_LEDGER_INTEGRITY_FAILURE"),
+                    ToolCallOutcome.Code.LEDGER_FAILURE,
+                    "TOOL_LEDGER_INTEGRITY_FAILURE");
+        }
+        ToolResponseMessage.ToolResponse replayed = new ToolResponseMessage.ToolResponse(
+                call.callId(), call.name(), recovered.get().responseData());
+        return DispatchOutcome.withoutCommit(replayed, ToolCallOutcome.classify(replayed));
+    }
+
+    private static String dispatchBudgetReason(
+            com.yulong.chatagent.agent.runtime.AgentRunBudget budget,
+            boolean webDispatch) {
+        String exhausted = budget.exhaustedCounter();
+        if ("ELAPSED_DEADLINE_EXHAUSTED".equals(exhausted)) {
+            return exhausted;
+        }
+        if (webDispatch && budget.getWebDispatchesConsumed() >= budget.getMaxWebDispatches()) {
+            return "WEB_DISPATCH_BUDGET_EXHAUSTED";
+        }
+        return "TOOL_DISPATCH_BUDGET_EXHAUSTED";
+    }
+
+    private static boolean isTerminal(String state) {
+        return "SUCCEEDED".equals(state)
+                || "FAILED_KNOWN".equals(state)
+                || "OUTCOME_UNKNOWN".equals(state);
     }
 
     /** 派发单个 preflight-retained call，返回它的配对响应（成功或 safe 错误 observation）。 */
@@ -348,22 +568,6 @@ public final class AgentToolExecutionCoordinator {
         }
     }
 
-    private boolean isRetryableFailure(ToolResponseMessage.ToolResponse response) {
-        String data = response.responseData();
-        if (data == null) return false;
-        String normalized = data.toLowerCase(java.util.Locale.ROOT);
-        return data.startsWith("TOOL_RETRYABLE_FAILURE")
-                || normalized.contains("temporarily unavailable")
-                || normalized.contains("timed out")
-                || normalized.contains("rate limit");
-    }
-
-    private boolean isFailure(ToolResponseMessage.ToolResponse response) {
-        String data = response.responseData();
-        return data == null || data.startsWith("Error:") || data.startsWith("TOOL_")
-                || data.startsWith("CONFIRMATION_") || data.startsWith("REPEATED_");
-    }
-
     private static String executionKey(ToolDispatchContext context, ToolCallPreflight.NormalizedToolCall call) {
         if (context.turnId() == null) {
             return null;
@@ -390,7 +594,14 @@ public final class AgentToolExecutionCoordinator {
         }
         try {
             String canonical = ToolArgumentCanonicalizer.canonicalize(call.arguments());
-            return java.util.Objects.equals(approved.toolName(), call.name())
+            var continuationTools = context.continuation() == null
+                    ? null : context.continuation().tools();
+            return continuationTools != null
+                    && java.util.Objects.equals(call.callId(), approved.approvalId())
+                    && java.util.Objects.equals(context.currentTaskId(), continuationTools.approvedTaskId())
+                    && java.util.Objects.equals(
+                            context.currentTaskIndex(), continuationTools.approvedTaskIndex())
+                    && java.util.Objects.equals(approved.toolName(), call.name())
                     && java.util.Objects.equals(approved.canonicalArguments(), canonical)
                     && java.util.Objects.equals(approved.argumentHash(), ToolArgumentCanonicalizer.sha256(canonical))
                     && java.util.Objects.equals(approved.descriptorHash(), descriptor.stableHash())
@@ -414,6 +625,16 @@ public final class AgentToolExecutionCoordinator {
     private static ToolResponseMessage.ToolResponse safeResponse(
             ToolCallPreflight.NormalizedToolCall call, String message) {
         return new ToolResponseMessage.ToolResponse(call.callId(), call.name(), message);
+    }
+
+    private static void addOutcome(
+            java.util.List<ToolResponseMessage.ToolResponse> responses,
+            java.util.List<ToolCallOutcome> outcomes,
+            ToolResponseMessage.ToolResponse response,
+            ToolCallOutcome.Code code,
+            String safeReasonCode) {
+        responses.add(response);
+        outcomes.add(new ToolCallOutcome(response.id(), code, safeReasonCode));
     }
 
     private static ToolResponseMessage.ToolResponse approvalResponse(
@@ -482,26 +703,40 @@ public final class AgentToolExecutionCoordinator {
             String terminalState,
             String responseHash,
             String safeErrorCode,
+            String expectedState,
             int expectedAttempt) {
     }
 
     public record CoordinatedExecution(
             ToolExecutionResult executionResult,
             ToolResponseMessage response,
+            List<ToolCallOutcome> outcomes,
             List<TerminalCommit> terminalCommits) {
     }
 
     private record DispatchBatch(
             ToolResponseMessage response,
+            List<ToolCallOutcome> outcomes,
             List<TerminalCommit> terminalCommits) {
     }
 
     private record DispatchOutcome(
             ToolResponseMessage.ToolResponse response,
+            ToolCallOutcome outcome,
             TerminalCommit terminalCommit) {
 
-        static DispatchOutcome withoutCommit(ToolResponseMessage.ToolResponse response) {
-            return new DispatchOutcome(response, null);
+        static DispatchOutcome withoutCommit(ToolResponseMessage.ToolResponse response,
+                                             ToolCallOutcome.Code code,
+                                             String safeReasonCode) {
+            return new DispatchOutcome(
+                    response,
+                    new ToolCallOutcome(response.id(), code, safeReasonCode),
+                    null);
+        }
+
+        static DispatchOutcome withoutCommit(ToolResponseMessage.ToolResponse response,
+                                             ToolCallOutcome outcome) {
+            return new DispatchOutcome(response, outcome, null);
         }
     }
 }

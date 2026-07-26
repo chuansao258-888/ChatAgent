@@ -31,6 +31,30 @@ public interface AgentMessageBridge {
         // Compatibility for test/minimal bridges; production bridge overrides this method.
     }
 
+    /** Captures evidence already persisted with a TOOL response without consuming final-answer state. */
+    default EvidenceSnapshot snapshotCurrentEvidence(String chatSessionId, String turnId) {
+        return EvidenceSnapshot.empty();
+    }
+
+    /** Restores previously committed evidence into the current continuation turn. */
+    default void restoreContinuationEvidence(String chatSessionId,
+                                             String turnId,
+                                             List<EvidenceSnapshot> evidence) {
+        // Compatibility for test/minimal bridges.
+    }
+
+    record EvidenceSnapshot(
+            List<com.yulong.chatagent.rag.model.CitationMetadata> citations,
+            com.yulong.chatagent.rag.model.RetrievalOutcomeMetadata retrieval) {
+        public EvidenceSnapshot {
+            citations = citations == null ? List.of() : List.copyOf(citations);
+        }
+
+        public static EvidenceSnapshot empty() {
+            return new EvidenceSnapshot(List.of(), null);
+        }
+    }
+
     /**
      * 执行最终回答的流式输出。
      *

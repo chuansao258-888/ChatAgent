@@ -33,7 +33,7 @@ class AgentThinkingEngineV2Test {
                 bridge,
                 2,
                 ContractTestSupport.contract("send the notice"),
-                "T1",
+                List.of(),
                 false);
 
         var response = engine.think(memory, "session");
