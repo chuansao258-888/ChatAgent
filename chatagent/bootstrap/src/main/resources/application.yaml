@@ -167,7 +167,6 @@ chatagent: # Groups chatagent configuration.
     snowflake: # Groups snowflake configuration.
       worker-id: 1 # Sets the worker id identifier for id snowflake.
   intent: # Groups intent configuration.
-    tool-scope-mode: AGENT_DEFAULT_WITH_INTENT_NARROWING # Selects tool scope mode behavior for chatagent intent.
     classifier-model: deepseek-v4-flash # Selects classifier model for chatagent intent.
     rewrite-model: deepseek-v4-flash # Selects rewrite model for chatagent intent.
     decision-policy: # Groups decision policy configuration.

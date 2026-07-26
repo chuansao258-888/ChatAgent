@@ -1,12 +1,13 @@
 package com.yulong.chatagent.agent.runtime;
 
+import com.yulong.chatagent.agent.RetrievalToolCallPlanner;
+import com.yulong.chatagent.agent.application.AgentToolCatalogService;
 import com.yulong.chatagent.agent.application.ToolFacadeService;
 import com.yulong.chatagent.agent.runtime.contract.EvidenceRequest;
 import com.yulong.chatagent.agent.runtime.contract.EvidenceRequestStatus;
 import com.yulong.chatagent.agent.runtime.contract.EvidenceSource;
-import com.yulong.chatagent.agent.runtime.contract.TurnExecutionContract;
+import com.yulong.chatagent.agent.runtime.contract.TaskExecutionKind;
 import com.yulong.chatagent.agent.runtime.contract.TurnTask;
-import com.yulong.chatagent.agent.runtime.contract.TurnTaskPlan;
 import com.yulong.chatagent.agent.tools.Tool;
 import com.yulong.chatagent.agent.tools.DescribedToolCallback;
 import com.yulong.chatagent.mcp.runtime.McpRolloutPolicy;
@@ -27,93 +28,61 @@ class AgentToolCallbackFactoryTest {
     static abstract class DummyTool implements Tool, DirectToolCallbackSource {}
 
     @Test
-    void shouldFilterOutSessionFileSearchToolWhenNeedsRagIsFalse() {
-        Tool sessionSearchTool = dummyTool("SessionFileSearchTool");
-        Tool otherTool = dummyTool("OtherFixedTool");
-
+    void shouldBuildBaseCatalogWithoutReadingAnyTaskOrEvidenceSource() {
+        List<Tool> fixed = List.of(dummyTool("SessionFileSearchTool"), dummyTool("OtherFixedTool"));
         ToolFacadeService facadeService = mock(ToolFacadeService.class);
-        when(facadeService.getFixedTools()).thenReturn(List.of(sessionSearchTool, otherTool));
+        when(facadeService.getFixedTools()).thenReturn(fixed);
         when(facadeService.getOptionalTools()).thenReturn(List.of());
 
-        McpRolloutProperties rolloutProps = new McpRolloutProperties();
-        rolloutProps.setMode("ALL");
-        McpRolloutPolicy rolloutPolicy = new McpRolloutPolicy(rolloutProps);
-
-        AgentToolCallbackFactory factory = new AgentToolCallbackFactory(facadeService, rolloutPolicy);
-
-        TurnTask task = new TurnTask("T1", "act", null, null, null, List.of(
-                new EvidenceRequest("e1", EvidenceSource.WEB, "query", null, EvidenceRequestStatus.PENDING, null)
-        ), null, List.of());
-        TurnExecutionContract contract = new TurnExecutionContract(
-                TurnExecutionContract.VERSION, new TurnTaskPlan(TurnTaskPlan.VERSION, List.of(task)), null, null, null, null, null);
-
-        List<ToolCallback> callbacks = factory.createCatalog(null, contract);
-
-        assertThat(callbacks).extracting(cb -> cb.getToolDefinition().name())
-                .contains("OtherFixedTool")
-                .doesNotContain("SessionFileSearchTool");
-    }
-
-    @Test
-    void shouldIncludeSessionFileSearchToolWhenNeedsRagIsTrue() {
-        Tool sessionSearchTool = dummyTool("SessionFileSearchTool");
-        Tool otherTool = dummyTool("OtherFixedTool");
-
-        ToolFacadeService facadeService = mock(ToolFacadeService.class);
-        when(facadeService.getFixedTools()).thenReturn(List.of(sessionSearchTool, otherTool));
-        when(facadeService.getOptionalTools()).thenReturn(List.of());
-
-        McpRolloutProperties rolloutProps = new McpRolloutProperties();
-        rolloutProps.setMode("ALL");
-        McpRolloutPolicy rolloutPolicy = new McpRolloutPolicy(rolloutProps);
-
-        AgentToolCallbackFactory factory = new AgentToolCallbackFactory(facadeService, rolloutPolicy);
-
-        TurnTask task = new TurnTask("T1", "act", null, null, null, List.of(
-                new EvidenceRequest("e1", EvidenceSource.KNOWLEDGE_BASE, "query", null, EvidenceRequestStatus.PENDING, null)
-        ), null, List.of());
-        TurnExecutionContract contract = new TurnExecutionContract(
-                TurnExecutionContract.VERSION, new TurnTaskPlan(TurnTaskPlan.VERSION, List.of(task)), null, null, null, null, null);
-
-        List<ToolCallback> callbacks = factory.createCatalog(null, contract);
+        // The base catalog is permission-only, so both fixed tools appear regardless of the turn.
+        List<ToolCallback> callbacks = factory(facadeService, "ALL", List.of()).createCatalog(null);
 
         assertThat(callbacks).extracting(cb -> cb.getToolDefinition().name())
                 .contains("SessionFileSearchTool", "OtherFixedTool");
     }
 
     @Test
-    void shouldEnforceMcpRolloutPolicyFilterForMcpTools() {
-        Tool normalOptionalTool = dummyTool("NormalOptionalTool");
-        Tool mcpOptionalTool = dummyTool("mcp_custom_tool");
+    void shouldKeepFixedToolsExemptFromNonEmptyAgentAllowlist() {
+        List<Tool> fixed = List.of(dummyTool("SessionFileSearchTool"), dummyTool("MemoryInspectTool"));
+        List<Tool> optional = List.of(dummyTool("NormalOptionalTool"), dummyTool("webSearchTool"));
+        ToolFacadeService facadeService = mock(ToolFacadeService.class);
+        when(facadeService.getFixedTools()).thenReturn(fixed);
+        when(facadeService.getOptionalTools()).thenReturn(optional);
 
+        AgentDTO agent = mock(AgentDTO.class);
+        when(agent.getId()).thenReturn("agent-1");
+        // A real assistant allowlist enumerates only optional tools (see V19).
+        when(agent.getAllowedTools()).thenReturn(List.of("webSearchTool"));
+
+        List<ToolCallback> callbacks =
+                factory(facadeService, "ALL", List.of()).createCatalog(agent);
+
+        assertThat(callbacks).extracting(cb -> cb.getToolDefinition().name())
+                .contains("SessionFileSearchTool", "MemoryInspectTool", "webSearchTool")
+                .doesNotContain("NormalOptionalTool");
+    }
+
+    @Test
+    void shouldEnforceMcpRolloutPolicyFilterForMcpToolsOnly() {
+        List<Tool> optional = List.of(dummyTool("NormalOptionalTool"), dummyTool("mcp_custom_tool"));
         ToolFacadeService facadeService = mock(ToolFacadeService.class);
         when(facadeService.getFixedTools()).thenReturn(List.of());
-        when(facadeService.getOptionalTools()).thenReturn(List.of(normalOptionalTool, mcpOptionalTool));
+        when(facadeService.getOptionalTools()).thenReturn(optional);
 
-        McpRolloutProperties rolloutProps = new McpRolloutProperties();
-        rolloutProps.setMode("AGENT_ALLOWLIST");
-        rolloutProps.setAllowedAgentIds(List.of("allowed-agent"));
-        McpRolloutPolicy rolloutPolicy = new McpRolloutPolicy(rolloutProps);
-
-        AgentToolCallbackFactory factory = new AgentToolCallbackFactory(facadeService, rolloutPolicy);
-
-        TurnTask task = new TurnTask("T1", "act", null, null, null, List.of(), null, List.of());
-        TurnExecutionContract contract = new TurnExecutionContract(
-                TurnExecutionContract.VERSION, new TurnTaskPlan(TurnTaskPlan.VERSION, List.of(task)), null, null, null, null, null);
+        AgentToolCallbackFactory factory =
+                factory(facadeService, "AGENT_ALLOWLIST", List.of("allowed-agent"));
 
         AgentDTO deniedAgent = mock(AgentDTO.class);
         when(deniedAgent.getId()).thenReturn("denied-agent");
-
         AgentDTO allowedAgent = mock(AgentDTO.class);
         when(allowedAgent.getId()).thenReturn("allowed-agent");
 
-        List<ToolCallback> deniedCallbacks = factory.createCatalog(deniedAgent, contract);
-        assertThat(deniedCallbacks).extracting(cb -> cb.getToolDefinition().name())
+        assertThat(factory.createCatalog(deniedAgent))
+                .extracting(cb -> cb.getToolDefinition().name())
                 .contains("NormalOptionalTool")
                 .doesNotContain("mcp_custom_tool");
-
-        List<ToolCallback> allowedCallbacks = factory.createCatalog(allowedAgent, contract);
-        assertThat(allowedCallbacks).extracting(cb -> cb.getToolDefinition().name())
+        assertThat(factory.createCatalog(allowedAgent))
+                .extracting(cb -> cb.getToolDefinition().name())
                 .contains("NormalOptionalTool", "mcp_custom_tool");
     }
 
@@ -124,34 +93,67 @@ class AgentToolCallbackFactoryTest {
         ToolFacadeService facadeService = mock(ToolFacadeService.class);
         when(facadeService.getFixedTools()).thenReturn(List.of());
         when(facadeService.getOptionalTools()).thenReturn(List.of(web));
-        McpRolloutProperties rolloutProps = new McpRolloutProperties();
-        rolloutProps.setMode("ALL");
-        AgentToolCallbackFactory factory = new AgentToolCallbackFactory(
-                facadeService, new McpRolloutPolicy(rolloutProps));
-        TurnExecutionContract contract = new TurnExecutionContract(
-                TurnExecutionContract.VERSION,
-                new TurnTaskPlan(TurnTaskPlan.VERSION, List.of(
-                        new TurnTask("T1", "web", null, null, null,
-                                List.of(new EvidenceRequest(
-                                        "e1", EvidenceSource.WEB, "query", null,
-                                        EvidenceRequestStatus.PENDING, null)),
-                                null, List.of()))),
-                null, null, null, null, null);
 
-        ToolCallback callback = factory.createCatalog(null, contract).get(0);
+        ToolCallback callback = factory(facadeService, "ALL", List.of()).createCatalog(null).get(0);
 
         assertThat(callback).isInstanceOf(DescribedToolCallback.class);
         assertThat(((DescribedToolCallback) callback).descriptor().perRunDispatchCap())
                 .isEqualTo(3);
     }
 
-    private DummyTool dummyTool(String name) {
-        DummyTool tool = mock(DummyTool.class);
-        when(tool.getName()).thenReturn(name);
+    @Test
+    void shouldNarrowAnswerTaskToItsOwnPlannedEvidenceSources() {
+        List<ToolCallback> catalog = List.of(
+                namedCallback("SessionFileSearchTool"),
+                namedCallback(RetrievalToolCallPlanner.WEB_TOOL_NAME));
+
+        TurnTask retrievalOnly = answerTask(EvidenceSource.KNOWLEDGE_BASE);
+        assertThat(ReactRuntimeEngine.scopeCallbacks(catalog, retrievalOnly, false))
+                .extracting(cb -> cb.getToolDefinition().name())
+                .containsExactly("SessionFileSearchTool");
+
+        TurnTask webOnly = answerTask(EvidenceSource.WEB);
+        assertThat(ReactRuntimeEngine.scopeCallbacks(catalog, webOnly, false))
+                .extracting(cb -> cb.getToolDefinition().name())
+                .containsExactly(RetrievalToolCallPlanner.WEB_TOOL_NAME);
+
+        // A task that plans no evidence must not inherit a sibling task's sources.
+        TurnTask noEvidence = new TurnTask(
+                "T3", "answer", null, TaskExecutionKind.ANSWER, null, List.of(), null, List.of());
+        assertThat(ReactRuntimeEngine.scopeCallbacks(catalog, noEvidence, false)).isEmpty();
+    }
+
+    private TurnTask answerTask(EvidenceSource source) {
+        return new TurnTask("T1", "answer", null, TaskExecutionKind.ANSWER, null,
+                List.of(new EvidenceRequest("e1", source, "query", null,
+                        EvidenceRequestStatus.PENDING, null)),
+                null, List.of());
+    }
+
+    private AgentToolCallbackFactory factory(ToolFacadeService facadeService,
+                                             String rolloutMode,
+                                             List<String> allowedAgentIds) {
+        McpRolloutProperties rolloutProps = new McpRolloutProperties();
+        rolloutProps.setMode(rolloutMode);
+        rolloutProps.setAllowedAgentIds(allowedAgentIds);
+        return new AgentToolCallbackFactory(
+                new AgentToolCatalogService(facadeService, new McpRolloutPolicy(rolloutProps)));
+    }
+
+    private ToolCallback namedCallback(String name) {
         ToolCallback callback = mock(ToolCallback.class);
         ToolDefinition definition = mock(ToolDefinition.class);
         when(definition.name()).thenReturn(name);
         when(callback.getToolDefinition()).thenReturn(definition);
+        return callback;
+    }
+
+    private DummyTool dummyTool(String name) {
+        // Build the callback stub fully before stubbing the tool: nesting one when(...) inside
+        // another argument list makes Mockito report UnfinishedStubbing.
+        ToolCallback callback = namedCallback(name);
+        DummyTool tool = mock(DummyTool.class);
+        when(tool.getName()).thenReturn(name);
         when(tool.getToolCallbacks()).thenReturn(List.of(callback));
         return tool;
     }

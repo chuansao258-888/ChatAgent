@@ -575,13 +575,24 @@ public class ReactRuntimeEngine implements AgentRuntimeEngine {
             return List.of();
         }
         if (task.executionKind() == TaskExecutionKind.ANSWER) {
-            // ANSWER tasks may gather KB/session-file and Web evidence through the planned
-            // evidence path. Both tools are exposed; the runtime never widens to unrelated tools.
+            // This is the single place evidence-source narrowing happens: the base catalog is
+            // permission-only, so an ANSWER task sees exactly the tools its own planned sources
+            // need, and never a sibling task's sources.
+            boolean needsRetrieval = task.evidenceRequests().stream()
+                    .anyMatch(request -> request.source() != EvidenceSource.WEB);
+            boolean needsWeb = task.evidenceRequests().stream()
+                    .anyMatch(request -> request.source() == EvidenceSource.WEB);
             return catalog.stream()
-                    .filter(callback -> callback.getToolDefinition() != null
-                            && ("SessionFileSearchTool".equals(callback.getToolDefinition().name())
-                            || com.yulong.chatagent.agent.RetrievalToolCallPlanner.WEB_TOOL_NAME
-                                    .equals(callback.getToolDefinition().name())))
+                    .filter(callback -> callback.getToolDefinition() != null)
+                    .filter(callback -> {
+                        String name = callback.getToolDefinition().name();
+                        if ("SessionFileSearchTool".equals(name)) {
+                            return needsRetrieval;
+                        }
+                        return needsWeb
+                                && com.yulong.chatagent.agent.RetrievalToolCallPlanner.WEB_TOOL_NAME
+                                        .equals(name);
+                    })
                     .toList();
         }
         if (task.executionKind() != TaskExecutionKind.TOOL_ACTION) {

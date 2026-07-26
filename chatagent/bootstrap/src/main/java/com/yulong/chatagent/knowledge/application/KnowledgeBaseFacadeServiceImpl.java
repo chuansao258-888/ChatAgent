@@ -6,6 +6,8 @@ import com.yulong.chatagent.context.LoginUser;
 import com.yulong.chatagent.context.UserContext;
 import com.yulong.chatagent.agent.port.AgentKnowledgeBaseRepository;
 import com.yulong.chatagent.exception.BizException;
+import com.yulong.chatagent.agent.application.InternalAssistantService;
+import com.yulong.chatagent.intent.application.IntentTreeCacheManager;
 import com.yulong.chatagent.intent.port.IntentKnowledgeBaseRepository;
 import com.yulong.chatagent.knowledge.converter.KnowledgeBaseConverter;
 import com.yulong.chatagent.knowledge.model.request.UpsertKnowledgeBaseRequest;
@@ -48,6 +50,8 @@ public class KnowledgeBaseFacadeServiceImpl implements KnowledgeBaseFacadeServic
     private final DocumentStorageService documentStorageService;
     private final KnowledgeBaseConverter knowledgeBaseConverter;
     private final ResourceAccessGuard resourceAccessGuard;
+    private final InternalAssistantService internalAssistantService;
+    private final IntentTreeCacheManager intentTreeCacheManager;
 
     @Override
     public KnowledgeBaseVO[] getKnowledgeBases() {
@@ -142,7 +146,24 @@ public class KnowledgeBaseFacadeServiceImpl implements KnowledgeBaseFacadeServic
         if (!knowledgeBaseRepository.deleteById(knowledgeBase.getId())) {
             throw new BizException("Failed to delete knowledge base");
         }
+        // Intent bindings to this KB are gone; drop the cached current tree so routing cannot
+        // keep scoping tasks to a knowledge base that no longer exists.
+        evictIntentTreeAfterCommit();
         scheduleStoredFileDeletionAfterCommit(knowledgeBase.getId(), storagePaths);
+    }
+
+    private void evictIntentTreeAfterCommit() {
+        String agentId = internalAssistantService.getRequiredAssistantId();
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            intentTreeCacheManager.evictCurrentTree(agentId);
+            return;
+        }
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                intentTreeCacheManager.evictCurrentTree(agentId);
+            }
+        });
     }
 
     private String trimToNull(String value) {

@@ -80,7 +80,7 @@ public class DefaultAgentRuntimeContextLoader implements AgentRuntimeContextLoad
         String sessionSummary = sessionSummaryResolver.resolve(chatSessionId);
         // 3. 工具列表要结合 Agent 配置和意图结果动态收窄，避免模型看到不该使用的工具。
         List<ToolCallback> toolCallbacks =
-                agentToolCallbackFactory.createCatalog(agentConfig, executionContract);
+                agentToolCallbackFactory.createCatalog(agentConfig);
         toolCallbacks = filterUnavailableSessionFileSearchTool(
                 chatSessionId, sessionFileSummary, toolCallbacks, executionContract);
 

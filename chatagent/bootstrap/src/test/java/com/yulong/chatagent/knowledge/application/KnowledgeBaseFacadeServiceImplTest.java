@@ -64,6 +64,12 @@ class KnowledgeBaseFacadeServiceImplTest {
     @Mock
     private ResourceAccessGuard resourceAccessGuard;
 
+    @Mock
+    private com.yulong.chatagent.agent.application.InternalAssistantService internalAssistantService;
+
+    @Mock
+    private com.yulong.chatagent.intent.application.IntentTreeCacheManager intentTreeCacheManager;
+
     private KnowledgeBaseFacadeServiceImpl facadeService;
 
     @BeforeEach
@@ -78,7 +84,9 @@ class KnowledgeBaseFacadeServiceImplTest {
                 knowledgeBaseMilvusIndexer,
                 documentStorageService,
                 new KnowledgeBaseConverter(),
-                resourceAccessGuard
+                resourceAccessGuard,
+                internalAssistantService,
+                intentTreeCacheManager
         );
     }
 
