@@ -3,12 +3,9 @@ package com.yulong.chatagent.agent.runtime;
 import com.yulong.chatagent.agent.application.AgentToolCatalogService;
 import com.yulong.chatagent.agent.application.ToolCapability;
 import com.yulong.chatagent.agent.tools.DescribedToolCallback;
-import com.yulong.chatagent.agent.tools.Tool;
 import com.yulong.chatagent.agent.tools.ToolExecutionDescriptor;
 import com.yulong.chatagent.support.dto.AgentDTO;
 import org.springframework.ai.tool.ToolCallback;
-import org.springframework.ai.tool.method.MethodToolCallbackProvider;
-import org.springframework.aop.framework.AopProxyUtils;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 
@@ -19,9 +16,11 @@ import java.util.Map;
 /**
  * Materializes callbacks for the Agent-authorized base catalog.
  *
- * <p>Permission and availability are decided by {@link AgentToolCatalogService}. Per-task
- * narrowing by execution kind, planned evidence source and intent allowlist happens once in
- * {@code ReactRuntimeEngine.scopeCallbacks}, so this factory never reads the turn contract.</p>
+ * <p>Permission, availability, model-facing naming and tool source are all decided by
+ * {@link AgentToolCatalogService}; this factory only attaches execution policy to the callbacks
+ * that catalog already produced. Per-task narrowing by execution kind, planned evidence source
+ * and intent allowlist happens once in {@code ReactRuntimeEngine.scopeCallbacks}, so this factory
+ * never reads the turn contract.</p>
  */
 @Component
 public class AgentToolCallbackFactory {
@@ -34,38 +33,29 @@ public class AgentToolCallbackFactory {
 
     public List<ToolCallback> createCatalog(AgentDTO agentConfig) {
         Map<String, ToolCallback> callbacks = new LinkedHashMap<>();
-        for (ToolCapability capability : toolCatalogService.currentCapabilities(agentConfig)) {
-            Tool tool = capability.tool();
-            if (tool instanceof DirectToolCallbackSource source) {
-                source.getToolCallbacks().forEach(callback ->
-                        register(callbacks, describe(tool, callback)));
-                continue;
-            }
-            Object target = AopProxyUtils.getSingletonTarget(tool);
-            if (target == null) {
-                target = tool;
-            }
-            for (ToolCallback callback : MethodToolCallbackProvider.builder()
-                    .toolObjects(target).build().getToolCallbacks()) {
-                register(callbacks, describe(tool, callback));
+        for (AgentToolCatalogService.MaterializedTool materialized
+                : toolCatalogService.currentMaterializedTools(agentConfig)) {
+            for (ToolCallback callback : materialized.callbacks()) {
+                register(callbacks, describe(materialized.capability(), callback));
             }
         }
         return List.copyOf(callbacks.values());
     }
 
-    private ToolCallback describe(Tool tool, ToolCallback callback) {
+    private ToolCallback describe(ToolCapability capability, ToolCallback callback) {
         boolean returnDirect = callback.getToolMetadata() != null
                 && callback.getToolMetadata().returnDirect();
         return new DescribedToolCallback(
                 callback,
                 new ToolExecutionDescriptor(
                         callback.getToolDefinition().name(),
-                        tool.effectClass(),
-                        tool.deadlineMode(),
+                        capability.effectClass(),
+                        capability.deadlineMode(),
                         returnDirect,
-                        tool.perRunDispatchCap(),
-                        tool.requiresConfirmation()),
-                tool.getName());
+                        capability.perRunDispatchCap(),
+                        capability.requiresConfirmation()),
+                capability.backendName(),
+                capability.source());
     }
 
     private void register(Map<String, ToolCallback> callbacks, ToolCallback callback) {

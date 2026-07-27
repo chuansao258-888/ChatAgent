@@ -58,8 +58,8 @@ class IntentNodeRouteBinderTest {
     private IntentNodeRouteBinder binder(AgentKnowledgeBaseRepository links,
                                          KnowledgeBaseRepository bases) {
         return new IntentNodeRouteBinder(
-                new IntentTreeQualityValidator(), null, null, null, new ObjectMapper(),
-                new AgentKnowledgeBaseScopeResolver(links, bases), "model", false);
+                noFindingValidator(), null, null, null, new ObjectMapper(),
+                new AgentKnowledgeBaseScopeResolver(links, bases), mock(IntentMetricsRecorder.class), "model", false);
     }
 
     private TurnTaskPlan kbPlan() {
@@ -91,5 +91,12 @@ class IntentNodeRouteBinderTest {
                 .isEqualTo(IntentBindingStatus.UNRESOLVED_NO_TOOL_SCOPE);
         assertThat(new com.yulong.chatagent.agent.runtime.contract.TurnExecutionContractBuilder()
                 .build(result.plan()).clarification().blocking()).isTrue();
+    }
+
+    /** A validator whose registry/knowledge-base reads report nothing wrong. */
+    private IntentTreeQualityValidator noFindingValidator() {
+        return new IntentTreeQualityValidator(
+                mock(com.yulong.chatagent.agent.application.AgentToolCatalogService.class),
+                mock(KnowledgeBaseRepository.class));
     }
 }

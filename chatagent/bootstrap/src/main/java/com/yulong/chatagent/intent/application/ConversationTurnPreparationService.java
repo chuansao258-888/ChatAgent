@@ -11,11 +11,14 @@ import com.yulong.chatagent.agent.runtime.contract.EvidenceRequest;
 import com.yulong.chatagent.agent.runtime.contract.EvidenceSource;
 import com.yulong.chatagent.agent.runtime.contract.IntentBindingStatus;
 import com.yulong.chatagent.agent.runtime.contract.TaskExecutionKind;
+import com.yulong.chatagent.agent.runtime.contract.TaskOperation;
 import com.yulong.chatagent.agent.runtime.contract.ToolPolicy;
 import com.yulong.chatagent.agent.runtime.contract.TurnExecutionContract;
 import com.yulong.chatagent.agent.runtime.contract.TurnExecutionContractBuilder;
 import com.yulong.chatagent.agent.runtime.contract.TurnTask;
 import com.yulong.chatagent.agent.runtime.contract.TurnTaskPlan;
+import com.yulong.chatagent.intent.model.IntentKind;
+import com.yulong.chatagent.support.dto.IntentNodeDTO;
 import com.yulong.chatagent.websearch.WebSearchProperties;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -27,7 +30,9 @@ import java.security.MessageDigest;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 /** Orchestrates v2 task planning, route binding, clarification and dispatch. */
 @Component
@@ -117,8 +122,13 @@ public class ConversationTurnPreparationService {
                     confirmedAnswers, "This request exceeds the current execution budget. Please narrow its scope.");
         }
         CurrentIntentTree currentTree = intentTreeCacheManager.loadCurrentTree(context.agentId());
+        // IRN-PHASE-01 diagnostic: closed-vocabulary planner/tree structural shape emitted after a
+        // successful plan and before route binding. It never leaves this method and never re-loads
+        // the tree, re-validates quality, or calls a model. Field names are fixed lower-camel.
+        logTurnStructuralShape(planned, currentTree);
         IntentNodeRouteBinder.Result bound = routeBinder.bind(context.agentId(), planned, currentTree);
         if (bound.plan() == null) {
+            logFinalTurnBranch("ROUTE_BINDING_FAILED");
             return TurnPreparationResult.failure(
                     "ROUTE_BINDING_FAILED",
                     "I could not safely bind the requested tasks. Please try again.");
@@ -128,22 +138,26 @@ public class ConversationTurnPreparationService {
 
         TurnTask unresolved = firstUnresolved(contract);
         if (unresolved != null) {
+            logFinalTurnBranch("CLARIFICATION");
             return startClarification(
                     context, finalized, unresolved, clarificationAttempt,
                     confirmedAnswers, clarificationQuestion(unresolved));
         }
         if (allFailed(contract)) {
+            logFinalTurnBranch("ALL_FAILED");
             return TurnPreparationResult.failure(
                     "ROUTE_BINDING_FAILED",
                     "None of the requested tasks can be executed safely with the available scope.");
         }
         if (contract.taskPlan().tasks().size() == 1
                 && contract.taskPlan().tasks().get(0).executionKind() == TaskExecutionKind.SYSTEM_DIRECT) {
+            logFinalTurnBranch("SYSTEM_DIRECT");
             TurnTask task = contract.taskPlan().tasks().get(0);
             return TurnPreparationResult.direct(
                     systemRenderer.render(task.governanceBinding(), task.objective()));
         }
         clarificationStore.delete(context.sessionId());
+        logFinalTurnBranch("DISPATCH");
         return TurnPreparationResult.dispatch(contract);
     }
 
@@ -202,7 +216,216 @@ public class ConversationTurnPreparationService {
     }
 
     private void logPlanningFailure(StructuredUserTaskPlanner.Result result) {
-        log.warn("Turn task planning failed: failure={}", result.failure());
+        // Only the fixed failure and stage enums are logged. The diagnostic stage is closed-vocabulary
+        // internal evidence; user input, prompt, provider content, JSON fragments, IDs, and exception
+        // messages are never part of this warning.
+        log.warn("Turn task planning failed: failure={}, stage={}",
+                result.failure(), result.stage());
+    }
+
+    // ---- IRN-PHASE-01 structural diagnostics -------------------------------------
+    //
+    // These DEBUG lines are read-only observers of one routed turn. They compute counts from the
+    // values already on this call path (the planner result, the loaded current tree, the final turn
+    // branch). They never invoke a model, never reload the tree, never re-run the quality validator,
+    // never add a result field across layers, and never change the returned plan/binding/contract/
+    // clarification. Every field is a fixed lower-camel label holding a boolean, bounded count, or an
+    // existing enum. Task IDs, objective/query text, node IDs/names/paths, tool names, knowledge-base
+    // IDs, user/session/agent identity, and exception messages are forbidden by contract.
+
+    /**
+     * IRN-PHASE-01 planner and current-tree structural shape. Emitted once per routed turn, after a
+     * successful plan and before route binding.
+     *
+     * <p>Field names are fixed and aligned with {@code IRN-AC-002}/{@code IRN-AC-003}. Values are
+     * bounded counts and existing enums only. The diagnostic cannot fail the turn: every count is
+     * null-safe and the tree argument may legitimately be {@code null}.</p>
+     */
+    private void logTurnStructuralShape(TurnTaskPlan planned, CurrentIntentTree currentTree) {
+        if (!log.isDebugEnabled()) {
+            return;
+        }
+        log.debug(
+                "Turn route structural shape: taskCount={}, operationCounts={}, evidenceSourceCounts={}, "
+                        + "evidenceRequestCount={}, missingDimensionCount={}, nodeCount={}, enabledNodeCount={}, "
+                        + "rootCount={}, leafCount={}, leafKindCounts={}, kbBoundLeafCount={}, toolConfiguredLeafCount={}",
+                countTasks(planned),
+                operationCounts(planned),
+                evidenceSourceCounts(planned),
+                evidenceRequestCount(planned),
+                missingDimensionCount(planned),
+                countNodes(currentTree),
+                enabledNodeCount(currentTree),
+                rootCount(currentTree),
+                leafCount(currentTree),
+                leafKindCounts(currentTree),
+                kbBoundLeafCount(currentTree),
+                toolConfiguredLeafCount(currentTree));
+    }
+
+    /**
+     * IRN-PHASE-01 final turn branch. Emitted once per routed turn from the fixed vocabulary
+     * {@code ROUTE_BINDING_FAILED, CLARIFICATION, ALL_FAILED, SYSTEM_DIRECT, DISPATCH}. The branch is
+     * a closed-enum summary of which terminal path this turn took; it never carries identities or text.
+     */
+    private void logFinalTurnBranch(String branch) {
+        if (!log.isDebugEnabled()) {
+            return;
+        }
+        log.debug("Turn route final branch: branch={}", branch);
+    }
+
+    /** Bounded task count, never negative even for a malformed/null plan. */
+    private int countTasks(TurnTaskPlan plan) {
+        return plan == null || plan.tasks() == null ? 0 : Math.max(0, plan.tasks().size());
+    }
+
+    /**
+     * Counts by existing {@link com.yulong.chatagent.agent.runtime.contract.TaskOperation}, sorted by
+     * enum-declared order for a stable DEBUG line. {@code operation==null} is folded into the
+     * {@code unknown} key rather than dropped so a malformed task stays visible as a count.
+     */
+    private Map<String, Integer> operationCounts(TurnTaskPlan plan) {
+        Map<String, Integer> counts = new LinkedHashMap<>();
+        for (TaskOperation operation : TaskOperation.values()) {
+            counts.put(operation.name(), 0);
+        }
+        counts.put("UNKNOWN", 0);
+        if (plan != null && plan.tasks() != null) {
+            for (TurnTask task : plan.tasks()) {
+                String key = task.operation() == null ? "UNKNOWN" : task.operation().name();
+                counts.merge(key, 1, Integer::sum);
+            }
+        }
+        return counts;
+    }
+
+    /**
+     * Counts by existing {@link EvidenceSource}, sorted by enum-declared order. {@code source==null}
+     * requests are folded into {@code UNKNOWN}.
+     */
+    private Map<String, Integer> evidenceSourceCounts(TurnTaskPlan plan) {
+        Map<String, Integer> counts = new LinkedHashMap<>();
+        for (EvidenceSource source : EvidenceSource.values()) {
+            counts.put(source.name(), 0);
+        }
+        counts.put("UNKNOWN", 0);
+        if (plan != null && plan.tasks() != null) {
+            for (TurnTask task : plan.tasks()) {
+                if (task.evidenceRequests() == null) {
+                    continue;
+                }
+                for (EvidenceRequest request : task.evidenceRequests()) {
+                    String key = request.source() == null ? "UNKNOWN" : request.source().name();
+                    counts.merge(key, 1, Integer::sum);
+                }
+            }
+        }
+        return counts;
+    }
+
+    /** Total evidence-request count across all tasks, never negative. */
+    private int evidenceRequestCount(TurnTaskPlan plan) {
+        if (plan == null || plan.tasks() == null) {
+            return 0;
+        }
+        int total = 0;
+        for (TurnTask task : plan.tasks()) {
+            if (task.evidenceRequests() != null) {
+                total += task.evidenceRequests().size();
+            }
+        }
+        return Math.max(0, total);
+    }
+
+    /** Total missing-dimension count across all tasks, never negative. */
+    private int missingDimensionCount(TurnTaskPlan plan) {
+        if (plan == null || plan.tasks() == null) {
+            return 0;
+        }
+        int total = 0;
+        for (TurnTask task : plan.tasks()) {
+            if (task.missingDimensions() != null) {
+                total += task.missingDimensions().size();
+            }
+        }
+        return Math.max(0, total);
+    }
+
+    private int countNodes(CurrentIntentTree tree) {
+        return tree == null || tree.getNodes() == null ? 0 : Math.max(0, tree.getNodes().size());
+    }
+
+    private int enabledNodeCount(CurrentIntentTree tree) {
+        if (tree == null || tree.getNodes() == null) {
+            return 0;
+        }
+        return (int) tree.getNodes().stream()
+                .filter(node -> node != null && !Boolean.FALSE.equals(node.getEnabled()))
+                .count();
+    }
+
+    private int rootCount(CurrentIntentTree tree) {
+        return tree == null ? 0 : Math.max(0, tree.rootNodes().size());
+    }
+
+    /**
+     * Leaf count. A node is a leaf when it has no children in this tree; leaf-kind counts use the
+     * effective kind (a node without an explicit kind defaults to {@link IntentKind#KB}, matching the
+     * binder's own {@code effectiveKind} rule).
+     */
+    private int leafCount(CurrentIntentTree tree) {
+        if (tree == null) {
+            return 0;
+        }
+        return (int) tree.getNodes().stream()
+                .filter(node -> node != null)
+                .filter(node -> tree.childrenOf(node.getId()).isEmpty())
+                .count();
+    }
+
+    /**
+     * Leaf counts by existing {@link IntentKind}, sorted by enum-declared order. The {@code UNKNOWN}
+     * key is reserved; the default-KB rule means an unset kind lands under {@code KB} here.
+     */
+    private Map<String, Integer> leafKindCounts(CurrentIntentTree tree) {
+        Map<String, Integer> counts = new LinkedHashMap<>();
+        for (IntentKind kind : IntentKind.values()) {
+            counts.put(kind.name(), 0);
+        }
+        if (tree == null) {
+            return counts;
+        }
+        for (IntentNodeDTO node : tree.getNodes()) {
+            if (node == null || !tree.childrenOf(node.getId()).isEmpty()) {
+                continue;
+            }
+            IntentKind kind = node.getIntentKind() == null ? IntentKind.KB : node.getIntentKind();
+            counts.merge(kind.name(), 1, Integer::sum);
+        }
+        return counts;
+    }
+
+    private int kbBoundLeafCount(CurrentIntentTree tree) {
+        if (tree == null) {
+            return 0;
+        }
+        return (int) tree.getNodes().stream()
+                .filter(node -> node != null)
+                .filter(node -> tree.childrenOf(node.getId()).isEmpty())
+                .filter(node -> !tree.knowledgeBaseIdsForNode(node.getId()).isEmpty())
+                .count();
+    }
+
+    private int toolConfiguredLeafCount(CurrentIntentTree tree) {
+        if (tree == null) {
+            return 0;
+        }
+        return (int) tree.getNodes().stream()
+                .filter(node -> node != null)
+                .filter(node -> tree.childrenOf(node.getId()).isEmpty())
+                .filter(node -> node.getAllowedTools() != null && !node.getAllowedTools().isEmpty())
+                .count();
     }
 
     private TurnPreparationResult resolveApproval(TurnPreparationContext context,
@@ -307,13 +530,17 @@ public class ConversationTurnPreparationService {
                 .filter(request -> request.initialStatus()
                         == com.yulong.chatagent.agent.runtime.contract.EvidenceRequestStatus.NO_AUTHORIZED_SCOPE)
                 .map(EvidenceRequest::evidenceRequestId).findFirst().orElse(null);
+        // Ambiguity candidates survive from the single classifier call into the pending
+        // clarification; re-classifying or guessing them later would break the one-call contract.
+        List<String> candidateNodeIds = task.governanceBinding() == null
+                ? List.of() : task.governanceBinding().ambiguousNodeIds();
         clarificationStore.save(new PendingTaskClarification(
                 PendingTaskClarification.VERSION,
                 context.sessionId(),
                 plan,
                 task.taskId(),
                 requestId,
-                List.of(),
+                candidateNodeIds,
                 task.missingDimensions(),
                 attempt,
                 null,

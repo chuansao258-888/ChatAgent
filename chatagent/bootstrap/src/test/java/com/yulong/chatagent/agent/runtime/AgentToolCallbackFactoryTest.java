@@ -2,14 +2,17 @@ package com.yulong.chatagent.agent.runtime;
 
 import com.yulong.chatagent.agent.RetrievalToolCallPlanner;
 import com.yulong.chatagent.agent.application.AgentToolCatalogService;
+import com.yulong.chatagent.agent.application.ToolCapability;
 import com.yulong.chatagent.agent.application.ToolFacadeService;
 import com.yulong.chatagent.agent.runtime.contract.EvidenceRequest;
 import com.yulong.chatagent.agent.runtime.contract.EvidenceRequestStatus;
 import com.yulong.chatagent.agent.runtime.contract.EvidenceSource;
 import com.yulong.chatagent.agent.runtime.contract.TaskExecutionKind;
 import com.yulong.chatagent.agent.runtime.contract.TurnTask;
-import com.yulong.chatagent.agent.tools.Tool;
 import com.yulong.chatagent.agent.tools.DescribedToolCallback;
+import com.yulong.chatagent.agent.tools.DirectToolCallbackSource;
+import com.yulong.chatagent.agent.tools.Tool;
+import com.yulong.chatagent.agent.tools.ToolSource;
 import com.yulong.chatagent.mcp.runtime.McpRolloutPolicy;
 import com.yulong.chatagent.mcp.runtime.McpRolloutProperties;
 import com.yulong.chatagent.support.dto.AgentDTO;
@@ -30,9 +33,7 @@ class AgentToolCallbackFactoryTest {
     @Test
     void shouldBuildBaseCatalogWithoutReadingAnyTaskOrEvidenceSource() {
         List<Tool> fixed = List.of(dummyTool("SessionFileSearchTool"), dummyTool("OtherFixedTool"));
-        ToolFacadeService facadeService = mock(ToolFacadeService.class);
-        when(facadeService.getFixedTools()).thenReturn(fixed);
-        when(facadeService.getOptionalTools()).thenReturn(List.of());
+        ToolFacadeService facadeService = facade(fixed, List.of());
 
         // The base catalog is permission-only, so both fixed tools appear regardless of the turn.
         List<ToolCallback> callbacks = factory(facadeService, "ALL", List.of()).createCatalog(null);
@@ -44,10 +45,9 @@ class AgentToolCallbackFactoryTest {
     @Test
     void shouldKeepFixedToolsExemptFromNonEmptyAgentAllowlist() {
         List<Tool> fixed = List.of(dummyTool("SessionFileSearchTool"), dummyTool("MemoryInspectTool"));
-        List<Tool> optional = List.of(dummyTool("NormalOptionalTool"), dummyTool("webSearchTool"));
-        ToolFacadeService facadeService = mock(ToolFacadeService.class);
-        when(facadeService.getFixedTools()).thenReturn(fixed);
-        when(facadeService.getOptionalTools()).thenReturn(optional);
+        List<ToolFacadeService.SourcedTool> optional = List.of(
+                systemTool("NormalOptionalTool"), systemTool("webSearchTool"));
+        ToolFacadeService facadeService = facade(fixed, optional);
 
         AgentDTO agent = mock(AgentDTO.class);
         when(agent.getId()).thenReturn("agent-1");
@@ -63,11 +63,12 @@ class AgentToolCallbackFactoryTest {
     }
 
     @Test
-    void shouldEnforceMcpRolloutPolicyFilterForMcpToolsOnly() {
-        List<Tool> optional = List.of(dummyTool("NormalOptionalTool"), dummyTool("mcp_custom_tool"));
-        ToolFacadeService facadeService = mock(ToolFacadeService.class);
-        when(facadeService.getFixedTools()).thenReturn(List.of());
-        when(facadeService.getOptionalTools()).thenReturn(optional);
+    void shouldEnforceMcpRolloutPolicyByDeclaredSourceNotByNamePrefix() {
+        // The System tool is deliberately named like an MCP tool and the MCP tool deliberately is
+        // not: only the registry-declared source may drive the rollout gate.
+        ToolFacadeService facadeService = facade(List.of(), List.of(
+                systemTool("mcp_looks_remote_but_is_local"),
+                mcpTool("weather_lookup")));
 
         AgentToolCallbackFactory factory =
                 factory(facadeService, "AGENT_ALLOWLIST", List.of("allowed-agent"));
@@ -79,20 +80,62 @@ class AgentToolCallbackFactoryTest {
 
         assertThat(factory.createCatalog(deniedAgent))
                 .extracting(cb -> cb.getToolDefinition().name())
-                .contains("NormalOptionalTool")
-                .doesNotContain("mcp_custom_tool");
+                .contains("mcp_looks_remote_but_is_local")
+                .doesNotContain("weather_lookup");
         assertThat(factory.createCatalog(allowedAgent))
                 .extracting(cb -> cb.getToolDefinition().name())
-                .contains("NormalOptionalTool", "mcp_custom_tool");
+                .contains("mcp_looks_remote_but_is_local", "weather_lookup");
+    }
+
+    @Test
+    void shouldCarryDeclaredSourceOntoEveryCallback() {
+        ToolFacadeService facadeService = facade(
+                List.of(dummyTool("SessionFileSearchTool")),
+                List.of(systemTool("mcp_looks_remote_but_is_local"), mcpTool("weather_lookup")));
+
+        List<ToolCallback> callbacks = factory(facadeService, "ALL", List.of()).createCatalog(null);
+
+        assertThat(sourceOf(callbacks, "SessionFileSearchTool")).isEqualTo(ToolSource.FIXED_SYSTEM);
+        assertThat(sourceOf(callbacks, "mcp_looks_remote_but_is_local"))
+                .isEqualTo(ToolSource.OPTIONAL_SYSTEM);
+        assertThat(sourceOf(callbacks, "weather_lookup")).isEqualTo(ToolSource.MCP);
+    }
+
+    @Test
+    void shouldExposeTheSameModelFacingNameToCatalogAndCallbacks() {
+        ToolFacadeService facadeService = facade(List.of(), List.of(mcpTool("weather_lookup")));
+        AgentToolCatalogService catalog = catalog(facadeService, "ALL", List.of());
+
+        List<ToolCapability> capabilities = catalog.currentCapabilities(null);
+
+        assertThat(capabilities).singleElement().satisfies(capability -> {
+            assertThat(capability.backendName()).isEqualTo("weather_lookup");
+            assertThat(capability.source()).isEqualTo(ToolSource.MCP);
+            assertThat(capability.available()).isTrue();
+            assertThat(capability.modelFacingNames()).containsExactly("weather_lookup");
+        });
+        assertThat(new AgentToolCallbackFactory(catalog).createCatalog(null))
+                .extracting(cb -> cb.getToolDefinition().name())
+                .containsExactly("weather_lookup");
+    }
+
+    @Test
+    void shouldTreatAToolWithNoCallableFunctionAsUnavailable() {
+        DummyTool empty = mock(DummyTool.class);
+        when(empty.getName()).thenReturn("BrokenTool");
+        when(empty.getToolCallbacks()).thenReturn(List.of());
+        ToolFacadeService facadeService = facade(List.of(empty), List.of());
+
+        assertThat(catalog(facadeService, "ALL", List.of()).currentCapabilities(null)).isEmpty();
+        assertThat(factory(facadeService, "ALL", List.of()).createCatalog(null)).isEmpty();
     }
 
     @Test
     void shouldPropagateOwnedPerRunDispatchCapIntoDescriptor() {
         DummyTool web = dummyTool("webSearch");
         when(web.perRunDispatchCap()).thenReturn(3);
-        ToolFacadeService facadeService = mock(ToolFacadeService.class);
-        when(facadeService.getFixedTools()).thenReturn(List.of());
-        when(facadeService.getOptionalTools()).thenReturn(List.of(web));
+        ToolFacadeService facadeService = facade(List.of(), List.of(
+                new ToolFacadeService.SourcedTool(web, ToolSource.OPTIONAL_SYSTEM)));
 
         ToolCallback callback = factory(facadeService, "ALL", List.of()).createCatalog(null).get(0);
 
@@ -123,6 +166,14 @@ class AgentToolCallbackFactoryTest {
         assertThat(ReactRuntimeEngine.scopeCallbacks(catalog, noEvidence, false)).isEmpty();
     }
 
+    private ToolSource sourceOf(List<ToolCallback> callbacks, String modelFacingName) {
+        return callbacks.stream()
+                .filter(cb -> modelFacingName.equals(cb.getToolDefinition().name()))
+                .map(DescribedToolCallback.class::cast)
+                .map(DescribedToolCallback::source)
+                .findFirst().orElseThrow();
+    }
+
     private TurnTask answerTask(EvidenceSource source) {
         return new TurnTask("T1", "answer", null, TaskExecutionKind.ANSWER, null,
                 List.of(new EvidenceRequest("e1", source, "query", null,
@@ -130,16 +181,37 @@ class AgentToolCallbackFactoryTest {
                 null, List.of());
     }
 
+    private ToolFacadeService facade(List<Tool> fixed, List<ToolFacadeService.SourcedTool> optional) {
+        ToolFacadeService facadeService = mock(ToolFacadeService.class);
+        when(facadeService.getFixedTools()).thenReturn(fixed);
+        when(facadeService.getOptionalSourcedTools()).thenReturn(optional);
+        return facadeService;
+    }
+
+    private ToolFacadeService.SourcedTool systemTool(String name) {
+        return new ToolFacadeService.SourcedTool(dummyTool(name), ToolSource.OPTIONAL_SYSTEM);
+    }
+
+    private ToolFacadeService.SourcedTool mcpTool(String name) {
+        return new ToolFacadeService.SourcedTool(dummyTool(name), ToolSource.MCP);
+    }
+
     private AgentToolCallbackFactory factory(ToolFacadeService facadeService,
                                              String rolloutMode,
                                              List<String> allowedAgentIds) {
+        return new AgentToolCallbackFactory(catalog(facadeService, rolloutMode, allowedAgentIds));
+    }
+
+    private AgentToolCatalogService catalog(ToolFacadeService facadeService,
+                                            String rolloutMode,
+                                            List<String> allowedAgentIds) {
         McpRolloutProperties rolloutProps = new McpRolloutProperties();
         rolloutProps.setMode(rolloutMode);
         rolloutProps.setAllowedAgentIds(allowedAgentIds);
-        return new AgentToolCallbackFactory(new AgentToolCatalogService(
+        return new AgentToolCatalogService(
                 facadeService,
                 new McpRolloutPolicy(rolloutProps),
-                mock(com.yulong.chatagent.agent.port.AgentRepository.class)));
+                mock(com.yulong.chatagent.agent.port.AgentRepository.class));
     }
 
     private ToolCallback namedCallback(String name) {

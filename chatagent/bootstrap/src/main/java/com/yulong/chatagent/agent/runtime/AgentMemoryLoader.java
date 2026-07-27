@@ -5,6 +5,7 @@ import com.yulong.chatagent.conversation.port.ChatSessionSummaryRepository;
 import com.yulong.chatagent.support.dto.AgentDTO;
 import com.yulong.chatagent.support.dto.ChatMessageDTO;
 import com.yulong.chatagent.support.dto.ChatSessionSummaryDTO;
+import com.yulong.chatagent.support.text.TextBudgetEstimator;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.messages.AssistantMessage;
@@ -356,7 +357,7 @@ public class AgentMemoryLoader {
      * 这里不追求精确 tokenizer，只用于 L1 记忆窗口裁剪：中文字符按 2 token，
      * 其他字符按 1 token，配合 80% 安全系数使用。
      * <p>
-     * 委托给 {@link com.yulong.chatagent.conversation.summary.TokenEstimator} 保持 L1/L2 估算一致。
+     * 委托给 {@link com.yulong.chatagent.support.text.TextBudgetEstimator} 保持 L1/L2 估算一致。
      * 注意：{@code ToolResponseMessage.getText()} 返回空串，实际内容在
      * {@code responseData()} 里，所以需要单独处理。
      */
@@ -365,12 +366,10 @@ public class AgentMemoryLoader {
         for (Message message : messages) {
             if (message instanceof ToolResponseMessage toolMsg) {
                 for (ToolResponseMessage.ToolResponse response : toolMsg.getResponses()) {
-                    total += com.yulong.chatagent.conversation.summary.TokenEstimator
-                            .estimateTokens(response.responseData());
+                    total += TextBudgetEstimator.estimateUnits(response.responseData());
                 }
             } else {
-                total += com.yulong.chatagent.conversation.summary.TokenEstimator
-                        .estimateTokens(message.getText());
+                total += TextBudgetEstimator.estimateUnits(message.getText());
             }
         }
         return total;

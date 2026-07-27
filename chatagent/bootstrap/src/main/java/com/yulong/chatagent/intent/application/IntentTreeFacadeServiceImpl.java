@@ -1,13 +1,7 @@
 package com.yulong.chatagent.intent.application;
 
 import com.yulong.chatagent.agent.application.InternalAssistantService;
-import com.yulong.chatagent.agent.runtime.contract.EvidenceRequest;
-import com.yulong.chatagent.agent.runtime.contract.EvidenceRequestStatus;
-import com.yulong.chatagent.agent.runtime.contract.EvidenceSource;
 import com.yulong.chatagent.agent.runtime.contract.IntentBindingStatus;
-import com.yulong.chatagent.agent.runtime.contract.TaskOperation;
-import com.yulong.chatagent.agent.runtime.contract.TurnTask;
-import com.yulong.chatagent.agent.runtime.contract.TurnTaskPlan;
 import com.yulong.chatagent.exception.BizException;
 import com.yulong.chatagent.intent.model.IntentKind;
 import com.yulong.chatagent.intent.model.IntentNodeLevel;
@@ -32,6 +26,7 @@ import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.util.StringUtils;
 
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -59,6 +54,9 @@ public class IntentTreeFacadeServiceImpl implements IntentTreeFacadeService {
     private final KnowledgeBaseRepository knowledgeBaseRepository;
     private final IntentTreeCacheManager intentTreeCacheManager;
     private final IntentNodeRouteBinder routeBinder;
+    private final IntentTreeQualityValidator qualityValidator;
+    private final StructuredUserTaskPlanner taskPlanner;
+    private final IntentMetricsRecorder metricsRecorder;
 
     @Override
     public GetIntentTreeResponse getIntentTree() {
@@ -99,6 +97,12 @@ public class IntentTreeFacadeServiceImpl implements IntentTreeFacadeService {
                 .createdAt(now)
                 .updatedAt(now)
                 .build();
+        List<IntentNodeDTO> projected = new ArrayList<>(currentNodes);
+        projected.add(node);
+        Map<String, List<String>> bindings = loadKnowledgeBaseIdsByNodeId(currentNodes);
+        requireNoNewQualityFinding(
+                assistant.getId(), currentNodes, bindings, projected, bindings);
+
         if (!intentNodeRepository.save(node)) {
             throw new BizException("Failed to create intent node");
         }
@@ -156,6 +160,20 @@ public class IntentTreeFacadeServiceImpl implements IntentTreeFacadeService {
                 .updatedAt(LocalDateTime.now())
                 .build();
 
+        Map<String, List<String>> currentBindings = loadKnowledgeBaseIdsByNodeId(currentNodes);
+        List<IntentNodeDTO> projected = currentNodes.stream()
+                .map(candidate -> nodeId.equals(candidate.getId()) ? updated : candidate)
+                .toList();
+        Map<String, List<String>> projectedBindings = currentBindings;
+        if (updated.getIntentKind() != IntentKind.KB) {
+            // The projection must show the same tree the commit below will leave behind, including
+            // the knowledge-base bindings this update drops.
+            projectedBindings = new LinkedHashMap<>(currentBindings);
+            projectedBindings.remove(nodeId);
+        }
+        requireNoNewQualityFinding(
+                assistant.getId(), currentNodes, currentBindings, projected, projectedBindings);
+
         if (!intentNodeRepository.update(updated)) {
             throw new BizException("Failed to update intent node: " + nodeId);
         }
@@ -187,8 +205,8 @@ public class IntentTreeFacadeServiceImpl implements IntentTreeFacadeService {
     @Transactional
     public void setIntentNodeKnowledgeBases(String nodeId, SetIntentNodeKnowledgeBasesRequest request) {
         AgentDTO assistant = internalAssistantService.getRequiredAssistant();
-        IntentNodeDTO node = requireCurrentNode(
-                nodeId, assistant.getId(), intentNodeRepository.findByAgentId(assistant.getId()));
+        List<IntentNodeDTO> currentNodes = intentNodeRepository.findByAgentId(assistant.getId());
+        IntentNodeDTO node = requireCurrentNode(nodeId, assistant.getId(), currentNodes);
         if (node.getIntentKind() != IntentKind.KB) {
             throw new BizException("Only KB intent nodes can bind knowledge bases");
         }
@@ -199,6 +217,12 @@ public class IntentTreeFacadeServiceImpl implements IntentTreeFacadeService {
         if (requestedIds.size() != activeIds.size()) {
             throw new BizException("Only existing ACTIVE knowledge bases can be bound to one intent node");
         }
+
+        Map<String, List<String>> currentBindings = loadKnowledgeBaseIdsByNodeId(currentNodes);
+        Map<String, List<String>> projectedBindings = new LinkedHashMap<>(currentBindings);
+        projectedBindings.put(nodeId, activeIds);
+        requireNoNewQualityFinding(
+                assistant.getId(), currentNodes, currentBindings, currentNodes, projectedBindings);
 
         intentKnowledgeBaseRepository.deleteByIntentNodeIds(List.of(nodeId));
         if (!activeIds.isEmpty()) {
@@ -220,6 +244,26 @@ public class IntentTreeFacadeServiceImpl implements IntentTreeFacadeService {
 
     @Override
     public RoutePreviewResponse routePreview(RoutePreviewRequest request) {
+        long startedAtNanos = System.nanoTime();
+        RoutePreviewResponse response = null;
+        try {
+            response = doRoutePreview(request);
+            return response;
+        } finally {
+            // One outcome and one latency sample per admin preview, so its cost is attributable.
+            // Neither the previewed text nor the rendered prompt is ever a tag.
+            metricsRecorder.recordRoutePreview(
+                    response == null ? "error" : previewOutcomeTag(response),
+                    Duration.ofNanos(System.nanoTime() - startedAtNanos).toMillis());
+        }
+    }
+
+    private String previewOutcomeTag(RoutePreviewResponse response) {
+        return response.getStatus() == null
+                ? "unknown" : response.getStatus().name().toLowerCase(java.util.Locale.ROOT);
+    }
+
+    private RoutePreviewResponse doRoutePreview(RoutePreviewRequest request) {
         if (request == null || !StringUtils.hasText(request.getTaskText())) {
             throw new BizException("taskText is required");
         }
@@ -230,13 +274,26 @@ public class IntentTreeFacadeServiceImpl implements IntentTreeFacadeService {
         if (taskText.length() > RoutePreviewRequest.MAX_TASK_TEXT_CHARS) {
             throw new BizException("taskText must not exceed " + RoutePreviewRequest.MAX_TASK_TEXT_CHARS + " characters");
         }
-        // Read-only: no transaction, no cache mutation, no dispatch. The preview reuses the
-        // production binder against the current tree/catalog so an administrator sees the same
-        // decision a routed turn would make for this bounded text.
+        // Read-only: no transaction, no cache mutation, no dispatch. The preview runs the same
+        // production task planning the routed turn runs, then the same binder against the current
+        // tree/catalog, so an administrator sees the decision a real turn would make. Planning is
+        // what supplies the operation and evidence sources the binder filters on; fabricating them
+        // here would make every tool action look like a knowledge-base question.
         AgentDTO assistant = internalAssistantService.getRequiredAssistant();
-        TurnTaskPlan plan = singleQuestionPlan(taskText);
+        StructuredUserTaskPlanner.Result planned = taskPlanner.plan(new TurnPreparationContext(
+                assistant.getId(), null, taskText, List.of(), false, false, null));
+        if (!planned.successful()) {
+            return new RoutePreviewResponse(IntentBindingStatus.FAILED, null,
+                    "PREVIEW_TASK_PLAN_FAILED", false);
+        }
+        if (planned.plan().tasks().size() != 1) {
+            // Silently previewing only the first task would report a route the real turn never takes.
+            return new RoutePreviewResponse(IntentBindingStatus.FAILED, null,
+                    "PREVIEW_MULTIPLE_TASKS", false);
+        }
         CurrentIntentTree currentTree = intentTreeCacheManager.loadCurrentTree(assistant.getId());
-        IntentNodeRouteBinder.Result bound = routeBinder.bind(assistant.getId(), plan, currentTree);
+        IntentNodeRouteBinder.Result bound =
+                routeBinder.bind(assistant.getId(), planned.plan(), currentTree);
 
         if (bound.plan() == null) {
             // CATALOG_INVALID / CATALOG_TOO_LARGE / provider failure: surface the typed failure
@@ -252,22 +309,6 @@ public class IntentTreeFacadeServiceImpl implements IntentTreeFacadeService {
         return new RoutePreviewResponse(status, nodeId, reasonCode, treeRoutable);
     }
 
-    /**
-     * Builds the minimal single-task QA plan a routed turn would consume for one user question.
-     * The preview never plans multiple tasks, ACT operations or web evidence: those belong to the
-     * task planner, not to a route dry-run.
-     */
-    private TurnTaskPlan singleQuestionPlan(String taskText) {
-        String trimmed = taskText.trim();
-        EvidenceRequest evidence = new EvidenceRequest(
-                "PREVIEW:E1", EvidenceSource.KNOWLEDGE_BASE, trimmed,
-                null, EvidenceRequestStatus.PENDING, null);
-        TurnTask task = new TurnTask(
-                "PREVIEW:T1", trimmed, TaskOperation.QA, null, null,
-                List.of(evidence), null, List.of());
-        return new TurnTaskPlan(TurnTaskPlan.VERSION, List.of(task));
-    }
-
     private String failureReason(RouteBindingFailure failure) {
         return switch (failure) {
             case CATALOG_INVALID -> "FAILED_CATALOG_INVALID";
@@ -276,6 +317,46 @@ public class IntentTreeFacadeServiceImpl implements IntentTreeFacadeService {
             case PROVIDER_FAILURE -> "ROUTE_BINDING_PROVIDER_FAILURE";
             default -> "ROUTE_BINDING_MALFORMED";
         };
+    }
+
+    /**
+     * Runs the shared runtime quality gate against the tree this write would leave behind.
+     *
+     * <p>The administrator write path and every routed turn use the same
+     * {@link IntentTreeQualityValidator} and the same finding set, so a node can never be accepted
+     * here and then refused automatic routing at runtime. That includes the node-local MEDIUM codes:
+     * a leaf saved without a description or without enough reviewed examples would silently lose
+     * auto-route eligibility, which is not what a successful admin write should mean.</p>
+     *
+     * <p>Only findings the edit <em>introduces</em> are rejected. A tree that is already unhealthy
+     * must stay editable, otherwise an administrator could never repair it through the API.</p>
+     *
+     * <p>Consequence worth knowing when building a tree incrementally: a node with no children is a
+     * routable leaf, so a DOMAIN or CATEGORY created before its children must already carry a
+     * description and at least {@link IntentTreeQualityValidator#MIN_REVIEWED_EXAMPLES} reviewed
+     * examples. The rejection names the exact finding codes so the caller can fix it.</p>
+     */
+    private void requireNoNewQualityFinding(String agentId,
+                                            List<IntentNodeDTO> currentNodes,
+                                            Map<String, List<String>> currentBindings,
+                                            List<IntentNodeDTO> projectedNodes,
+                                            Map<String, List<String>> projectedBindings) {
+        Set<String> existing = qualityFindingKeys(agentId, currentNodes, currentBindings);
+        Set<String> introduced = new LinkedHashSet<>(
+                qualityFindingKeys(agentId, projectedNodes, projectedBindings));
+        introduced.removeAll(existing);
+        if (!introduced.isEmpty()) {
+            throw new BizException("Intent tree change rejected by the catalog quality gate: " + introduced);
+        }
+    }
+
+    private Set<String> qualityFindingKeys(String agentId,
+                                           List<IntentNodeDTO> nodes,
+                                           Map<String, List<String>> knowledgeBaseIdsByNodeId) {
+        CurrentIntentTree tree = new CurrentIntentTree(agentId, nodes, knowledgeBaseIdsByNodeId);
+        return qualityValidator.validate(tree).findings().stream()
+                .map(finding -> finding.code() + ":" + finding.nodeIds())
+                .collect(java.util.stream.Collectors.toCollection(LinkedHashSet::new));
     }
 
     /**

@@ -10,9 +10,12 @@ import com.yulong.chatagent.agent.runtime.AgentSessionSummaryResolver;
 import com.yulong.chatagent.agent.runtime.AgentToolCallbackFactory;
 import com.yulong.chatagent.agent.runtime.contract.RetrievalMode;
 import com.yulong.chatagent.agent.runtime.contract.TurnExecutionContract;
+import com.yulong.chatagent.agent.tools.DescribedToolCallback;
+import com.yulong.chatagent.agent.tools.ToolSource;
 import com.yulong.chatagent.chat.routing.ChatRoutingProperties;
 import com.yulong.chatagent.memory.application.LongTermMemoryRecallService;
 import com.yulong.chatagent.support.dto.AgentDTO;
+import com.yulong.chatagent.support.text.TextBudgetEstimator;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
@@ -147,7 +150,7 @@ public class DefaultAgentRuntimeContextLoader implements AgentRuntimeContextLoad
         StringBuilder builder = new StringBuilder();
         int memoryTokens = Math.max(0, memoryContextTokenBudget);
         sessionSummary = truncateTokens(sessionSummary, memoryTokens);
-        memoryTokens = Math.max(0, memoryTokens - com.yulong.chatagent.conversation.summary.TokenEstimator.estimateTokens(sessionSummary));
+        memoryTokens = Math.max(0, memoryTokens - TextBudgetEstimator.estimateUnits(sessionSummary));
         relevantLongTermMemories = truncateTokens(relevantLongTermMemories, memoryTokens);
 
         // 1. 基础系统提示词：优先使用 Agent 配置，否则回退到默认模板。
@@ -188,10 +191,10 @@ public class DefaultAgentRuntimeContextLoader implements AgentRuntimeContextLoad
 
     private String truncateTokens(String value, int maxTokens) {
         if (!StringUtils.hasText(value) || maxTokens <= 0) return "";
-        if (com.yulong.chatagent.conversation.summary.TokenEstimator.estimateTokens(value) <= maxTokens) return value;
+        if (TextBudgetEstimator.estimateUnits(value) <= maxTokens) return value;
         int end = Math.min(value.length(), maxTokens * 4);
-        while (end > 0 && com.yulong.chatagent.conversation.summary.TokenEstimator
-                .estimateTokens(value.substring(0, end)) > maxTokens) end--;
+        while (end > 0 && TextBudgetEstimator
+                .estimateUnits(value.substring(0, end)) > maxTokens) end--;
         if (end > 0 && Character.isHighSurrogate(value.charAt(end - 1))) end--;
         return value.substring(0, end);
     }
@@ -365,14 +368,14 @@ public class DefaultAgentRuntimeContextLoader implements AgentRuntimeContextLoad
     }
 
     private boolean hasMcpTools(List<ToolCallback> toolCallbacks) {
-        // MCP 工具来自外部服务，只有出现 mcp_ 工具时才追加额外安全提示。
+        // MCP 工具来自外部服务，需要追加额外安全提示。来源由当前工具目录显式声明，
+        // 不能从名称前缀猜：普通 System Tool 也可能叫 mcp_xxx，MCP 工具也可能没有该前缀。
         if (toolCallbacks == null || toolCallbacks.isEmpty()) {
             return false;
         }
         return toolCallbacks.stream()
-                .map(ToolCallback::getToolDefinition)
-                .filter(java.util.Objects::nonNull)
-                .anyMatch(definition -> StringUtils.hasText(definition.name()) && definition.name().startsWith("mcp_"));
+                .anyMatch(callback -> callback instanceof DescribedToolCallback described
+                        && described.source() == ToolSource.MCP);
     }
 
     private boolean hasWebSearchTool(List<ToolCallback> toolCallbacks) {

@@ -746,6 +746,7 @@ test.describe("@intent intent-tree lifecycle and runtime boundaries", () => {
     const generatedNamePrefix = `${INTENT_PREFIX}${suffix}TRACER `;
     const overrideMarker = `INTENT-TRACER-${suffix}`;
     const tracerQuery = `What is the current-tree tracer protocol for ${suffix}?`;
+    const tracerFollowUp = `Explain the current-tree tracer protocol for ${suffix}.`;
     const api = await createAdminApi();
     let cleanupError: Error | null = null;
 
@@ -753,6 +754,8 @@ test.describe("@intent intent-tree lifecycle and runtime boundaries", () => {
       const domainId = await createIntentNode(api, {
         nodeLevel: "DOMAIN",
         name: `${generatedNamePrefix}Tracer Domain`,
+        description: "Generated current-tree tracer protocol domain.",
+        examples: [tracerQuery, tracerFollowUp],
         enabled: true,
         sortOrder: 2001,
       });
@@ -760,6 +763,8 @@ test.describe("@intent intent-tree lifecycle and runtime boundaries", () => {
         parentId: domainId,
         nodeLevel: "CATEGORY",
         name: `${generatedNamePrefix}Tracer Category`,
+        description: "Generated current-tree tracer protocol category.",
+        examples: [tracerQuery, tracerFollowUp],
         enabled: true,
         sortOrder: 0,
       });
@@ -768,7 +773,8 @@ test.describe("@intent intent-tree lifecycle and runtime boundaries", () => {
         nodeLevel: "TOPIC",
         name: `${generatedNamePrefix}Tracer Topic`,
         aliases: [`${generatedNamePrefix}Tracer Alias`],
-        examples: [tracerQuery],
+        description: "Generated current-tree tracer protocol topic.",
+        examples: [tracerQuery, tracerFollowUp],
         negativeExamples: [`Do not route ${suffix} here`],
         intentKind: "SYSTEM",
         systemPromptOverride: overrideMarker,

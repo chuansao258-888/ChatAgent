@@ -37,6 +37,7 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -70,6 +71,15 @@ class IntentTreeFacadeServiceImplTest {
     @Mock
     private IntentNodeRouteBinder routeBinder;
 
+    @Mock
+    private IntentTreeQualityValidator qualityValidator;
+
+    @Mock
+    private StructuredUserTaskPlanner taskPlanner;
+
+    @Mock
+    private IntentMetricsRecorder metricsRecorder;
+
     private IntentTreeFacadeServiceImpl facadeService;
 
     @BeforeEach
@@ -80,8 +90,17 @@ class IntentTreeFacadeServiceImplTest {
                 intentKnowledgeBaseRepository,
                 knowledgeBaseRepository,
                 intentTreeCacheManager,
-                routeBinder
+                routeBinder,
+                qualityValidator,
+                taskPlanner,
+                metricsRecorder
         );
+    }
+
+    /** The write path's projected-tree gate reports nothing wrong unless a test says otherwise. */
+    private void allowQualityGate() {
+        when(qualityValidator.validate(any())).thenReturn(
+                new IntentTreeQualityValidator.IntentTreeQualityReport(List.of(), Set.of()));
     }
 
     @AfterEach
@@ -129,6 +148,7 @@ class IntentTreeFacadeServiceImplTest {
         request.setParentId("domain-1");
         request.setNodeLevel(IntentNodeLevel.CATEGORY);
         request.setName("系统命令");
+        allowQualityGate();
         facadeService.createIntentNode(request);
 
         // CATEGORY carries no kind, so the override must be dropped rather than stored.
@@ -149,6 +169,7 @@ class IntentTreeFacadeServiceImplTest {
         request.setName("订单服务");
 
         TransactionSynchronizationManager.initSynchronization();
+        allowQualityGate();
         facadeService.createIntentNode(request);
 
         // The write is still in flight: a rollback must not have dropped the cached tree.
@@ -171,6 +192,7 @@ class IntentTreeFacadeServiceImplTest {
         UpsertIntentNodeRequest request = new UpsertIntentNodeRequest();
         request.setNodeLevel(IntentNodeLevel.DOMAIN);
         request.setName("订单服务");
+        allowQualityGate();
         facadeService.createIntentNode(request);
 
         verify(intentTreeCacheManager).evictCurrentTree(ASSISTANT_ID);
@@ -190,6 +212,7 @@ class IntentTreeFacadeServiceImplTest {
         request.setIntentKind(IntentKind.KB);
         request.setAliases(List.of(" 采购单查询 ", "采购单查询", ""));
         request.setNegativeExamples(List.of("帮我创建采购单"));
+        allowQualityGate();
         facadeService.createIntentNode(request);
 
         ArgumentCaptor<IntentNodeDTO> captor = ArgumentCaptor.forClass(IntentNodeDTO.class);
@@ -270,6 +293,7 @@ class IntentTreeFacadeServiceImplTest {
     void routePreviewShouldSurfaceBinderMatchWithoutMutatingState() {
         when(internalAssistantService.getRequiredAssistant()).thenReturn(assistant());
         when(intentTreeCacheManager.loadCurrentTree(ASSISTANT_ID)).thenReturn(CurrentIntentTree.empty(ASSISTANT_ID));
+        whenPlanned(plannedPlan(TaskOperation.QA, EvidenceSource.KNOWLEDGE_BASE));
         IntentNodeBinding matched = new IntentNodeBinding(
                 IntentBindingStatus.MATCHED, "topic-1", IntentKind.KB, "采购订单查询",
                 List.of(), ScopePolicy.STRICT, List.of(), null, "MATCHED_INTENT_NODE");
@@ -291,6 +315,7 @@ class IntentTreeFacadeServiceImplTest {
     void routePreviewShouldMapCatalogInvalidToFailedWithoutLeakingDetail() {
         when(internalAssistantService.getRequiredAssistant()).thenReturn(assistant());
         when(intentTreeCacheManager.loadCurrentTree(ASSISTANT_ID)).thenReturn(CurrentIntentTree.empty(ASSISTANT_ID));
+        whenPlanned(plannedPlan(TaskOperation.QA, EvidenceSource.KNOWLEDGE_BASE));
         when(routeBinder.bind(anyString(), any(), any())).thenReturn(
                 IntentNodeRouteBinder.Result.failure(RouteBindingFailure.CATALOG_INVALID));
 
@@ -300,6 +325,120 @@ class IntentTreeFacadeServiceImplTest {
         assertThat(response.getNodeId()).isNull();
         assertThat(response.getReasonCode()).isEqualTo("FAILED_CATALOG_INVALID");
         assertThat(response.isTreeRoutable()).isFalse();
+    }
+
+    @Test
+    void routePreviewShouldBindTheOperationAndSourcesProductionPlanningProduced() {
+        when(internalAssistantService.getRequiredAssistant()).thenReturn(assistant());
+        when(intentTreeCacheManager.loadCurrentTree(ASSISTANT_ID)).thenReturn(CurrentIntentTree.empty(ASSISTANT_ID));
+        // A natural-language tool action must stay ACT/WEB all the way into the binder; the old
+        // preview fabricated QA + KNOWLEDGE_BASE and so could never reach a TOOL node.
+        whenPlanned(plannedPlan(TaskOperation.ACT, EvidenceSource.WEB));
+        when(routeBinder.bind(anyString(), any(), any())).thenReturn(
+                new IntentNodeRouteBinder.Result(planWith(IntentNodeBinding.unmatched()),
+                        RouteBindingFailure.NONE));
+
+        facadeService.routePreview(previewRequest("帮我把这条记录同步到外部系统"));
+
+        ArgumentCaptor<TurnTaskPlan> captor = ArgumentCaptor.forClass(TurnTaskPlan.class);
+        verify(routeBinder).bind(anyString(), captor.capture(), any());
+        TurnTask bound = captor.getValue().tasks().get(0);
+        assertThat(bound.operation()).isEqualTo(TaskOperation.ACT);
+        assertThat(bound.evidenceRequests()).singleElement()
+                .satisfies(request -> assertThat(request.source()).isEqualTo(EvidenceSource.WEB));
+    }
+
+    @Test
+    void routePreviewShouldRejectMultiTaskTextInsteadOfPreviewingOnlyTheFirstTask() {
+        when(internalAssistantService.getRequiredAssistant()).thenReturn(assistant());
+        TurnTaskPlan twoTasks = new TurnTaskPlan(TurnTaskPlan.VERSION, List.of(
+                plannedTask("T1", TaskOperation.QA, EvidenceSource.KNOWLEDGE_BASE),
+                plannedTask("T2", TaskOperation.ACT, EvidenceSource.WEB)));
+        whenPlanned(twoTasks);
+
+        RoutePreviewResponse response = facadeService.routePreview(previewRequest("1. 查一下 2. 同步一下"));
+
+        assertThat(response.getStatus()).isEqualTo(IntentBindingStatus.FAILED);
+        assertThat(response.getReasonCode()).isEqualTo("PREVIEW_MULTIPLE_TASKS");
+        assertThat(response.isTreeRoutable()).isFalse();
+        verify(routeBinder, never()).bind(anyString(), any(), any());
+    }
+
+    @Test
+    void routePreviewShouldSurfaceATypedFailureWhenProductionPlanningFails() {
+        when(internalAssistantService.getRequiredAssistant()).thenReturn(assistant());
+        when(taskPlanner.plan(any())).thenReturn(
+                StructuredUserTaskPlanner.Result.failure(
+                        TaskPlanningFailure.PROVIDER_FAILURE,
+                        StructuredUserTaskPlanner.TaskPlanningStage.PROVIDER_FAILURE));
+
+        RoutePreviewResponse response = facadeService.routePreview(previewRequest("anything"));
+
+        assertThat(response.getStatus()).isEqualTo(IntentBindingStatus.FAILED);
+        assertThat(response.getReasonCode()).isEqualTo("PREVIEW_TASK_PLAN_FAILED");
+        verify(routeBinder, never()).bind(anyString(), any(), any());
+    }
+
+    @Test
+    void shouldRejectAWriteThatIntroducesAHighQualityFinding() {
+        when(internalAssistantService.getRequiredAssistant()).thenReturn(assistant());
+        when(intentNodeRepository.findByAgentId(ASSISTANT_ID)).thenReturn(List.of());
+        when(qualityValidator.validate(any()))
+                .thenReturn(new IntentTreeQualityValidator.IntentTreeQualityReport(List.of(), Set.of()))
+                .thenReturn(new IntentTreeQualityValidator.IntentTreeQualityReport(
+                        List.of(new IntentTreeQualityValidator.QualityFinding(
+                                IntentTreeQualityValidator.Severity.HIGH,
+                                "unknown_tool_reference", List.of("new-node"), 1)),
+                        Set.of()));
+
+        UpsertIntentNodeRequest request = new UpsertIntentNodeRequest();
+        request.setNodeLevel(IntentNodeLevel.DOMAIN);
+        request.setName("订单服务");
+
+        assertThatThrownBy(() -> facadeService.createIntentNode(request))
+                .isInstanceOf(BizException.class)
+                .hasMessageContaining("unknown_tool_reference");
+        verify(intentNodeRepository, never()).save(any());
+        verify(intentTreeCacheManager, never()).evictCurrentTree(anyString());
+    }
+
+    @Test
+    void shouldStillAcceptAWriteWhenTheTreeWasAlreadyUnsafeBeforeTheEdit() {
+        when(internalAssistantService.getRequiredAssistant()).thenReturn(assistant());
+        when(intentNodeRepository.findByAgentId(ASSISTANT_ID)).thenReturn(List.of());
+        when(intentNodeRepository.save(any())).thenReturn(true);
+        // The same pre-existing HIGH finding appears before and after: an administrator must still
+        // be able to edit their way out of an already-broken tree.
+        IntentTreeQualityValidator.IntentTreeQualityReport unsafe =
+                new IntentTreeQualityValidator.IntentTreeQualityReport(
+                        List.of(new IntentTreeQualityValidator.QualityFinding(
+                                IntentTreeQualityValidator.Severity.HIGH,
+                                "parent_cycle", List.of("broken"), 1)),
+                        Set.of());
+        when(qualityValidator.validate(any())).thenReturn(unsafe);
+
+        UpsertIntentNodeRequest request = new UpsertIntentNodeRequest();
+        request.setNodeLevel(IntentNodeLevel.DOMAIN);
+        request.setName("订单服务");
+        facadeService.createIntentNode(request);
+
+        verify(intentNodeRepository).save(any());
+    }
+
+    private void whenPlanned(TurnTaskPlan plan) {
+        when(taskPlanner.plan(any()))
+                .thenReturn(StructuredUserTaskPlanner.Result.success(plan));
+    }
+
+    private TurnTaskPlan plannedPlan(TaskOperation operation, EvidenceSource source) {
+        return new TurnTaskPlan(TurnTaskPlan.VERSION, List.of(plannedTask("T1", operation, source)));
+    }
+
+    private TurnTask plannedTask(String taskId, TaskOperation operation, EvidenceSource source) {
+        return new TurnTask(taskId, "preview", operation, null, null,
+                List.of(new EvidenceRequest(taskId + ":E1", source, "preview",
+                        null, EvidenceRequestStatus.PENDING, null)),
+                null, List.of());
     }
 
     private RoutePreviewRequest previewRequest(String taskText) {

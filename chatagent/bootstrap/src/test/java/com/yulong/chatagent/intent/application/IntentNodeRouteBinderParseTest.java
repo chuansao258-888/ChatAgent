@@ -1,6 +1,7 @@
 package com.yulong.chatagent.intent.application;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.yulong.chatagent.knowledge.port.KnowledgeBaseRepository;
 import com.yulong.chatagent.support.dto.IntentNodeDTO;
 import org.junit.jupiter.api.Test;
 
@@ -9,6 +10,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
 
 /**
  * Pinpoints the strict typed-outcome contract that the rewritten route prompt and parser share.
@@ -23,8 +25,8 @@ class IntentNodeRouteBinderParseTest {
 
     private IntentNodeRouteBinder binder() {
         return new IntentNodeRouteBinder(
-                new IntentTreeQualityValidator(), null, null, null, objectMapper,
-                null, "model", false);
+                noFindingValidator(), null, null, null, objectMapper,
+                null, mock(IntentMetricsRecorder.class), "model", false);
     }
 
     private Map<String, List<IntentNodeDTO>> unresolved(String taskId, String... nodeIds) {
@@ -198,5 +200,12 @@ class IntentNodeRouteBinderParseTest {
                         + "\"nodeIds\":[\"n-1\",\"n-1\"]}]}",
                 unresolved("T1", "n-1"));
         assertThat(result.failure()).isEqualTo(RouteBindingFailure.MALFORMED);
+    }
+
+    /** A validator whose registry/knowledge-base reads report nothing wrong. */
+    private IntentTreeQualityValidator noFindingValidator() {
+        return new IntentTreeQualityValidator(
+                mock(com.yulong.chatagent.agent.application.AgentToolCatalogService.class),
+                mock(KnowledgeBaseRepository.class));
     }
 }

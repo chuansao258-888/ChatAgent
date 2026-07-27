@@ -1,5 +1,9 @@
 package com.yulong.chatagent.intent.application;
 
+import com.yulong.chatagent.agent.application.AgentToolCatalogService;
+import com.yulong.chatagent.intent.model.IntentKind;
+import com.yulong.chatagent.intent.model.IntentNodeLevel;
+import com.yulong.chatagent.knowledge.port.KnowledgeBaseRepository;
 import com.yulong.chatagent.support.dto.IntentNodeDTO;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
@@ -33,6 +37,15 @@ public class IntentTreeQualityValidator {
     /** Reviewed positive examples a leaf needs before it may be matched deterministically. */
     public static final int MIN_REVIEWED_EXAMPLES = 2;
 
+    private final AgentToolCatalogService toolCatalogService;
+    private final KnowledgeBaseRepository knowledgeBaseRepository;
+
+    public IntentTreeQualityValidator(AgentToolCatalogService toolCatalogService,
+                                      KnowledgeBaseRepository knowledgeBaseRepository) {
+        this.toolCatalogService = toolCatalogService;
+        this.knowledgeBaseRepository = knowledgeBaseRepository;
+    }
+
     public IntentTreeQualityReport validate(CurrentIntentTree tree) {
         if (tree == null || tree.isEmpty()) {
             return new IntentTreeQualityReport(List.of(), Set.of());
@@ -44,11 +57,110 @@ public class IntentTreeQualityValidator {
                 eligible.add(node.getId());
             }
         }
+        checkStructure(tree, findings, eligible);
+        checkCapabilityReferences(tree, findings, eligible);
         checkDuplicateSiblingNamesAndAliases(tree, findings, eligible);
         checkLeafDescriptions(tree, findings, eligible);
         checkDuplicateExamples(tree, findings, eligible);
         checkPositiveNegativeConflicts(tree, findings, eligible);
         return new IntentTreeQualityReport(findings, eligible);
+    }
+
+    /**
+     * Structural integrity of the parent chain and the fixed DOMAIN → CATEGORY → TOPIC levels.
+     *
+     * <p>These are HIGH because a dangling parent, a parent cycle or a wrong level makes every
+     * path-based decision meaningless, not just the offending node's own decision. Rows written
+     * around the admin API are exactly the case this defends against.</p>
+     */
+    private void checkStructure(CurrentIntentTree tree,
+                                List<QualityFinding> findings,
+                                Set<String> eligible) {
+        for (IntentNodeDTO node : tree.getNodes()) {
+            if (node == null || !StringUtils.hasText(node.getId())) {
+                continue;
+            }
+            String parentId = emptyToNull(node.getParentId());
+            IntentNodeDTO parent = parentId == null ? null : tree.findNode(parentId);
+            if (parentId != null && parent == null) {
+                addHigh(findings, eligible, "unknown_parent_reference", node.getId());
+                continue;
+            }
+            if (parentId != null && tree.pathTo(node.getId()).isEmpty()) {
+                // pathTo returns empty only when the parent chain revisits a node.
+                addHigh(findings, eligible, "parent_cycle", node.getId());
+                continue;
+            }
+            if (!validLevel(node.getNodeLevel(), parent)) {
+                addHigh(findings, eligible, "invalid_node_level", node.getId());
+                continue;
+            }
+            if (node.getNodeLevel() == IntentNodeLevel.TOPIC
+                    && !tree.childrenOf(node.getId()).isEmpty()) {
+                addHigh(findings, eligible, "invalid_node_level", node.getId());
+            }
+        }
+    }
+
+    private boolean validLevel(IntentNodeLevel level, IntentNodeDTO parent) {
+        if (level == null) {
+            return false;
+        }
+        if (parent == null) {
+            return level == IntentNodeLevel.DOMAIN;
+        }
+        if (parent.getNodeLevel() == IntentNodeLevel.DOMAIN) {
+            return level == IntentNodeLevel.CATEGORY;
+        }
+        // A TOPIC parent, or a parent with no level at all, cannot legitimately have children.
+        return parent.getNodeLevel() == IntentNodeLevel.CATEGORY && level == IntentNodeLevel.TOPIC;
+    }
+
+    /**
+     * Tool and knowledge-base references a leaf declares must still exist.
+     *
+     * <p>"Unknown" here means the registry has no such tool at all, or the knowledge base is
+     * missing/not ACTIVE — not merely that one assistant's current scope excludes it. Per-assistant
+     * reachability stays a route-time compatibility decision so a narrower allowlist never
+     * invalidates the whole catalog.</p>
+     */
+    private void checkCapabilityReferences(CurrentIntentTree tree,
+                                           List<QualityFinding> findings,
+                                           Set<String> eligible) {
+        Set<String> knownToolNames = toolCatalogService.knownToolNames();
+        for (IntentNodeDTO node : routableNodes(tree)) {
+            if (node.getIntentKind() != IntentKind.TOOL || node.getAllowedTools() == null) {
+                continue;
+            }
+            boolean unknown = node.getAllowedTools().stream()
+                    .filter(StringUtils::hasText)
+                    .anyMatch(name -> !knownToolNames.contains(name));
+            if (unknown) {
+                addHigh(findings, eligible, "unknown_tool_reference", node.getId());
+            }
+        }
+
+        List<String> boundKnowledgeBaseIds = tree.allKnowledgeBaseIds();
+        if (boundKnowledgeBaseIds.isEmpty()) {
+            return;
+        }
+        Set<String> activeIds = Set.copyOf(knowledgeBaseRepository.filterActiveIds(boundKnowledgeBaseIds));
+        for (IntentNodeDTO node : routableNodes(tree)) {
+            boolean unknown = tree.knowledgeBaseIdsForNode(node.getId()).stream()
+                    .anyMatch(id -> !activeIds.contains(id));
+            if (unknown) {
+                addHigh(findings, eligible, "unknown_knowledge_base_reference", node.getId());
+            }
+        }
+    }
+
+    private void addHigh(List<QualityFinding> findings, Set<String> eligible, String code, String nodeId) {
+        eligible.remove(nodeId);
+        findings.add(new QualityFinding(Severity.HIGH, code, List.of(nodeId), 1));
+    }
+
+    private String emptyToNull(String value) {
+        return StringUtils.hasText(value) ? value.trim() : null;
     }
 
     /**

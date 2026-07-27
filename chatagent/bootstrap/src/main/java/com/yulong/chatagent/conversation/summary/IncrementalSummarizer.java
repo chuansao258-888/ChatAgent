@@ -179,7 +179,7 @@ public class IncrementalSummarizer {
         warnIfAnchorsMissing(sessionId, structured.summary(), mergedAnchors);
 
         // 3. Prepare the segment. Persistence happens later in one short transaction.
-        int tokenEstimate = TokenEstimator.estimateTurns(turns);
+        int tokenEstimate = ConversationTurnSizeEstimator.estimateTurns(turns);
         ChatSessionSummarySegmentDTO segment = ChatSessionSummarySegmentDTO.builder()
                 .sessionId(sessionId)
                 .seqStartNo(turns.get(0).startSeqNo())

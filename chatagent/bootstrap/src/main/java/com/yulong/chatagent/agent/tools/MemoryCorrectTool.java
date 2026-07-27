@@ -2,7 +2,7 @@ package com.yulong.chatagent.agent.tools;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.yulong.chatagent.agent.runtime.DirectToolCallbackSource;
+
 import com.yulong.chatagent.memory.application.MemoryApplicationService;
 import org.springframework.ai.chat.model.ToolContext;
 import org.springframework.ai.tool.ToolCallback;

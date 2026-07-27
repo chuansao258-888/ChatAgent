@@ -1,17 +1,27 @@
 package com.yulong.chatagent.intent.application;
 
+import com.yulong.chatagent.agent.application.AgentToolCatalogService;
 import com.yulong.chatagent.intent.model.IntentKind;
+import com.yulong.chatagent.intent.model.IntentNodeLevel;
+import com.yulong.chatagent.knowledge.port.KnowledgeBaseRepository;
 import com.yulong.chatagent.support.dto.IntentNodeDTO;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 class IntentTreeQualityValidatorTest {
 
-    private final IntentTreeQualityValidator validator = new IntentTreeQualityValidator();
+    private final AgentToolCatalogService toolCatalogService = mock(AgentToolCatalogService.class);
+    private final KnowledgeBaseRepository knowledgeBaseRepository = mock(KnowledgeBaseRepository.class);
+    private final IntentTreeQualityValidator validator =
+            new IntentTreeQualityValidator(toolCatalogService, knowledgeBaseRepository);
 
     @Test
     void shouldMarkReviewedDistinctLeavesEligible() {
@@ -110,10 +120,141 @@ class IntentTreeQualityValidatorTest {
         assertThat(report.findings()).isEmpty();
     }
 
+    @Test
+    void shouldFailWholeTreeOnDanglingParentReference() {
+        IntentNodeDTO orphan = leaf("orphan", "Orphan", "d", List.of("e1", "e2"), "missing-parent");
+        orphan.setNodeLevel(IntentNodeLevel.TOPIC);
+
+        var report = validator.validate(tree(orphan));
+
+        assertThat(report.findings()).extracting(IntentTreeQualityValidator.QualityFinding::code)
+                .contains("unknown_parent_reference");
+        assertThat(report.treeUnsafeToRoute()).isTrue();
+    }
+
+    @Test
+    void shouldFailWholeTreeOnSelfParentCycleInBoundedTime() {
+        IntentNodeDTO selfCycle = leaf("a", "Alpha", "d", List.of("e1", "e2"), "a");
+        selfCycle.setNodeLevel(IntentNodeLevel.TOPIC);
+
+        var report = validator.validate(tree(selfCycle));
+
+        assertThat(report.findings()).extracting(IntentTreeQualityValidator.QualityFinding::code)
+                .contains("parent_cycle");
+        assertThat(report.treeUnsafeToRoute()).isTrue();
+    }
+
+    @Test
+    void shouldFailWholeTreeOnTwoNodeParentCycleInBoundedTime() {
+        IntentNodeDTO first = leaf("a", "Alpha", "d", List.of("e1", "e2"), "b");
+        first.setNodeLevel(IntentNodeLevel.TOPIC);
+        IntentNodeDTO second = leaf("b", "Beta", "d", List.of("e3", "e4"), "a");
+        second.setNodeLevel(IntentNodeLevel.TOPIC);
+
+        var report = validator.validate(tree(first, second));
+
+        assertThat(report.findings()).extracting(IntentTreeQualityValidator.QualityFinding::code)
+                .contains("parent_cycle");
+        assertThat(report.treeUnsafeToRoute()).isTrue();
+    }
+
+    @Test
+    void shouldFailWholeTreeWhenARootNodeIsNotADomain() {
+        IntentNodeDTO wrongLevel = leaf("a", "Alpha", "d", List.of("e1", "e2"), null);
+        wrongLevel.setNodeLevel(IntentNodeLevel.TOPIC);
+
+        var report = validator.validate(tree(wrongLevel));
+
+        assertThat(report.findings()).extracting(IntentTreeQualityValidator.QualityFinding::code)
+                .contains("invalid_node_level");
+        assertThat(report.treeUnsafeToRoute()).isTrue();
+    }
+
+    @Test
+    void shouldFailWholeTreeWhenALevelSkipsCategory() {
+        IntentNodeDTO domain = leaf("d1", "Domain", "d", List.of("e1", "e2"), null);
+        IntentNodeDTO topic = leaf("t1", "Topic", "d", List.of("e3", "e4"), "d1");
+        topic.setNodeLevel(IntentNodeLevel.TOPIC);
+
+        var report = validator.validate(tree(domain, topic));
+
+        assertThat(report.findings()).extracting(IntentTreeQualityValidator.QualityFinding::code)
+                .contains("invalid_node_level");
+        assertThat(report.treeUnsafeToRoute()).isTrue();
+    }
+
+    @Test
+    void shouldAcceptTheFullDomainCategoryTopicChain() {
+        IntentNodeDTO domain = leaf("d1", "Domain", "d", List.of("e1", "e2"), null);
+        IntentNodeDTO category = leaf("c1", "Category", "d", List.of("e3", "e4"), "d1");
+        category.setNodeLevel(IntentNodeLevel.CATEGORY);
+        IntentNodeDTO topic = leaf("t1", "Topic", "d", List.of("e5", "e6"), "c1");
+        topic.setNodeLevel(IntentNodeLevel.TOPIC);
+
+        var report = validator.validate(tree(domain, category, topic));
+
+        assertThat(report.findings()).isEmpty();
+        assertThat(report.treeUnsafeToRoute()).isFalse();
+    }
+
+    @Test
+    void shouldFailWholeTreeOnAToolReferenceTheRegistryDoesNotKnow() {
+        when(toolCatalogService.knownToolNames()).thenReturn(Set.of("weatherTool"));
+        IntentNodeDTO toolNode = leaf("a", "Alpha", "d", List.of("e1", "e2"), null);
+        toolNode.setIntentKind(IntentKind.TOOL);
+        toolNode.setAllowedTools(List.of("deletedTool"));
+
+        var report = validator.validate(tree(toolNode));
+
+        assertThat(report.findings()).extracting(IntentTreeQualityValidator.QualityFinding::code)
+                .contains("unknown_tool_reference");
+        assertThat(report.treeUnsafeToRoute()).isTrue();
+    }
+
+    @Test
+    void shouldKeepTheTreeRoutableWhenEveryToolReferenceStillExists() {
+        when(toolCatalogService.knownToolNames()).thenReturn(Set.of("weatherTool"));
+        IntentNodeDTO toolNode = leaf("a", "Alpha", "d", List.of("e1", "e2"), null);
+        toolNode.setIntentKind(IntentKind.TOOL);
+        toolNode.setAllowedTools(List.of("weatherTool"));
+
+        var report = validator.validate(tree(toolNode));
+
+        assertThat(report.findings()).isEmpty();
+        assertThat(report.treeUnsafeToRoute()).isFalse();
+    }
+
+    @Test
+    void shouldFailWholeTreeOnAKnowledgeBaseReferenceThatIsNoLongerActive() {
+        when(knowledgeBaseRepository.filterActiveIds(anyList())).thenReturn(List.of());
+        IntentNodeDTO kbNode = leaf("a", "Alpha", "d", List.of("e1", "e2"), null);
+
+        var report = validator.validate(new CurrentIntentTree(
+                "agent", List.of(kbNode), Map.of("a", List.of("kb-1"))));
+
+        assertThat(report.findings()).extracting(IntentTreeQualityValidator.QualityFinding::code)
+                .contains("unknown_knowledge_base_reference");
+        assertThat(report.treeUnsafeToRoute()).isTrue();
+    }
+
+    @Test
+    void shouldKeepTheTreeRoutableWhenEveryKnowledgeBaseReferenceIsActive() {
+        when(knowledgeBaseRepository.filterActiveIds(anyList())).thenReturn(List.of("kb-1"));
+        IntentNodeDTO kbNode = leaf("a", "Alpha", "d", List.of("e1", "e2"), null);
+
+        var report = validator.validate(new CurrentIntentTree(
+                "agent", List.of(kbNode), Map.of("a", List.of("kb-1"))));
+
+        assertThat(report.findings()).isEmpty();
+        assertThat(report.treeUnsafeToRoute()).isFalse();
+    }
+
     private IntentNodeDTO leaf(String id, String name, String description,
                                List<String> examples, String parentId) {
         return IntentNodeDTO.builder().id(id).name(name).description(description)
-                .examples(examples).parentId(parentId).intentKind(IntentKind.KB).enabled(true).build();
+                .examples(examples).parentId(parentId).intentKind(IntentKind.KB)
+                .nodeLevel(parentId == null ? IntentNodeLevel.DOMAIN : IntentNodeLevel.CATEGORY)
+                .enabled(true).build();
     }
 
     private CurrentIntentTree tree(IntentNodeDTO... nodes) {

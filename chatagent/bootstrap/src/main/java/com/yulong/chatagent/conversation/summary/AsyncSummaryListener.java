@@ -59,8 +59,8 @@ public class AsyncSummaryListener {
     public void handle(ConversationTurnCompletedEvent event) {
         CompactionBoundary boundary = compactionBoundaryResolver.resolve(event.sessionId(), l1WindowTurns);
 
-        int pendingStableTokens = TokenEstimator.estimateTurns(boundary.pendingStableTurns());
-        int l1RawTokenEstimate = TokenEstimator.estimateTurns(boundary.unsummarizedTurns());
+        int pendingStableTokens = ConversationTurnSizeEstimator.estimateTurns(boundary.pendingStableTurns());
+        int l1RawTokenEstimate = ConversationTurnSizeEstimator.estimateTurns(boundary.unsummarizedTurns());
 
         CompactionDecision decision = memoryCompactionPolicy.evaluate(boundary, pendingStableTokens, l1RawTokenEstimate);
         recordDecision(decision);

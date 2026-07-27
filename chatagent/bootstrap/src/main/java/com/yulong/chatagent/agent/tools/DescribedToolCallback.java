@@ -17,6 +17,7 @@ public final class DescribedToolCallback implements ToolCallback {
     private final ToolCallback delegate;
     private final ToolExecutionDescriptor descriptor;
     private final String ownerToolName;
+    private final ToolSource source;
 
     public DescribedToolCallback(ToolCallback delegate, ToolExecutionDescriptor descriptor) {
         this(delegate, descriptor, descriptor == null ? null : descriptor.callbackName());
@@ -25,9 +26,17 @@ public final class DescribedToolCallback implements ToolCallback {
     public DescribedToolCallback(ToolCallback delegate,
                                  ToolExecutionDescriptor descriptor,
                                  String ownerToolName) {
+        this(delegate, descriptor, ownerToolName, null);
+    }
+
+    public DescribedToolCallback(ToolCallback delegate,
+                                 ToolExecutionDescriptor descriptor,
+                                 String ownerToolName,
+                                 ToolSource source) {
         this.delegate = Objects.requireNonNull(delegate, "delegate");
         this.descriptor = Objects.requireNonNull(descriptor, "descriptor");
         this.ownerToolName = ownerToolName;
+        this.source = source;
     }
 
     public ToolExecutionDescriptor descriptor() {
@@ -36,6 +45,14 @@ public final class DescribedToolCallback implements ToolCallback {
 
     public String ownerToolName() {
         return ownerToolName;
+    }
+
+    /**
+     * Where the owning tool came from, as declared by the catalog. {@code null} only for callbacks
+     * built outside the current tool catalog, which never carry MCP provenance.
+     */
+    public ToolSource source() {
+        return source;
     }
 
     @Override

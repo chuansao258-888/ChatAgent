@@ -1,5 +1,6 @@
 package com.yulong.chatagent.intent.application;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.yulong.chatagent.agent.prompt.PromptConstants;
@@ -56,7 +57,7 @@ public class StructuredUserTaskPlanner {
 
     public Result plan(TurnPreparationContext context) {
         if (context == null || !StringUtils.hasText(context.userInput())) {
-            return Result.failure(TaskPlanningFailure.INVALID_SCHEMA);
+            return Result.failure(TaskPlanningFailure.INVALID_SCHEMA, TaskPlanningStage.INPUT_INVALID);
         }
         try {
             String prompt = promptLoader.render(PromptConstants.INTENT_TASK_PLANNER, Map.of(
@@ -73,19 +74,30 @@ public class StructuredUserTaskPlanner {
         } catch (Exception exception) {
             TaskPlanningFailure failure = isTimeout(exception)
                     ? TaskPlanningFailure.TIMEOUT : TaskPlanningFailure.PROVIDER_FAILURE;
-            return Result.failure(failure);
+            TaskPlanningStage stage = failure == TaskPlanningFailure.TIMEOUT
+                    ? TaskPlanningStage.PROVIDER_TIMEOUT : TaskPlanningStage.PROVIDER_FAILURE;
+            return Result.failure(failure, stage);
         }
     }
 
     Result parseResponse(String content) {
         if (!StringUtils.hasText(content)) {
-            return Result.failure(TaskPlanningFailure.BLANK_RESPONSE);
+            return Result.failure(TaskPlanningFailure.BLANK_RESPONSE, TaskPlanningStage.BLANK_CONTENT);
+        }
+        JsonNode root;
+        // Only Jackson's JSON-processing failure is caught at the readTree boundary as JSON_SYNTAX. Any
+        // other runtime exception there is fail-closed UNKNOWN_VALIDATION rather than mislabeled syntax.
+        try {
+            root = objectMapper.readTree(content.trim());
+        } catch (JsonProcessingException jsonException) {
+            return Result.failure(TaskPlanningFailure.MALFORMED_RESPONSE, TaskPlanningStage.JSON_SYNTAX);
+        } catch (RuntimeException nonJsonFailure) {
+            return Result.failure(TaskPlanningFailure.INVALID_SCHEMA, TaskPlanningStage.UNKNOWN_VALIDATION);
         }
         try {
-            JsonNode root = objectMapper.readTree(content.trim());
             if (!exactFields(root, ROOT_FIELDS) || !root.get("tasks").isArray()
                     || root.get("tasks").isEmpty()) {
-                return Result.failure(TaskPlanningFailure.INVALID_SCHEMA);
+                throw new SchemaException(TaskPlanningStage.ROOT_SCHEMA);
             }
             List<TurnTask> tasks = new ArrayList<>();
             Set<String> ids = new LinkedHashSet<>();
@@ -94,27 +106,40 @@ public class StructuredUserTaskPlanner {
                 if (!exactFields(taskNode, TASK_FIELDS)
                         || !taskNode.get("evidenceRequests").isArray()
                         || !taskNode.get("missingDimensions").isArray()) {
-                    return Result.failure(TaskPlanningFailure.INVALID_SCHEMA);
+                    throw new SchemaException(TaskPlanningStage.TASK_SCHEMA);
                 }
-                String taskId = requiredText(taskNode, "taskId");
-                if (!taskId.equals("T" + taskIndex) || !ids.add(taskId)) {
-                    return Result.failure(TaskPlanningFailure.DUPLICATE_ID);
+                String taskId = requiredText(taskNode, "taskId", TaskPlanningStage.TASK_SCHEMA);
+                if (!taskId.equals("T" + taskIndex)) {
+                    return Result.failure(TaskPlanningFailure.DUPLICATE_ID, TaskPlanningStage.TASK_ID);
                 }
-                String objective = requiredText(taskNode, "objective");
-                TaskOperation operation = TaskOperation.valueOf(requiredText(taskNode, "operation"));
+                if (!ids.add(taskId)) {
+                    return Result.failure(TaskPlanningFailure.DUPLICATE_ID, TaskPlanningStage.TASK_ID);
+                }
+                String objective = requiredText(taskNode, "objective", TaskPlanningStage.TASK_SCHEMA);
+                TaskOperation operation = parseEnum(
+                        requiredText(taskNode, "operation", TaskPlanningStage.TASK_SCHEMA),
+                        TaskOperation.class, TaskPlanningStage.TASK_ENUM);
                 List<EvidenceRequest> requests = parseRequests(taskNode.get("evidenceRequests"), taskId, ids);
-                if (requests == null) {
-                    return Result.failure(TaskPlanningFailure.DUPLICATE_ID);
-                }
                 List<MissingDimension> missing = parseEnumArray(
-                        taskNode.get("missingDimensions"), MissingDimension.class);
+                        taskNode.get("missingDimensions"), MissingDimension.class,
+                        TaskPlanningStage.MISSING_DIMENSION_ENUM);
                 tasks.add(new TurnTask(
                         taskId, objective, operation, null, null, requests, null, missing));
                 taskIndex++;
             }
-            return new Result(new TurnTaskPlan(TurnTaskPlan.VERSION, tasks), TaskPlanningFailure.NONE);
-        } catch (Exception exception) {
-            return Result.failure(TaskPlanningFailure.MALFORMED_RESPONSE);
+            return Result.success(new TurnTaskPlan(TurnTaskPlan.VERSION, tasks));
+        } catch (SchemaException schemaException) {
+            // Valid JSON rejected by a field-set, type, required-text, or enum rule surfaces its owning
+            // schema stage, so a real provider response can be diagnosed precisely.
+            return Result.failure(TaskPlanningFailure.INVALID_SCHEMA, schemaException.stage);
+        } catch (IdFormatException idException) {
+            // Ordered/duplicate ID violations keep DUPLICATE_ID and the ID-owned stage, distinct from
+            // schema failures so an ID-contract rejection is never misdiagnosed as a schema problem.
+            return Result.failure(TaskPlanningFailure.DUPLICATE_ID, idException.stage);
+        } catch (RuntimeException unclassified) {
+            // Any non-schema, non-ID runtime failure during validation is fail-closed UNKNOWN_VALIDATION:
+            // it is evidence of an unclassified branch, never a default task or a fallback to valid JSON.
+            return Result.failure(TaskPlanningFailure.INVALID_SCHEMA, TaskPlanningStage.UNKNOWN_VALIDATION);
         }
     }
 
@@ -176,9 +201,7 @@ public class StructuredUserTaskPlanner {
             changed = true;
         }
         return changed
-                ? new Result(
-                new TurnTaskPlan(parsed.plan().version(), alignedTasks),
-                TaskPlanningFailure.NONE)
+                ? Result.success(new TurnTaskPlan(parsed.plan().version(), alignedTasks))
                 : parsed;
     }
 
@@ -216,33 +239,45 @@ public class StructuredUserTaskPlanner {
         int index = 1;
         for (JsonNode node : array) {
             if (!exactFields(node, REQUEST_FIELDS)) {
-                throw new IllegalArgumentException("Invalid evidence request schema");
+                throw new SchemaException(TaskPlanningStage.EVIDENCE_SCHEMA);
             }
-            String requestId = requiredText(node, "evidenceRequestId");
-            if (!requestId.equals(taskId + ":E" + index) || !ids.add(requestId)) {
-                return null;
+            String requestId = requiredText(node, "evidenceRequestId", TaskPlanningStage.EVIDENCE_SCHEMA);
+            if (!requestId.equals(taskId + ":E" + index)) {
+                throw new IdFormatException(TaskPlanningStage.EVIDENCE_ID);
             }
+            if (!ids.add(requestId)) {
+                throw new IdFormatException(TaskPlanningStage.EVIDENCE_ID);
+            }
+            EvidenceSource source = parseEnum(
+                    requiredText(node, "source", TaskPlanningStage.EVIDENCE_SCHEMA),
+                    EvidenceSource.class, TaskPlanningStage.EVIDENCE_ENUM);
+            String query = requiredText(node, "query", TaskPlanningStage.EVIDENCE_SCHEMA);
             requests.add(new EvidenceRequest(
-                    requestId,
-                    EvidenceSource.valueOf(requiredText(node, "source")),
-                    requiredText(node, "query"),
-                    null,
-                    EvidenceRequestStatus.PENDING,
-                    null));
+                    requestId, source, query,
+                    null, EvidenceRequestStatus.PENDING, null));
             index++;
         }
         return List.copyOf(requests);
     }
 
-    private <E extends Enum<E>> List<E> parseEnumArray(JsonNode array, Class<E> type) {
+    private <E extends Enum<E>> List<E> parseEnumArray(JsonNode array, Class<E> type,
+                                                       TaskPlanningStage stage) {
         List<E> result = new ArrayList<>();
         for (JsonNode node : array) {
             if (!node.isTextual()) {
-                throw new IllegalArgumentException("Enum array contains non-text value");
+                throw new SchemaException(stage);
             }
-            result.add(Enum.valueOf(type, node.asText()));
+            result.add(parseEnum(node.asText(), type, stage));
         }
         return List.copyOf(result);
+    }
+
+    private <E extends Enum<E>> E parseEnum(String value, Class<E> type, TaskPlanningStage stage) {
+        try {
+            return Enum.valueOf(type, value);
+        } catch (IllegalArgumentException unknownEnum) {
+            throw new SchemaException(stage);
+        }
     }
 
     private boolean exactFields(JsonNode node, Set<String> fields) {
@@ -254,10 +289,10 @@ public class StructuredUserTaskPlanner {
         return actual.equals(fields);
     }
 
-    private String requiredText(JsonNode node, String field) {
+    private String requiredText(JsonNode node, String field, TaskPlanningStage stage) {
         JsonNode value = node.get(field);
         if (value == null || !value.isTextual() || !StringUtils.hasText(value.asText())) {
-            throw new IllegalArgumentException("Missing field: " + field);
+            throw new SchemaException(stage);
         }
         return value.asText().trim();
     }
@@ -272,13 +307,69 @@ public class StructuredUserTaskPlanner {
         return false;
     }
 
-    public record Result(TurnTaskPlan plan, TaskPlanningFailure failure) {
+    /**
+     * Carries the diagnostic stage that owns a schema rejection. It never transports user text, field
+     * names, enum tokens, JSON fragments, or exception messages — only the fixed closed stage value — so
+     * the consumer warning stays content-free regardless of which validation branch rejected the response.
+     */
+    private static final class SchemaException extends RuntimeException {
+        final TaskPlanningStage stage;
+
+        SchemaException(TaskPlanningStage stage) {
+            super(stage.name());
+            this.stage = stage;
+        }
+    }
+
+    /**
+     * Carries the diagnostic stage that owns an ordered/duplicate ID violation. Kept distinct from
+     * {@link SchemaException} so an ID-contract rejection maps to {@code DUPLICATE_ID} (never
+     * {@code INVALID_SCHEMA}), matching the approved failure/stage matrix. It carries only the fixed
+     * closed stage value, never the offending ID, task text, or exception message.
+     */
+    private static final class IdFormatException extends RuntimeException {
+        final TaskPlanningStage stage;
+
+        IdFormatException(TaskPlanningStage stage) {
+            super(stage.name());
+            this.stage = stage;
+        }
+    }
+
+    /**
+     * Fixed diagnostic stage carried by every planner result. Values come from a closed vocabulary:
+     * they are never derived from exception text, response content, or caller input.
+     */
+    public enum TaskPlanningStage {
+        NONE,
+        INPUT_INVALID,
+        PROVIDER_TIMEOUT,
+        PROVIDER_FAILURE,
+        BLANK_CONTENT,
+        OVER_BUDGET,
+        JSON_SYNTAX,
+        ROOT_SCHEMA,
+        TASK_SCHEMA,
+        TASK_ID,
+        TASK_ENUM,
+        EVIDENCE_SCHEMA,
+        EVIDENCE_ID,
+        EVIDENCE_ENUM,
+        MISSING_DIMENSION_ENUM,
+        UNKNOWN_VALIDATION
+    }
+
+    public record Result(TurnTaskPlan plan, TaskPlanningFailure failure, TaskPlanningStage stage) {
         public boolean successful() {
             return plan != null && failure == TaskPlanningFailure.NONE;
         }
 
-        static Result failure(TaskPlanningFailure failure) {
-            return new Result(null, failure);
+        static Result success(TurnTaskPlan plan) {
+            return new Result(plan, TaskPlanningFailure.NONE, TaskPlanningStage.NONE);
+        }
+
+        static Result failure(TaskPlanningFailure failure, TaskPlanningStage stage) {
+            return new Result(null, failure, stage);
         }
     }
 }

@@ -86,16 +86,35 @@ public final class CurrentIntentTree {
         return nodeId == null ? null : nodeById.get(nodeId);
     }
 
+    /**
+     * Root-to-leaf path for one node, or an empty list when the node is unknown or its parent
+     * chain contains a cycle.
+     *
+     * <p>Rows written around the admin API can contain a parent cycle, so traversal is bounded by
+     * the set of already-visited IDs. A cyclic node has no meaningful path; the quality validator
+     * reports the cycle as HIGH and the whole tree fails closed for that turn.</p>
+     */
     public List<IntentNodeDTO> pathTo(String nodeId) {
         IntentNodeDTO target = findNode(nodeId);
         if (target == null) {
             return List.of();
         }
         List<IntentNodeDTO> path = new ArrayList<>();
+        LinkedHashSet<String> visited = new LinkedHashSet<>();
         for (IntentNodeDTO cursor = target; cursor != null; cursor = nodeById.get(cursor.getParentId())) {
+            if (!visited.add(cursor.getId())) {
+                return List.of();
+            }
             path.add(0, cursor);
         }
         return List.copyOf(path);
+    }
+
+    /** Every knowledge-base ID bound anywhere in this tree, deduplicated. */
+    public List<String> allKnowledgeBaseIds() {
+        LinkedHashSet<String> ids = new LinkedHashSet<>();
+        knowledgeBaseIdsByNodeId.values().forEach(ids::addAll);
+        return List.copyOf(ids);
     }
 
     public List<String> knowledgeBaseIdsForNode(String nodeId) {

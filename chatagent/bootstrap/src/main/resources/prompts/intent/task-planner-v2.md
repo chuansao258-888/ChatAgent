@@ -15,7 +15,7 @@ For each task:
   source with WEB merely because the task also asks for a citation.
 - evidenceRequestId must be taskId:E1, taskId:E2, ... in source/request order.
 - query must use only the user input, visible recent context, and public/session-asset names.
-- missingDimensions contains only SOURCE, OBJECT, TIME, ACTION, CONFIRMATION.
+- missingDimensions contains only SOURCE, OBJECT, TIME_OR_VERSION, ACTION, ORDER, CONFIRMATION.
 
 Do not invent MODEL evidence. Do not infer Intent Node kind, node ID, KB ID, allowed tool, or system behavior.
 Do not include private document contents or tool results in a WEB query.

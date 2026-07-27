@@ -12,6 +12,7 @@ import com.yulong.chatagent.agent.runtime.contract.TaskOperation;
 import com.yulong.chatagent.agent.runtime.contract.TurnTask;
 import com.yulong.chatagent.agent.runtime.contract.TurnTaskPlan;
 import com.yulong.chatagent.intent.model.IntentKind;
+import com.yulong.chatagent.intent.model.IntentNodeLevel;
 import com.yulong.chatagent.knowledge.port.KnowledgeBaseRepository;
 import com.yulong.chatagent.support.dto.IntentNodeDTO;
 import org.junit.jupiter.api.Test;
@@ -126,8 +127,8 @@ class IntentNodeRouteBinderExactMatchTest {
         when(links.findKnowledgeBaseIdsByAgentId(any())).thenReturn(List.of("kb-default"));
         when(bases.filterActiveIds(any())).thenReturn(List.of("kb-default"));
         return new IntentNodeRouteBinder(
-                new IntentTreeQualityValidator(), catalog, null, null, new ObjectMapper(),
-                new AgentKnowledgeBaseScopeResolver(links, bases), "model", false);
+                noFindingValidator(), catalog, null, null, new ObjectMapper(),
+                new AgentKnowledgeBaseScopeResolver(links, bases), mock(IntentMetricsRecorder.class), "model", false);
     }
 
     @SuppressWarnings("unchecked")
@@ -143,8 +144,11 @@ class IntentNodeRouteBinderExactMatchTest {
 
     private IntentNodeDTO leaf(String id, String name, String description,
                                List<String> examples, int sortOrder) {
+        // Root-level nodes must declare DOMAIN: the shared quality gate treats a missing or wrong
+        // level as a HIGH structural finding and fails the whole tree closed.
         return IntentNodeDTO.builder().id(id).name(name).description(description)
-                .examples(examples).intentKind(IntentKind.KB).enabled(true).sortOrder(sortOrder)
+                .examples(examples).intentKind(IntentKind.KB).nodeLevel(IntentNodeLevel.DOMAIN)
+                .enabled(true).sortOrder(sortOrder)
                 .build();
     }
 
@@ -155,5 +159,12 @@ class IntentNodeRouteBinderExactMatchTest {
                         null, EvidenceRequestStatus.PENDING, null)),
                 null, List.of());
         return new TurnTaskPlan(TurnTaskPlan.VERSION, List.of(task));
+    }
+
+    /** A validator whose registry/knowledge-base reads report nothing wrong. */
+    private IntentTreeQualityValidator noFindingValidator() {
+        return new IntentTreeQualityValidator(
+                mock(com.yulong.chatagent.agent.application.AgentToolCatalogService.class),
+                mock(KnowledgeBaseRepository.class));
     }
 }

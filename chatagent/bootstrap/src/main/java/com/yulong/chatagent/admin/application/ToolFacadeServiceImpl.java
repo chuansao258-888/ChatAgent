@@ -3,6 +3,7 @@ package com.yulong.chatagent.admin.application;
 import com.yulong.chatagent.agent.application.ToolFacadeService;
 
 import com.yulong.chatagent.agent.tools.Tool;
+import com.yulong.chatagent.agent.tools.ToolSource;
 import com.yulong.chatagent.agent.tools.ToolType;
 import com.yulong.chatagent.agent.tools.WebSearchTools;
 import com.yulong.chatagent.mcp.runtime.McpRuntimeToolRegistry;
@@ -31,10 +32,18 @@ public class ToolFacadeServiceImpl implements ToolFacadeService {
         return List.copyOf(allTools);
     }
 
+    /**
+     * The source comes from which registry produced the tool: Spring-managed {@code OPTIONAL}
+     * beans are in-process System tools, and everything in the MCP runtime registry is MCP-backed.
+     * A tool name is never consulted.
+     */
     @Override
-    public List<Tool> getOptionalTools() {
-        List<Tool> optionalTools = new ArrayList<>(getToolsByType(ToolType.OPTIONAL));
-        optionalTools.addAll(mcpRuntimeToolRegistry.getOptionalTools());
+    public List<SourcedTool> getOptionalSourcedTools() {
+        List<SourcedTool> optionalTools = new ArrayList<>(getToolsByType(ToolType.OPTIONAL).stream()
+                .map(tool -> new SourcedTool(tool, ToolSource.OPTIONAL_SYSTEM))
+                .toList());
+        mcpRuntimeToolRegistry.getOptionalTools()
+                .forEach(tool -> optionalTools.add(new SourcedTool(tool, ToolSource.MCP)));
         return List.copyOf(optionalTools);
     }
 

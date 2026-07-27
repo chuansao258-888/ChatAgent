@@ -92,8 +92,8 @@ class AsyncSummaryListenerTest {
                 "turn-2", 5L, 8L, List.of("gamma"), "delta");
         CompactionBoundary boundary = new CompactionBoundary(
                 "session-1", 0L, 4L, 2, 2, List.of(stable, tail), 0, false);
-        int stableTokens = TokenEstimator.estimateTurns(List.of(stable));
-        int rawTokens = TokenEstimator.estimateTurns(List.of(stable, tail));
+        int stableTokens = ConversationTurnSizeEstimator.estimateTurns(List.of(stable));
+        int rawTokens = ConversationTurnSizeEstimator.estimateTurns(List.of(stable, tail));
         when(boundaryResolver.resolve("session-1", 3)).thenReturn(boundary);
         when(policy.evaluate(boundary, stableTokens, rawTokens))
                 .thenReturn(new CompactionDecision(false, CompactionTrigger.BELOW_THRESHOLD));

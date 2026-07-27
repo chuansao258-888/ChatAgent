@@ -1,6 +1,6 @@
 package com.yulong.chatagent.mcp.runtime;
 
-import com.yulong.chatagent.agent.runtime.DirectToolCallbackSource;
+import com.yulong.chatagent.agent.tools.DirectToolCallbackSource;
 import com.yulong.chatagent.agent.tools.Tool;
 import com.yulong.chatagent.agent.tools.ToolType;
 import com.yulong.chatagent.agent.tools.ToolEffectClass;

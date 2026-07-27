@@ -26,6 +26,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -65,6 +66,7 @@ public class IntentNodeRouteBinder {
     private final ChatModelRouter chatModelRouter;
     private final ObjectMapper objectMapper;
     private final AgentKnowledgeBaseScopeResolver knowledgeBaseScopeResolver;
+    private final IntentMetricsRecorder metricsRecorder;
     private final String binderModel;
     private final boolean kbInheritanceEnabled;
 
@@ -74,6 +76,7 @@ public class IntentNodeRouteBinder {
                                  ChatModelRouter chatModelRouter,
                                  ObjectMapper objectMapper,
                                  AgentKnowledgeBaseScopeResolver knowledgeBaseScopeResolver,
+                                 IntentMetricsRecorder metricsRecorder,
                                  @Value("${chatagent.intent.classifier-model:}") String binderModel,
                                  @Value("${chatagent.turn-contract.intent-kb-inheritance-enabled:false}")
                                  boolean kbInheritanceEnabled) {
@@ -83,62 +86,285 @@ public class IntentNodeRouteBinder {
         this.chatModelRouter = chatModelRouter;
         this.objectMapper = objectMapper;
         this.knowledgeBaseScopeResolver = knowledgeBaseScopeResolver;
+        this.metricsRecorder = metricsRecorder;
         this.binderModel = binderModel;
         this.kbInheritanceEnabled = kbInheritanceEnabled;
     }
 
+    /**
+     * Binds one plan and records one {@code route.total} counter per bound task, plus exactly one
+     * latency and one candidate-count sample for the attempt as a whole.
+     *
+     * <p>The metrics are recorded in a finally block so a thrown exception still leaves one
+     * observation per task rather than a silent gap between attempts and outcomes. Latency and
+     * candidate count stay per attempt because that is what was measured once; repeating them per
+     * task would oversample.</p>
+     */
     public Result bind(String agentId, TurnTaskPlan plan, CurrentIntentTree tree) {
+        long startedAtNanos = System.nanoTime();
+        int[] candidateCount = {0};
+        Result result = null;
+        try {
+            result = doBind(agentId, plan, tree, candidateCount);
+            return result;
+        } finally {
+            metricsRecorder.recordRouteAttempt(
+                    taskOutcomes(result),
+                    candidateCount[0],
+                    Duration.ofNanos(System.nanoTime() - startedAtNanos).toMillis());
+        }
+    }
+
+    private Result doBind(String agentId, TurnTaskPlan plan, CurrentIntentTree tree,
+                          int[] candidateCount) {
         if (plan == null || plan.tasks().isEmpty()) {
-            return Result.failure(RouteBindingFailure.MALFORMED);
+            int taskCount = plan == null || plan.tasks() == null ? 0 : plan.tasks().size();
+            Result result = Result.failure(RouteBindingFailure.MALFORMED);
+            logBindShape(new BindShape(
+                    taskCount, 0, 0, 0, 0, outcomeCounts(Map.of()),
+                    CatalogQuality.NOT_EVALUATED, 0),
+                    result);
+            return result;
         }
         List<String> defaultKbIds = resolveDefaultKnowledgeBases(agentId);
         if (tree == null || tree.isEmpty()) {
-            return new Result(bindWithoutTree(plan, defaultKbIds), RouteBindingFailure.NONE);
+            Result result = new Result(bindWithoutTree(plan, defaultKbIds), RouteBindingFailure.NONE);
+            logBindShape(new BindShape(
+                    plan.tasks().size(), 0, 0, 0, 0,
+                    outcomeCounts(Map.of()), CatalogQuality.NOT_EVALUATED, 0),
+                    result);
+            return result;
         }
 
         IntentTreeQualityValidator.IntentTreeQualityReport quality = qualityValidator.validate(tree);
+        metricsRecorder.recordCatalogQuality(quality.treeUnsafeToRoute() ? "invalid" : "valid");
         if (quality.treeUnsafeToRoute()) {
             // Rows written around the admin API must not route; skipping only the bad node and
             // claiming success would hide a structurally unsafe tree.
             log.warn("Current intent tree is unsafe to route: findingCount={}", quality.findings().size());
-            return new Result(applyFailureBindings(plan, Map.of(), RouteBindingFailure.CATALOG_INVALID),
+            Result result = new Result(
+                    applyFailureBindings(plan, Map.of(), RouteBindingFailure.CATALOG_INVALID),
                     RouteBindingFailure.CATALOG_INVALID);
+            logBindShape(
+                    new BindShape(plan.tasks().size(), 0, 0, 0, 0,
+                            outcomeCounts(Map.of()), CatalogQuality.INVALID, quality.findings().size()),
+                    result);
+            return result;
         }
 
         Set<String> currentToolNames = toolCatalogService.currentToolNames(agentId);
         List<String> authorizedKbIds = defaultKbIds;
         Map<String, List<IntentNodeDTO>> unresolved = new LinkedHashMap<>();
         Map<String, IntentNodeBinding> bindings = new HashMap<>();
+        int exactMatchCount = 0;
+        int noCompatibleCount = 0;
 
         for (TurnTask task : plan.tasks()) {
             List<IntentNodeDTO> compatible =
                     compatibleNodes(task, tree, quality, currentToolNames, authorizedKbIds);
+            candidateCount[0] += compatible.size();
             IntentNodeDTO exact = uniqueExactMatch(task.objective(), compatible);
             if (exact != null) {
+                exactMatchCount++;
                 bindings.put(task.taskId(), matchedBinding(tree, exact.getId()));
             } else if (compatible.isEmpty()) {
+                noCompatibleCount++;
                 bindings.put(task.taskId(), unmatchedBinding(task, defaultKbIds));
             } else {
                 unresolved.put(task.taskId(), compatible);
             }
         }
 
+        Map<String, Integer> classifierOutcomeCounts = new LinkedHashMap<>();
         if (!unresolved.isEmpty()) {
-            BatchResult classified = classify(plan, unresolved);
+            BatchResult classified = classify(plan, unresolved,
+                    new CandidateContext(tree, currentToolNames, authorizedKbIds));
             if (!classified.successful()) {
-                return new Result(applyFailureBindings(plan, bindings, classified.failure()),
+                Result result = new Result(
+                        applyFailureBindings(plan, bindings, classified.failure()),
                         classified.failure());
+                logBindShape(new BindShape(
+                        plan.tasks().size(), candidateCount[0], exactMatchCount,
+                        noCompatibleCount, unresolved.size(), outcomeCounts(classifierOutcomeCounts),
+                        CatalogQuality.VALID, quality.findings().size()),
+                        result);
+                return result;
             }
             for (Map.Entry<String, List<IntentNodeDTO>> entry : unresolved.entrySet()) {
                 RouteDecision decision = classified.decisions().get(entry.getKey());
+                classifierOutcomeCounts.merge(decision.outcome().name(), 1, Integer::sum);
                 bindings.put(entry.getKey(), switch (decision.outcome()) {
                     case MATCH -> matchedBinding(tree, decision.nodeIds().get(0));
-                    case AMBIGUOUS -> ambiguousBinding();
+                    case AMBIGUOUS -> ambiguousBinding(decision.nodeIds());
                     case NO_MATCH -> unmatchedBinding(findTask(plan, entry.getKey()), defaultKbIds);
                 });
             }
         }
-        return new Result(applyBindings(plan, bindings), RouteBindingFailure.NONE);
+        Result result = new Result(applyBindings(plan, bindings), RouteBindingFailure.NONE);
+        logBindShape(new BindShape(
+                plan.tasks().size(), candidateCount[0], exactMatchCount, noCompatibleCount,
+                unresolved.size(), outcomeCounts(classifierOutcomeCounts),
+                CatalogQuality.VALID, quality.findings().size()),
+                result);
+        return result;
+    }
+
+    // ---- IRN-PHASE-01 structural diagnostics -------------------------------------
+    //
+    // The diagnostic is a read-only observer of one bind attempt. It is emitted from the binder,
+    // which is the only owner that can report exact/no-compatible/classifier path counts and
+    // classifier outcome counts. It never changes the returned plan/failure, never adds a tag or
+    // high-cardinality meter, and never persists anything. Field names are fixed lower-camel and
+    // values are bounded counts or existing enums. Task/node IDs, objective text, candidate names,
+    // tool names, knowledge-base IDs, prompts, provider content, and exception messages are
+    // forbidden by contract.
+
+    /** Closed catalog-quality vocabulary emitted alongside a bind diagnostic. */
+    enum CatalogQuality { NOT_EVALUATED, VALID, INVALID }
+
+    /** One bind attempt's fixed structural fields. */
+    record BindShape(int taskCount,
+                     int candidateCount,
+                     int exactMatchCount,
+                     int noCompatibleCount,
+                     int classifierTaskCount,
+                     Map<String, Integer> classifierOutcomeCounts,
+                     CatalogQuality catalogQuality,
+                     int catalogFindingCount) {
+        BindShape {
+            classifierOutcomeCounts = outcomeCounts(classifierOutcomeCounts);
+        }
+    }
+
+    /**
+     * Emit the binder DEBUG shape once per attempt. The per-task counts are computed from the
+     * {@code result}'s final plan, which is the authoritative binding state after
+     * {@code applyBindings}/{@code applyFailureBindings} has attached a binding to every task. This
+     * keeps {@code bindingStatusCounts} and {@code nodeKindCounts} reconcilable to {@code taskCount}
+     * on every terminal path, including the catalog-invalid and classifier-failure early returns.
+     *
+     * <p>Existing {@link RouteOutcome} keys are always present (zero when the classifier did not run),
+     * sorted by enum-declared order for a stable line.</p>
+     */
+    private void logBindShape(BindShape shape, Result result) {
+        if (!log.isDebugEnabled()) {
+            return;
+        }
+        RouteBindingFailure failure = result == null ? RouteBindingFailure.NONE : result.failure();
+        log.debug(
+                "Route bind structural shape: taskCount={}, candidateCount={}, exactMatchCount={}, "
+                        + "noCompatibleCount={}, classifierTaskCount={}, matchCount={}, ambiguousCount={}, "
+                        + "noMatchCount={}, catalogQuality={}, catalogFindingCount={}, failure={}, "
+                        + "bindingStatusCounts={}, nodeKindCounts={}",
+                shape.taskCount(),
+                shape.candidateCount(),
+                shape.exactMatchCount(),
+                shape.noCompatibleCount(),
+                shape.classifierTaskCount(),
+                shape.classifierOutcomeCounts().getOrDefault(RouteOutcome.MATCH.name(), 0),
+                shape.classifierOutcomeCounts().getOrDefault(RouteOutcome.AMBIGUOUS.name(), 0),
+                shape.classifierOutcomeCounts().getOrDefault(RouteOutcome.NO_MATCH.name(), 0),
+                shape.catalogQuality(),
+                shape.catalogFindingCount(),
+                failure,
+                bindingStatusCounts(result),
+                nodeKindCounts(result));
+    }
+
+    /**
+     * Final per-task binding-status counts over the {@code result}'s final plan. Closed vocabulary
+     * over {@link IntentBindingStatus} plus a synthetic {@code NONE} for the malformed-plan case
+     * where no plan exists. The sum always equals {@code taskCount} because the final plan carries
+     * one governance binding per task.
+     */
+    private Map<String, Integer> bindingStatusCounts(Result result) {
+        Map<String, Integer> counts = new LinkedHashMap<>();
+        for (IntentBindingStatus status : IntentBindingStatus.values()) {
+            counts.put(status.name(), 0);
+        }
+        counts.put("NONE", 0);
+        if (result == null || result.plan() == null) {
+            return counts;
+        }
+        for (TurnTask task : result.plan().tasks()) {
+            IntentNodeBinding binding = task.governanceBinding();
+            String key = binding == null || binding.status() == null ? "NONE" : binding.status().name();
+            counts.merge(key, 1, Integer::sum);
+        }
+        return counts;
+    }
+
+    /**
+     * Final per-task node-kind counts over the {@code result}'s final plan. Closed vocabulary over
+     * {@link IntentKind} plus a synthetic {@code NONE} for tasks whose binding has no node kind
+     * (unmatched/failed/malformed-plan). The sum always equals {@code taskCount}.
+     */
+    private Map<String, Integer> nodeKindCounts(Result result) {
+        Map<String, Integer> counts = new LinkedHashMap<>();
+        for (IntentKind kind : IntentKind.values()) {
+            counts.put(kind.name(), 0);
+        }
+        counts.put("NONE", 0);
+        if (result == null || result.plan() == null) {
+            return counts;
+        }
+        for (TurnTask task : result.plan().tasks()) {
+            IntentNodeBinding binding = task.governanceBinding();
+            String key = binding == null || binding.nodeKind() == null ? "NONE" : binding.nodeKind().name();
+            counts.merge(key, 1, Integer::sum);
+        }
+        return counts;
+    }
+
+    /** Stable, closed over {@link RouteOutcome}, never null. */
+    private static Map<String, Integer> outcomeCounts(Map<String, Integer> raw) {
+        Map<String, Integer> counts = new LinkedHashMap<>();
+        for (RouteOutcome outcome : RouteOutcome.values()) {
+            counts.put(outcome.name(), 0);
+        }
+        if (raw != null) {
+            raw.forEach((key, value) -> counts.merge(key, value == null ? 0 : value, Integer::sum));
+        }
+        return counts;
+    }
+
+    /**
+     * One typed outcome per bound task, so a mixed turn stays reconcilable.
+     *
+     * <p>When the attempt produced no plan at all there is nothing to attribute per task, so a
+     * single synthetic entry keeps attempts and observations in step.</p>
+     */
+    private List<IntentMetricsRecorder.RouteTaskOutcome> taskOutcomes(Result result) {
+        if (result == null || result.plan() == null) {
+            String outcome = result == null
+                    ? "error" : result.failure().name().toLowerCase(Locale.ROOT);
+            return List.of(new IntentMetricsRecorder.RouteTaskOutcome(outcome, "none"));
+        }
+        return result.plan().tasks().stream()
+                .map(TurnTask::governanceBinding)
+                .map(binding -> new IntentMetricsRecorder.RouteTaskOutcome(
+                        taskOutcomeTag(binding, result.failure()), taskKindTag(binding)))
+                .toList();
+    }
+
+    /** Low-cardinality per-task outcome drawn from a fixed vocabulary. */
+    private String taskOutcomeTag(IntentNodeBinding binding, RouteBindingFailure failure) {
+        if (binding == null) {
+            return "unknown";
+        }
+        return switch (binding.status()) {
+            case MATCHED -> "success";
+            case AMBIGUOUS -> "ambiguous";
+            case FAILED -> failure == RouteBindingFailure.NONE
+                    ? "failed" : failure.name().toLowerCase(Locale.ROOT);
+            default -> "no_match";
+        };
+    }
+
+    /** Bound node kind for one task; never a node ID or path. */
+    private String taskKindTag(IntentNodeBinding binding) {
+        return binding == null || binding.nodeKind() == null
+                ? "none" : binding.nodeKind().name().toLowerCase(Locale.ROOT);
     }
 
     /**
@@ -168,6 +394,10 @@ public class IntentNodeRouteBinder {
             if (!kindCompatible(task, kind, hasKb, onlyWeb)) {
                 continue;
             }
+            // Skipping here is per-assistant reachability only: this assistant's allowlist or
+            // default knowledge-base scope does not currently cover the node. A reference to a
+            // tool or knowledge base that does not exist at all is a HIGH quality finding and has
+            // already failed the whole tree closed above; it never reaches this filter.
             if (kind == IntentKind.TOOL && !hasReachableTool(node, currentToolNames)) {
                 continue;
             }
@@ -244,7 +474,9 @@ public class IntentNodeRouteBinder {
         return labels;
     }
 
-    private BatchResult classify(TurnTaskPlan plan, Map<String, List<IntentNodeDTO>> unresolved) {
+    private BatchResult classify(TurnTaskPlan plan,
+                                 Map<String, List<IntentNodeDTO>> unresolved,
+                                 CandidateContext candidateContext) {
         String prompt;
         try {
             List<Map<String, Object>> payload = new ArrayList<>();
@@ -259,7 +491,8 @@ public class IntentNodeRouteBinder {
                         "operation", task.operation().name(),
                         "sources", task.evidenceRequests().stream()
                                 .map(request -> request.source().name()).toList(),
-                        "candidates", candidates.stream().map(this::candidatePayload).toList()
+                        "candidates", candidates.stream()
+                                .map(node -> candidatePayload(node, candidateContext)).toList()
                 ));
             }
             prompt = promptLoader.render(PromptConstants.INTENT_ROUTE_BINDER, Map.of(
@@ -292,16 +525,65 @@ public class IntentNodeRouteBinder {
         }
     }
 
-    private Map<String, Object> candidatePayload(IntentNodeDTO node) {
+    /**
+     * The full semantic projection of one candidate.
+     *
+     * <p>Two leaves may share a name under different parents, and two TOOL leaves may differ only
+     * in which tools they reach, so the path and a capability summary are as load-bearing as the
+     * description. The summary states availability and scope shape only: never a secret, tool
+     * argument, knowledge-base content or provider payload.</p>
+     */
+    private Map<String, Object> candidatePayload(IntentNodeDTO node, CandidateContext context) {
+        IntentKind kind = effectiveKind(node);
         Map<String, Object> candidate = new LinkedHashMap<>();
         candidate.put("nodeId", node.getId());
-        candidate.put("kind", effectiveKind(node).name());
+        candidate.put("name", nullToEmpty(node.getName()));
+        candidate.put("path", context.tree().pathTo(node.getId()).stream()
+                .map(IntentNodeDTO::getName)
+                .filter(StringUtils::hasText)
+                .toList());
+        candidate.put("kind", kind.name());
         candidate.put("description", nullToEmpty(node.getDescription()));
         candidate.put("aliases", node.getAliases() == null ? List.of() : node.getAliases());
         candidate.put("examples", node.getExamples() == null ? List.of() : node.getExamples());
         candidate.put("negativeExamples",
                 node.getNegativeExamples() == null ? List.of() : node.getNegativeExamples());
+        candidate.put("capability", capabilitySummary(node, kind, context));
         return candidate;
+    }
+
+    private Map<String, Object> capabilitySummary(IntentNodeDTO node,
+                                                  IntentKind kind,
+                                                  CandidateContext context) {
+        Map<String, Object> summary = new LinkedHashMap<>();
+        switch (kind) {
+            case TOOL -> {
+                List<String> reachable = node.getAllowedTools() == null ? List.of()
+                        : node.getAllowedTools().stream()
+                        .filter(context.currentToolNames()::contains).toList();
+                summary.put("available", !reachable.isEmpty());
+                summary.put("tools", reachable);
+            }
+            case KB -> {
+                List<String> scoped = context.tree()
+                        .knowledgeBaseIdsForPath(context.tree().pathTo(node.getId()), kbInheritanceEnabled)
+                        .stream().filter(context.authorizedKbIds()::contains).toList();
+                boolean fallback = node.getScopePolicy() != ScopePolicy.STRICT
+                        && !context.authorizedKbIds().isEmpty();
+                summary.put("available", !scoped.isEmpty() || fallback);
+                // Count and scope shape only: knowledge-base identifiers and content stay server-side.
+                summary.put("boundKnowledgeBaseCount", scoped.size());
+                summary.put("scope", scoped.isEmpty() ? "ASSISTANT_DEFAULT" : "NODE_BOUND");
+            }
+            default -> summary.put("available", true);
+        }
+        return summary;
+    }
+
+    /** The current facts a candidate's capability summary is rendered from. */
+    private record CandidateContext(CurrentIntentTree tree,
+                                    Set<String> currentToolNames,
+                                    List<String> authorizedKbIds) {
     }
 
     BatchResult parseBatch(String content, Map<String, List<IntentNodeDTO>> unresolved) {
@@ -400,12 +682,14 @@ public class IntentNodeRouteBinder {
 
     /**
      * Genuine ambiguity blocks execution and hands the task to clarification. It never collapses
-     * into an arbitrary pick.
+     * into an arbitrary pick, and it keeps the competing candidates so clarification can offer
+     * exactly the nodes the classifier could not separate.
      */
-    private IntentNodeBinding ambiguousBinding() {
+    private IntentNodeBinding ambiguousBinding(List<String> candidateNodeIds) {
         return new IntentNodeBinding(
                 IntentBindingStatus.AMBIGUOUS, null, null, null,
-                List.of(), null, List.of(), null, "AMBIGUOUS_INTENT_CANDIDATES");
+                List.of(), null, List.of(), null, "AMBIGUOUS_INTENT_CANDIDATES",
+                candidateNodeIds);
     }
 
     private IntentNodeBinding unmatchedBinding(TurnTask task, List<String> defaultKbIds) {
