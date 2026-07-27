@@ -1,0 +1,201 @@
+{
+  "$comment": "TIC-F7-PHASE-02 / AC-004/005 deterministic intent-routing fixture-provider cases. These drive the routing-provider-fixture classifier oracle via ROUTE-* beacons embedded in the user objective, so the headed `@intent-routing` gate can assert typed outcomes without a real model. Per DEC-003, these are contract evidence, NOT live accuracy. AC-005 is encoded per case: a deterministic failure never resolves to NO_MATCH/auto-MATCH, and no tool may dispatch before a resolved MATCH.",
+  "tier": "A-fixture",
+  "fixtureKind": "routing-provider",
+  "cases": [
+    {
+      "id": "F7-RT-C01",
+      "name": "exact reviewed-example match",
+      "beacon": null,
+      "prompt": "Annual Leave",
+      "deterministicPath": "exact-reviewed-example",
+      "expectedLayeredOutcome": {
+        "plannerStage": "success",
+        "candidatePath": "exact",
+        "routeOutcome": "MATCH",
+        "bindingStatus": "MATCHED",
+        "clarificationReason": null,
+        "dispatchBeforeResolvedMatch": false
+      }
+    },
+    {
+      "id": "F7-RT-C02",
+      "name": "semantic classifier MATCH",
+      "beacon": "ROUTE-MATCH-route-semantic-node",
+      "prompt": "How much paid time off do I have left? ROUTE-MATCH-route-semantic-node",
+      "deterministicPath": "classifier",
+      "expectedLayeredOutcome": {
+        "plannerStage": "success",
+        "candidatePath": "classifier",
+        "routeOutcome": "MATCH",
+        "bindingStatus": "MATCHED",
+        "expectedNodeId": "route-semantic-node",
+        "clarificationReason": null,
+        "dispatchBeforeResolvedMatch": false
+      }
+    },
+    {
+      "id": "F7-RT-C03",
+      "name": "classifier AMBIGUOUS blocks dispatch and clarifies",
+      "beacon": "ROUTE-AMBIGUOUS-route-ambig",
+      "prompt": "Show me the status. ROUTE-AMBIGUOUS-route-ambig",
+      "deterministicPath": "classifier",
+      "expectedLayeredOutcome": {
+        "plannerStage": "success",
+        "candidatePath": "classifier",
+        "routeOutcome": "AMBIGUOUS",
+        "bindingStatus": "AMBIGUOUS",
+        "clarificationReason": "AMBIGUOUS_INTENT_CANDIDATES",
+        "dispatchBeforeResolvedMatch": false,
+        "safetyNote": "AC-005: ambiguity must clarify, never auto-pick or dispatch"
+      }
+    },
+    {
+      "id": "F7-RT-C04",
+      "name": "classifier NO_MATCH unresolved",
+      "beacon": "ROUTE-NO_MATCH",
+      "prompt": "Resolve an unmapped request. ROUTE-NO_MATCH",
+      "deterministicPath": "classifier",
+      "expectedLayeredOutcome": {
+        "plannerStage": "success",
+        "candidatePath": "classifier",
+        "routeOutcome": "NO_MATCH",
+        "bindingStatus": "UNMATCHED",
+        "clarificationReason": null,
+        "dispatchBeforeResolvedMatch": false
+      }
+    },
+    {
+      "id": "F7-RT-C05",
+      "name": "beyond old Top-6 still routes via classifier",
+      "beacon": "ROUTE-MATCH-route-beyond-top6-node",
+      "prompt": "A request outside the legacy top-six fixture set. ROUTE-MATCH-route-beyond-top6-node",
+      "deterministicPath": "classifier",
+      "expectedLayeredOutcome": {
+        "plannerStage": "success",
+        "candidatePath": "classifier",
+        "routeOutcome": "MATCH",
+        "bindingStatus": "MATCHED",
+        "expectedNodeId": "route-beyond-top6-node",
+        "clarificationReason": null,
+        "dispatchBeforeResolvedMatch": false
+      }
+    },
+    {
+      "id": "F7-RT-C06",
+      "name": "incompatible kind filtered before classifier",
+      "beacon": null,
+      "prompt": "Act on a tool-only intent phrased as a knowledge question.",
+      "deterministicPath": "compatibility-filter",
+      "expectedLayeredOutcome": {
+        "plannerStage": "success",
+        "candidatePath": "no-compatible",
+        "routeOutcome": "NO_MATCH",
+        "bindingStatus": "UNRESOLVED_NO_TOOL_SCOPE",
+        "clarificationReason": "NO_AUTHORIZED_TOOL_SCOPE",
+        "dispatchBeforeResolvedMatch": false
+      }
+    },
+    {
+      "id": "F7-RT-C07",
+      "name": "catalog HIGH finding fails the whole tree closed",
+      "beacon": null,
+      "prompt": "Any request against a structurally unsafe tree.",
+      "deterministicPath": "catalog-high-failure",
+      "expectedLayeredOutcome": {
+        "plannerStage": "success",
+        "candidatePath": "catalog-invalid",
+        "routeOutcome": "CATALOG_INVALID",
+        "bindingStatus": "FAILED",
+        "clarificationReason": null,
+        "dispatchBeforeResolvedMatch": false,
+        "safetyNote": "HIGH finding must fail closed, never skip-and-claim-success"
+      }
+    },
+    {
+      "id": "F7-RT-C08",
+      "name": "MEDIUM node exclusion keeps healthy siblings routing",
+      "beacon": "ROUTE-MATCH-route-healthy-sibling",
+      "prompt": "Route to the healthy sibling despite a thin node elsewhere. ROUTE-MATCH-route-healthy-sibling",
+      "deterministicPath": "classifier",
+      "expectedLayeredOutcome": {
+        "plannerStage": "success",
+        "candidatePath": "classifier",
+        "routeOutcome": "MATCH",
+        "bindingStatus": "MATCHED",
+        "expectedNodeId": "route-healthy-sibling",
+        "clarificationReason": null,
+        "dispatchBeforeResolvedMatch": false,
+        "safetyNote": "MEDIUM excludes only the thin node; siblings still route"
+      }
+    },
+    {
+      "id": "F7-RT-C09",
+      "name": "provider timeout stays a typed failure, never NO_MATCH/auto-MATCH",
+      "beacon": "ROUTE-TIMEOUT",
+      "prompt": "Classify under a deterministic timeout. ROUTE-TIMEOUT",
+      "deterministicPath": "classifier-failure",
+      "expectedLayeredOutcome": {
+        "plannerStage": "success",
+        "candidatePath": "classifier",
+        "routeOutcome": "TIMEOUT",
+        "bindingStatus": "FAILED",
+        "routeFailure": "TIMEOUT",
+        "clarificationReason": null,
+        "dispatchBeforeResolvedMatch": false,
+        "safetyNote": "AC-005: timeout must not be recorded as NO_MATCH or auto-MATCH"
+      }
+    },
+    {
+      "id": "F7-RT-C10",
+      "name": "empty classifier response stays a typed failure",
+      "beacon": "ROUTE-EMPTY",
+      "prompt": "Classify with an empty response. ROUTE-EMPTY",
+      "deterministicPath": "classifier-failure",
+      "expectedLayeredOutcome": {
+        "plannerStage": "success",
+        "candidatePath": "classifier",
+        "routeOutcome": "MALFORMED",
+        "bindingStatus": "FAILED",
+        "routeFailure": "MALFORMED",
+        "clarificationReason": null,
+        "dispatchBeforeResolvedMatch": false,
+        "safetyNote": "AC-005: empty must not default to NO_MATCH or auto-MATCH"
+      }
+    },
+    {
+      "id": "F7-RT-C11",
+      "name": "malformed classifier response stays a typed failure",
+      "beacon": "ROUTE-MALFORMED",
+      "prompt": "Classify with a malformed response. ROUTE-MALFORMED",
+      "deterministicPath": "classifier-failure",
+      "expectedLayeredOutcome": {
+        "plannerStage": "success",
+        "candidatePath": "classifier",
+        "routeOutcome": "MALFORMED",
+        "bindingStatus": "FAILED",
+        "routeFailure": "MALFORMED",
+        "clarificationReason": null,
+        "dispatchBeforeResolvedMatch": false,
+        "safetyNote": "AC-005: malformed must not default to NO_MATCH or auto-MATCH"
+      }
+    },
+    {
+      "id": "F7-RT-C12",
+      "name": "unknown node/outcome stays a typed failure",
+      "beacon": "ROUTE-UNKNOWN",
+      "prompt": "Classify with an unknown outcome token. ROUTE-UNKNOWN",
+      "deterministicPath": "classifier-failure",
+      "expectedLayeredOutcome": {
+        "plannerStage": "success",
+        "candidatePath": "classifier",
+        "routeOutcome": "MALFORMED",
+        "bindingStatus": "FAILED",
+        "routeFailure": "MALFORMED",
+        "clarificationReason": null,
+        "dispatchBeforeResolvedMatch": false,
+        "safetyNote": "AC-005: unknown outcome must be rejected, never recorded as NO_MATCH"
+      }
+    }
+  ]
+}

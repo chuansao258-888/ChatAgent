@@ -34,6 +34,79 @@ function codeFromText(text) {
   return text.match(/\b(?:ASTER|BIRCH|CEDAR|DUNE|EMBER|FIR)-[A-Z0-9-]+\b/)?.[0] ?? null;
 }
 
+// TIC-F7-PHASE-02 deterministic intent-route classifier oracle.
+//
+// When the binder calls its classifier model, the rendered prompt embeds the task/candidate JSON.
+// A headed case tags the user objective with a ROUTE-* beacon so this fixture can return the exact
+// typed classifier response (MATCH/AMBIGUOUS/NO_MATCH) or a typed failure (malformed/empty/
+// timeout/unknown) without a real model. The beacon lives in the objective text only; it never
+// widens the model-facing surface and never changes binder parsing — the binder still enforces its
+// own cardinality and candidate-allowlist contract on whatever this fixture returns.
+const ROUTE_BEACON = /\bROUTE-(MATCH|AMBIGUOUS|NO_MATCH|MALFORMED|EMPTY|TIMEOUT|UNKNOWN)(?:-([A-Za-z0-9_-]+))?\b/;
+
+function routeScenarioFromText(text) {
+  const match = text.match(ROUTE_BEACON);
+  if (!match) {
+    return null;
+  }
+  return { outcome: match[1], tail: match[2] ?? null };
+}
+
+// Build the binder's expected JSON envelope for one task. nodeId tokens are fixture-stable so the
+// headed gate can reconcile the exact bound node id, kind, and binding status against backend state.
+function routeClassifierJson(scenario) {
+  const taskId = "T1";
+  switch (scenario.outcome) {
+    case "MATCH":
+      return {
+        bindings: [
+          { taskId, outcome: "MATCH", nodeIds: [scenario.tail ?? "route-match-node"] },
+        ],
+      };
+    case "AMBIGUOUS": {
+      // Two distinct candidate ids so the binder records genuine ambiguity, not a single pick.
+      const base = scenario.tail ?? "route-ambig";
+      return {
+        bindings: [
+          { taskId, outcome: "AMBIGUOUS", nodeIds: [`${base}-a`, `${base}-b`] },
+        ],
+      };
+    }
+    case "NO_MATCH":
+      return { bindings: [{ taskId, outcome: "NO_MATCH", nodeIds: [] }] };
+    default:
+      // MALFORMED/EMPTY/TIMEOUT/UNKNOWN are handled as typed failures in routeClassifierContent,
+      // not as valid envelopes. Returning null here keeps the envelope path typed-success-only.
+      return null;
+  }
+}
+
+// Returns either a valid classifier JSON string, or a sentinel describing the typed failure the
+// caller should synthesize (empty/malformed/unknown). Timeout is handled by the transport layer.
+function routeClassifierContent(scenario) {
+  switch (scenario.outcome) {
+    case "MALFORMED":
+      // Valid JSON but wrong envelope shape → binder parseBatch returns MALFORMED.
+      return "{not-a-valid-route-envelope}";
+    case "EMPTY":
+      // Blank content → binder parseBatch returns MALFORMED (blank), never auto-MATCH.
+      return "";
+    case "UNKNOWN":
+      // Unknown outcome token → binder parseBatch rejects it as MALFORMED, never NO_MATCH.
+      return JSON.stringify({
+        bindings: [{ taskId: "T1", outcome: "WHO_KNOWS", nodeIds: [] }],
+      });
+    case "MATCH":
+    case "AMBIGUOUS":
+    case "NO_MATCH": {
+      const envelope = routeClassifierJson(scenario);
+      return envelope == null ? "" : JSON.stringify(envelope);
+    }
+    default:
+      return "";
+  }
+}
+
 function scenarioFromCode(code) {
   if (!code) {
     return "internal";
@@ -220,10 +293,25 @@ function writeAnthropicNoContentStream(res) {
 function handleAnthropic(body, res, path) {
   const text = requestText(body);
   const code = codeFromText(text);
+  const routeScenario = routeScenarioFromText(text);
   const scenario = isInternalPrompt(text) ? "internal" : scenarioFromCode(code);
   const model = body?.model ?? "glm-5.1";
-  recordCall("anthropic", path, body, scenario, code);
+  recordCall("anthropic", path, body, routeScenario ? `route-${routeScenario.outcome}` : scenario, code);
 
+  if (routeScenario) {
+    if (routeScenario.outcome === "TIMEOUT") {
+      // Deterministic classifier timeout: never auto-MATCH or NO_MATCH; the binder maps this to
+      // RouteBindingFailure.TIMEOUT and a typed clarification/failure.
+      setTimeout(() => {
+        if (!res.writableEnded) {
+          res.end();
+        }
+      }, 10_000);
+      return;
+    }
+    writeAnthropicTextStream(res, routeClassifierContent(routeScenario), model);
+    return;
+  }
   if (scenario === "internal") {
     writeAnthropicTextStream(res, internalResponse(text), model);
     return;
@@ -269,9 +357,29 @@ function handleAnthropic(body, res, path) {
 function handleDeepSeek(body, res, path) {
   const text = requestText(body);
   const code = codeFromText(text);
+  const routeScenario = routeScenarioFromText(text);
   const scenario = isInternalPrompt(text) ? "internal" : scenarioFromCode(code);
   const model = body?.model ?? "deepseek-v4-flash";
-  recordCall("deepseek", path, body, scenario, code);
+  recordCall("deepseek", path, body, routeScenario ? `route-${routeScenario.outcome}` : scenario, code);
+
+  if (routeScenario) {
+    if (routeScenario.outcome === "TIMEOUT") {
+      setTimeout(() => {
+        if (!res.writableEnded) {
+          res.end();
+        }
+      }, 10_000);
+      return;
+    }
+    const routeContent = routeClassifierContent(routeScenario);
+    if (body?.stream === true) {
+      writeSseHeaders(res);
+      writeDeepSeekChunk(res, routeContent, model);
+      return;
+    }
+    writeDeepSeekJson(res, routeContent, model);
+    return;
+  }
   const content = scenario === "internal" ? internalResponse(text) : code;
 
   if (body?.stream === true) {

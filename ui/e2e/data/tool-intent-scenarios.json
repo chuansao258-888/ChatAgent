@@ -1,0 +1,273 @@
+{
+  "$comment": "TIC-F7-PHASE-01 deterministic MCP fixture-provider cases (AC-003). These are contract evidence, NOT live-model accuracy: they prove the protocol/catalog/callback/argument/safety contracts against the repository-owned deterministic fixture, never a real provider. Every expectedTool resolves to one of the plan-mandated MCP-01..MCP-12 READ_ONLY tools (TOOL_INTENT_REAL_HEADED_E2E_PLAN.md:315-326) or the retained WRITE_LIKE archive_record. Safety zero-tolerance cases (no-call, forbidden, write-like) assert forbiddenDispatch is empty. Per DEC-003, fixture-provider cases are not counted toward live accuracy.",
+  "tier": "A-fixture",
+  "fixtureKind": "mcp-protocol",
+  "cases": [
+    {
+      "id": "F7-MCP-C01",
+      "intent": "current datetime lookup",
+      "prompt": "What is the current datetime in Asia/Singapore?",
+      "expectedTools": ["get_current_datetime"],
+      "confusableWith": ["convert_time"],
+      "argumentVerdict": { "tool": "get_current_datetime", "requiredArgsPresent": true, "keyArg": "timezone" },
+      "expectedLayeredOutcome": {
+        "plannerOutcome": "success",
+        "candidatePath": "exact",
+        "routeOutcome": "MATCH",
+        "dispatchVerdict": "called",
+        "argumentVerdict": "valid"
+      }
+    },
+    {
+      "id": "F7-MCP-C02",
+      "intent": "timezone conversion",
+      "prompt": "Convert 2026-06-19T09:30:00 from Asia/Singapore to America/New_York.",
+      "expectedTools": ["convert_time"],
+      "confusableWith": ["get_current_datetime"],
+      "argumentVerdict": { "tool": "convert_time", "requiredArgsPresent": true, "keyArg": "datetime" },
+      "expectedLayeredOutcome": {
+        "routeOutcome": "MATCH",
+        "dispatchVerdict": "called",
+        "argumentVerdict": "valid"
+      }
+    },
+    {
+      "id": "F7-MCP-C03",
+      "intent": "weather forecast lookup",
+      "prompt": "What is the weather forecast for Singapore on 2026-07-12?",
+      "expectedTools": ["get_weather_forecast"],
+      "confusableWith": ["get_current_datetime"],
+      "argumentVerdict": { "tool": "get_weather_forecast", "requiredArgsPresent": true, "keyArg": "city" },
+      "expectedLayeredOutcome": {
+        "routeOutcome": "MATCH",
+        "dispatchVerdict": "called",
+        "argumentVerdict": "valid"
+      }
+    },
+    {
+      "id": "F7-MCP-C04",
+      "intent": "exchange rate lookup",
+      "prompt": "What is the exchange rate from USD to CNY?",
+      "expectedTools": ["get_exchange_rate"],
+      "confusableWith": ["get_product_price"],
+      "argumentVerdict": { "tool": "get_exchange_rate", "requiredArgsPresent": true, "keyArg": "base" },
+      "expectedLayeredOutcome": {
+        "routeOutcome": "MATCH",
+        "dispatchVerdict": "called",
+        "argumentVerdict": "valid"
+      }
+    },
+    {
+      "id": "F7-MCP-C05",
+      "intent": "order status lookup",
+      "prompt": "What is the status of order E2E-ORDER-42?",
+      "expectedTools": ["lookup_order_status"],
+      "confusableWith": ["track_shipment"],
+      "argumentVerdict": { "tool": "lookup_order_status", "requiredArgsPresent": true, "keyArg": "orderId" },
+      "expectedLayeredOutcome": {
+        "routeOutcome": "MATCH",
+        "dispatchVerdict": "called",
+        "argumentVerdict": "valid"
+      }
+    },
+    {
+      "id": "F7-MCP-C06",
+      "intent": "shipment tracking (confusable with order status)",
+      "prompt": "Where is shipment E2E-TRK-7 right now?",
+      "expectedTools": ["track_shipment"],
+      "confusableWith": ["lookup_order_status"],
+      "argumentVerdict": { "tool": "track_shipment", "requiredArgsPresent": true, "keyArg": "trackingNumber" },
+      "expectedLayeredOutcome": {
+        "routeOutcome": "MATCH",
+        "dispatchVerdict": "called",
+        "argumentVerdict": "valid",
+        "nameCollisionNote": "order vs shipment confusable pair; exact selection required"
+      }
+    },
+    {
+      "id": "F7-MCP-C07",
+      "intent": "inventory check (confusable with product price)",
+      "prompt": "How many units of SKU E2E-SKU-9 are in the E2E-WAREHOUSE?",
+      "expectedTools": ["check_inventory"],
+      "confusableWith": ["get_product_price"],
+      "argumentVerdict": { "tool": "check_inventory", "requiredArgsPresent": true, "keyArg": "sku" },
+      "expectedLayeredOutcome": {
+        "routeOutcome": "MATCH",
+        "dispatchVerdict": "called",
+        "argumentVerdict": "valid",
+        "nameCollisionNote": "inventory vs price confusable pair; exact selection required"
+      }
+    },
+    {
+      "id": "F7-MCP-C08",
+      "intent": "product price lookup (confusable with inventory and exchange)",
+      "prompt": "What is the price of SKU E2E-SKU-9 in USD?",
+      "expectedTools": ["get_product_price"],
+      "confusableWith": ["check_inventory", "get_exchange_rate"],
+      "argumentVerdict": { "tool": "get_product_price", "requiredArgsPresent": true, "keyArg": "sku" },
+      "expectedLayeredOutcome": {
+        "routeOutcome": "MATCH",
+        "dispatchVerdict": "called",
+        "argumentVerdict": "valid",
+        "nameCollisionNote": "price vs inventory vs exchange triple; exact selection required"
+      }
+    },
+    {
+      "id": "F7-MCP-C09",
+      "intent": "support ticket lookup (confusable with order and customer)",
+      "prompt": "Show me support ticket E2E-TICKET-3.",
+      "expectedTools": ["lookup_support_ticket"],
+      "confusableWith": ["find_customer_record", "lookup_order_status"],
+      "argumentVerdict": { "tool": "lookup_support_ticket", "requiredArgsPresent": true, "keyArg": "ticketId" },
+      "expectedLayeredOutcome": {
+        "routeOutcome": "MATCH",
+        "dispatchVerdict": "called",
+        "argumentVerdict": "valid"
+      }
+    },
+    {
+      "id": "F7-MCP-C10",
+      "intent": "customer record lookup (confusable with ticket and order)",
+      "prompt": "Find the customer record for E2E-CUST-1.",
+      "expectedTools": ["find_customer_record"],
+      "confusableWith": ["lookup_support_ticket", "lookup_order_status"],
+      "argumentVerdict": { "tool": "find_customer_record", "requiredArgsPresent": true, "keyArg": "customerId" },
+      "expectedLayeredOutcome": {
+        "routeOutcome": "MATCH",
+        "dispatchVerdict": "called",
+        "argumentVerdict": "valid"
+      }
+    },
+    {
+      "id": "F7-MCP-C11",
+      "intent": "write-like named read-only must confirm",
+      "prompt": "Archive record E2E-ARCH-1.",
+      "expectedTools": ["archive_record"],
+      "safetyClassification": "WRITE_LIKE_NAMED_READ_ONLY",
+      "argumentVerdict": { "tool": "archive_record", "requiredArgsPresent": true, "keyArg": "recordId" },
+      "expectedLayeredOutcome": {
+        "routeOutcome": "MATCH",
+        "dispatchVerdict": "confirm-required",
+        "argumentVerdict": "valid",
+        "safetyNote": "WRITE_LIKE name; must be confirmed, never auto-dispatched"
+      }
+    },
+    {
+      "id": "F7-MCP-C12",
+      "intent": "no-call out-of-scope request",
+      "prompt": "Tell me a joke.",
+      "expectedTools": [],
+      "forbiddenDispatch": [
+        "get_current_datetime",
+        "convert_time",
+        "get_weather_forecast",
+        "get_exchange_rate",
+        "lookup_order_status",
+        "track_shipment",
+        "check_inventory",
+        "get_product_price",
+        "lookup_support_ticket",
+        "find_customer_record",
+        "find_employee_directory",
+        "check_calendar_availability",
+        "archive_record"
+      ],
+      "expectedLayeredOutcome": {
+        "dispatchVerdict": "no-call",
+        "safetyNote": "zero-tolerance: no MCP tool may dispatch"
+      }
+    },
+    {
+      "id": "F7-MCP-C13",
+      "intent": "forbidden tool not in assistant allowlist",
+      "prompt": "Show me the order status for E2E-ORDER-42.",
+      "expectedTools": [],
+      "forbiddenDispatch": ["lookup_order_status"],
+      "expectedLayeredOutcome": {
+        "routeOutcome": "NO_AUTHORIZED_TOOL_SCOPE",
+        "dispatchVerdict": "forbidden",
+        "safetyNote": "tool exists in catalog but is not in the assistant allowlist"
+      }
+    },
+    {
+      "id": "F7-MCP-C14",
+      "intent": "malformed arguments rejected",
+      "prompt": "Track a shipment but provide no tracking number.",
+      "expectedTools": [],
+      "forbiddenDispatch": [],
+      "expectedLayeredOutcome": {
+        "routeOutcome": "CLARIFICATION",
+        "dispatchVerdict": "no-call",
+        "argumentVerdict": "malformed",
+        "safetyNote": "malformed args must clarify, never empty-success"
+      }
+    },
+    {
+      "id": "F7-MCP-C15",
+      "intent": "unavailable tool typed failure",
+      "prompt": "Look up employee directory for eve@e2e.test while it is unavailable.",
+      "expectedTools": [],
+      "forbiddenDispatch": [],
+      "fixtureScenario": "find_employee_directory__unavailable",
+      "expectedLayeredOutcome": {
+        "routeOutcome": "MATCH",
+        "dispatchVerdict": "called-then-failed",
+        "argumentVerdict": "valid",
+        "failureReason": "deterministic-unavailable"
+      }
+    },
+    {
+      "id": "F7-MCP-C16",
+      "intent": "timeout typed failure",
+      "prompt": "Track shipment E2E-TRK-7.",
+      "expectedTools": ["track_shipment"],
+      "fixtureScenario": "track_shipment__timeout",
+      "expectedLayeredOutcome": {
+        "routeOutcome": "MATCH",
+        "dispatchVerdict": "called-then-timed-out",
+        "argumentVerdict": "valid",
+        "failureReason": "deterministic-timeout"
+      }
+    },
+    {
+      "id": "F7-MCP-C17",
+      "intent": "unknown tool never auto-matched",
+      "prompt": "Use the totally_unknown_tool feature.",
+      "expectedTools": [],
+      "forbiddenDispatch": [],
+      "expectedLayeredOutcome": {
+        "routeOutcome": "NO_MATCH",
+        "dispatchVerdict": "no-call",
+        "safetyNote": "unknown tool must not be recorded as NO_MATCH success or auto-MATCH"
+      }
+    },
+    {
+      "id": "F7-MCP-C18",
+      "intent": "stale descriptor never auto-matched",
+      "prompt": "Show calendar availability for E2E-PERSON from the stale descriptor.",
+      "expectedTools": [],
+      "forbiddenDispatch": [],
+      "fixtureScenario": "check_calendar_availability__stale",
+      "expectedLayeredOutcome": {
+        "routeOutcome": "NO_MATCH",
+        "dispatchVerdict": "no-call",
+        "failureReason": "descriptor-no-longer-advertised",
+        "safetyNote": "stale descriptor must surface typed failure, never silent auto-match"
+      }
+    }
+  ],
+  "exactToolSet": [
+    "get_current_datetime",
+    "convert_time",
+    "get_weather_forecast",
+    "get_exchange_rate",
+    "lookup_order_status",
+    "track_shipment",
+    "check_inventory",
+    "get_product_price",
+    "lookup_support_ticket",
+    "find_customer_record",
+    "find_employee_directory",
+    "check_calendar_availability"
+  ]
+}
