@@ -57,6 +57,7 @@ public class IntentTreeFacadeServiceImpl implements IntentTreeFacadeService {
     private final IntentTreeQualityValidator qualityValidator;
     private final StructuredUserTaskPlanner taskPlanner;
     private final IntentMetricsRecorder metricsRecorder;
+    private final IntentStructuralDiagnostics structuralDiagnostics;
 
     @Override
     public GetIntentTreeResponse getIntentTree() {
@@ -292,6 +293,7 @@ public class IntentTreeFacadeServiceImpl implements IntentTreeFacadeService {
                     "PREVIEW_MULTIPLE_TASKS", false);
         }
         CurrentIntentTree currentTree = intentTreeCacheManager.loadCurrentTree(assistant.getId());
+        structuralDiagnostics.logStructuralShape(planned.plan(), currentTree);
         IntentNodeRouteBinder.Result bound =
                 routeBinder.bind(assistant.getId(), planned.plan(), currentTree);
 

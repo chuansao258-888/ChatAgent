@@ -112,7 +112,7 @@ class IntentRouteAmbiguityChainTest {
                 mock(RouteChoiceReplyInterpreter.class), mock(TaskClarificationControlInterpreter.class),
                 approvalStore, mock(ToolApprovalReplyInterpreter.class), null,
                 new AgentRunPolicyProperties(),
-                new WebSearchProperties(), new ObjectMapper());
+                new WebSearchProperties(), new ObjectMapper(), new IntentStructuralDiagnostics());
 
         TurnPreparationResult result = service.prepare("agent", "session-1", "how do I handle this request");
 

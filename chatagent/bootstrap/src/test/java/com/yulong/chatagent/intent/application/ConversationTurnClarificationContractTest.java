@@ -45,7 +45,8 @@ class ConversationTurnClarificationContractTest {
                 new TurnExecutionContractBuilder(), mock(IntentTreeCacheManager.class), store,
                 coordinator, routeInterpreter, control, mock(PendingToolApprovalStore.class),
                 mock(ToolApprovalReplyInterpreter.class), mock(SystemIntentResponseRenderer.class),
-                new AgentRunPolicyProperties(), new WebSearchProperties(), new ObjectMapper());
+                new AgentRunPolicyProperties(), new WebSearchProperties(), new ObjectMapper(),
+                new IntentStructuralDiagnostics());
     }
 
     @Test

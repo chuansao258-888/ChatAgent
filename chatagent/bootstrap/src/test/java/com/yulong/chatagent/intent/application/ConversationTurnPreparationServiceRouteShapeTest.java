@@ -43,7 +43,8 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * IRN-PHASE-01 turn structural diagnostic in {@link ConversationTurnPreparationService}.
+ * Turn structural diagnostic delegated by {@link ConversationTurnPreparationService} to the shared
+ * {@link IntentStructuralDiagnostics} owner.
  *
  * <p>The service emits one fixed DEBUG planner/tree shape after a successful plan and before route
  * binding, plus one fixed DEBUG final-turn branch from the closed vocabulary
@@ -66,21 +67,26 @@ class ConversationTurnPreparationServiceRouteShapeTest {
 
     private ListAppender<ILoggingEvent> appender;
     private Logger logger;
+    private Logger turnLogger;
 
     @BeforeEach
     void attachAppender() {
-        logger = (Logger) LoggerFactory.getLogger(ConversationTurnPreparationService.class);
+        logger = (Logger) LoggerFactory.getLogger(IntentStructuralDiagnostics.class);
+        turnLogger = (Logger) LoggerFactory.getLogger(ConversationTurnPreparationService.class);
         appender = new ListAppender<>();
         appender.start();
         logger.addAppender(appender);
+        turnLogger.addAppender(appender);
         // Default to DEBUG so diagnostic-emitting tests can capture the structural shape and final
         // branch; the single DEBUG-off behavior-equivalence test lowers the level itself.
         logger.setLevel(Level.DEBUG);
+        turnLogger.setLevel(Level.DEBUG);
     }
 
     @AfterEach
     void detachAppender() {
         logger.detachAppender(appender);
+        turnLogger.detachAppender(appender);
     }
 
     /**
@@ -363,7 +369,7 @@ class ConversationTurnPreparationServiceRouteShapeTest {
                 mock(RouteChoiceReplyInterpreter.class), mock(TaskClarificationControlInterpreter.class),
                 mock(PendingToolApprovalStore.class), mock(ToolApprovalReplyInterpreter.class),
                 mock(SystemIntentResponseRenderer.class), new AgentRunPolicyProperties(),
-                new WebSearchProperties(), new ObjectMapper());
+                new WebSearchProperties(), new ObjectMapper(), new IntentStructuralDiagnostics());
     }
 
     private IntentNodeDTO leaf(String id, String name) {
@@ -376,5 +382,6 @@ class ConversationTurnPreparationServiceRouteShapeTest {
 
     private void setDebug(boolean enabled) {
         logger.setLevel(enabled ? Level.DEBUG : Level.INFO);
+        turnLogger.setLevel(enabled ? Level.DEBUG : Level.INFO);
     }
 }

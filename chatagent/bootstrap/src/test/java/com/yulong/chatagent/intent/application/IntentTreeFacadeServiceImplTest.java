@@ -45,6 +45,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -80,6 +81,9 @@ class IntentTreeFacadeServiceImplTest {
     @Mock
     private IntentMetricsRecorder metricsRecorder;
 
+    @Mock
+    private IntentStructuralDiagnostics structuralDiagnostics;
+
     private IntentTreeFacadeServiceImpl facadeService;
 
     @BeforeEach
@@ -93,7 +97,8 @@ class IntentTreeFacadeServiceImplTest {
                 routeBinder,
                 qualityValidator,
                 taskPlanner,
-                metricsRecorder
+                metricsRecorder,
+                structuralDiagnostics
         );
     }
 
@@ -306,6 +311,11 @@ class IntentTreeFacadeServiceImplTest {
         assertThat(response.getNodeId()).isEqualTo("topic-1");
         assertThat(response.getReasonCode()).isEqualTo("MATCHED_INTENT_NODE");
         assertThat(response.isTreeRoutable()).isTrue();
+        var ordered = inOrder(intentTreeCacheManager, structuralDiagnostics, routeBinder);
+        ordered.verify(intentTreeCacheManager).loadCurrentTree(ASSISTANT_ID);
+        ordered.verify(structuralDiagnostics).logStructuralShape(any(), any());
+        ordered.verify(routeBinder).bind(anyString(), any(), any());
+        verify(structuralDiagnostics).logStructuralShape(any(), any());
         // Read-only contract: no node write, no cache eviction, no knowledge-base write.
         verify(intentNodeRepository, never()).save(any());
         verify(intentTreeCacheManager, never()).evictCurrentTree(anyString());

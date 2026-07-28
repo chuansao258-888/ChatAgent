@@ -65,7 +65,8 @@ class IntentTreeAdminQualityGateTest {
         facadeService = new IntentTreeFacadeServiceImpl(
                 assistantService, intentNodeRepository, intentKnowledgeBaseRepository,
                 knowledgeBaseRepository, intentTreeCacheManager, mock(IntentNodeRouteBinder.class),
-                realValidator, mock(StructuredUserTaskPlanner.class), mock(IntentMetricsRecorder.class));
+                realValidator, mock(StructuredUserTaskPlanner.class), mock(IntentMetricsRecorder.class),
+                mock(IntentStructuralDiagnostics.class));
     }
 
     @Test

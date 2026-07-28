@@ -106,7 +106,7 @@ class ConversationTurnPreparationServiceLogTest {
                 mock(RouteChoiceReplyInterpreter.class), mock(TaskClarificationControlInterpreter.class),
                 approvalStore, mock(ToolApprovalReplyInterpreter.class), null,
                 new AgentRunPolicyProperties(),
-                new WebSearchProperties(), new ObjectMapper());
+                new WebSearchProperties(), new ObjectMapper(), new IntentStructuralDiagnostics());
 
         TurnPreparationResult result = service.prepare(
                 "agent-1", "session-1",

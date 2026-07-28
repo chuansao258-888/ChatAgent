@@ -32,7 +32,7 @@ class PendingApprovalContinuationTest {
         ConversationTurnPreparationService service = new ConversationTurnPreparationService(
                 null, null, null, null, null, null, null, null, null,
                 null, null, null, new AgentRunPolicyProperties(),
-                new WebSearchProperties(), mapper);
+                new WebSearchProperties(), mapper, new IntentStructuralDiagnostics());
         TurnExecutionContract continuation = ContractTestSupport.contract("approved action");
         AgentRunBudget budget = new AgentRunBudget(
                 new AgentRunPolicy(4, 2, 3, 4, 5, 60_000), System.nanoTime());
@@ -87,7 +87,7 @@ class PendingApprovalContinuationTest {
         ConversationTurnPreparationService service = new ConversationTurnPreparationService(
                 null, null, null, null, null, null, null, null, null,
                 null, null, null, new AgentRunPolicyProperties(), web,
-                new ObjectMapper());
+                new ObjectMapper(), new IntentStructuralDiagnostics());
         TurnTask task = new TurnTask(
                 "T1", "web", TaskOperation.QA, TaskExecutionKind.ANSWER, null,
                 List.of(
