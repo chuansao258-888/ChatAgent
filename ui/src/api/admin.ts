@@ -159,7 +159,9 @@ export async function setAssistantKnowledgeBases(
 }
 
 export async function getOptionalTools(): Promise<GetOptionalToolsResponse> {
-  const tools = await get<GetOptionalToolsResponse["tools"]>("/tools");
+  const tools = await get<GetOptionalToolsResponse["tools"]>(
+    "/admin/assistant/tool-capabilities",
+  );
   return { tools };
 }
 

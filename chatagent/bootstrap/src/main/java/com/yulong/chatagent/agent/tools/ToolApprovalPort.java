@@ -9,7 +9,7 @@ import com.yulong.chatagent.agent.runtime.contract.TurnExecutionContract;
  * <p>
  * 它在 coordinator 与现有 ACTION_CONFIRMATION pending-resolution flow 之间建立唯一边界。
  * coordinator 把一个非只读/未知提案 stage 成一条 {@link ToolApprovalChallenge}，并停止本轮；
- * 下一轮用户回复由 {@link com.yulong.chatagent.intent.application.ClarificationResolver} 解析，
+ * 下一轮用户回复由 {@link com.yulong.chatagent.intent.application.ToolApprovalReplyInterpreter} 解析，
  * 接受后的精确 name + canonical argument hash 通过本端口回放校验后才派发一次。
  * <p>
  * 实现隐藏 pending store、canonicalization 与安全预览的细节。pending canonical 参数有界

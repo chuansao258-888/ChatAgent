@@ -96,9 +96,10 @@ public class TurnBasedContextExtractor {
             if (message.getSeqNo() != null) {
                 endSeqNo = Math.max(endSeqNo, message.getSeqNo());
             }
-            if (message.getRole() == ChatMessageDTO.RoleType.USER && StringUtils.hasText(message.getContent())) {
+            if (message.getRole() == ChatMessageDTO.RoleType.USER
+                    && StringUtils.hasText(semanticUserContent(message))) {
                 // 用户消息全部保留，它们是 L2 摘要的重要原始语义来源。
-                userMessages.add(message.getContent().trim());
+                userMessages.add(semanticUserContent(message).trim());
                 continue;
             }
             if (message.getRole() == ChatMessageDTO.RoleType.ASSISTANT
@@ -111,6 +112,15 @@ public class TurnBasedContextExtractor {
         }
 
         return new AtomicConversationTurn(turnId, startSeqNo, endSeqNo, List.copyOf(userMessages), assistantConclusion);
+    }
+
+    private String semanticUserContent(ChatMessageDTO message) {
+        if (!message.isTaskClarificationProtocolMessage()) {
+            return message.getContent();
+        }
+        ChatMessageDTO.TaskClarificationMetadata clarification =
+                message.getMetadata().getTaskClarification();
+        return clarification.effectiveRequest();
     }
 
     private boolean hasToolCalls(ChatMessageDTO message) {

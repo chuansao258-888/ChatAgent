@@ -621,6 +621,73 @@ export async function cleanupGeneratedIntentArtifacts(
   });
 }
 
+/**
+ * Corrupts one run-owned intent node for a deterministic quality-gate case.
+ * The prefix guard prevents a headed test from touching user-owned catalog data.
+ */
+export async function setGeneratedIntentNodeParent(
+  nodeId: string,
+  generatedNamePrefix: string,
+  parentId: string,
+): Promise<void> {
+  if (!generatedNamePrefix.startsWith("E2E F7 Route ")) {
+    throw new Error("Intent quality fixture mutation requires the E2E F7 Route prefix.");
+  }
+  await withDbClient("mutate generated intent parent fixture", async (client) => {
+    const result = await client.query(
+      `UPDATE intent_node
+          SET parent_id = CAST($3 AS uuid),
+              updated_at = NOW()
+        WHERE id = CAST($1 AS uuid)
+          AND name LIKE $2`,
+      [nodeId, `${generatedNamePrefix}%`, parentId],
+    );
+    if (result.rowCount !== 1) throw new Error("Generated intent node was not found for mutation.");
+  });
+}
+
+export async function setGeneratedIntentNodeExamples(
+  nodeId: string,
+  generatedNamePrefix: string,
+  examples: string[],
+): Promise<void> {
+  if (!generatedNamePrefix.startsWith("E2E F7 Route ")) {
+    throw new Error("Intent quality fixture mutation requires the E2E F7 Route prefix.");
+  }
+  await withDbClient("mutate generated intent examples fixture", async (client) => {
+    const result = await client.query(
+      `UPDATE intent_node
+          SET examples = $3::jsonb,
+              updated_at = NOW()
+        WHERE id = CAST($1 AS uuid)
+          AND name LIKE $2`,
+      [nodeId, `${generatedNamePrefix}%`, JSON.stringify(examples)],
+    );
+    if (result.rowCount !== 1) throw new Error("Generated intent node was not found for mutation.");
+  });
+}
+
+export async function setGeneratedIntentNodesEnabled(
+  assistantId: string,
+  generatedNamePrefix: string,
+  enabled: boolean,
+): Promise<number> {
+  if (!generatedNamePrefix.startsWith("E2E F7 Route ")) {
+    throw new Error("Intent enablement fixture mutation requires the E2E F7 Route prefix.");
+  }
+  return withDbClient("mutate generated intent enabled fixture", async (client) => {
+    const result = await client.query(
+      `UPDATE intent_node
+          SET enabled = $2,
+              updated_at = NOW()
+        WHERE name LIKE $1
+          AND agent_id = CAST($3 AS uuid)`,
+      [`${generatedNamePrefix}%`, enabled, assistantId],
+    );
+    return result.rowCount ?? 0;
+  });
+}
+
 export async function waitForToolCallEvidence(
   sessionId: string,
   turnId: string,

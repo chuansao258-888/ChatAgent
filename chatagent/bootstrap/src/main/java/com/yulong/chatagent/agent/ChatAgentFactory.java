@@ -43,14 +43,14 @@ public class ChatAgentFactory {
                             String chatSessionId,
                             String turnId,
                             String userId,
-                            String currentUserInput,
                             TurnExecutionContract executionContract) {
         if (executionContract == null
                 || !TurnExecutionContract.VERSION.equals(executionContract.version())) {
             throw new TurnContractEnforcementException("ReAct requires a v2 turn execution contract");
         }
+        String effectiveUserInput = executionContract.effectiveRequest();
         AgentRuntimeContext context = contextLoader.load(
-                agentId, chatSessionId, currentUserInput, executionContract);
+                agentId, chatSessionId, effectiveUserInput, executionContract);
         if (!Objects.equals(executionContract, context.executionContract())) {
             throw new TurnContractEnforcementException(
                     "Runtime context loader did not preserve the v2 turn contract");
@@ -61,6 +61,6 @@ public class ChatAgentFactory {
                 context.toolCallbacks(), context.sessionFileSummary(), context.sessionSummary(),
                 context.relevantLongTermMemories(), userId, turnId, chatSessionId,
                 messageBridge, policyProperties, context.executionContract(),
-                approvalPort, ledgerPort, currentUserInput);
+                approvalPort, ledgerPort, effectiveUserInput);
     }
 }

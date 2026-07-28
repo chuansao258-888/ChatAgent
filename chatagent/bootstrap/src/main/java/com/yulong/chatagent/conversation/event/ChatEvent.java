@@ -16,6 +16,8 @@ public class ChatEvent {
     private int recentHistorySize;
     private String userId;
     private TurnExecutionContract executionContract;
+    /** Outbox-only stable identity; omitted from the v2 MQ payload. */
+    private String dispatchIdempotencyKey;
 
     public ChatEvent(String agentId,
                      String sessionId,
@@ -35,5 +37,20 @@ public class ChatEvent {
         this.recentHistorySize = recentHistorySize;
         this.userId = userId;
         this.executionContract = executionContract;
+    }
+
+    public ChatEvent(String agentId,
+                     String sessionId,
+                     String turnId,
+                     Long turnSeq,
+                     String chatMessageId,
+                     String userInput,
+                     int recentHistorySize,
+                     String userId,
+                     TurnExecutionContract executionContract,
+                     String dispatchIdempotencyKey) {
+        this(agentId, sessionId, turnId, turnSeq, chatMessageId, userInput,
+                recentHistorySize, userId, executionContract);
+        this.dispatchIdempotencyKey = dispatchIdempotencyKey;
     }
 }

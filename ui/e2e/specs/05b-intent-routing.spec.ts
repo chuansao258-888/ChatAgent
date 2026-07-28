@@ -16,9 +16,24 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { request as playwrightRequest } from "@playwright/test";
 import { expect, test } from "../fixtures";
-import { normalStorageStatePath } from "../helpers/env";
-import type { RouteIntentScenarioPack } from "../helpers/toolIntentReport";
+import { deleteApi, patchApi, postApi } from "../helpers/api";
+import { loginThroughUi, loginUser } from "../helpers/auth";
+import { startChatAndWaitForAssistant } from "../helpers/chat";
+import {
+  readToolCallEvidence,
+  setGeneratedIntentNodeParent,
+  setGeneratedIntentNodeExamples,
+  setGeneratedIntentNodesEnabled,
+  waitForTurnCompletion,
+} from "../helpers/db";
+import { apiBaseUrl, normalStorageStatePath } from "../helpers/env";
+import { readE2eUsers } from "../helpers/testUsers";
+import {
+  reportRouteLayeredCase,
+  type RouteIntentScenarioPack,
+} from "../helpers/toolIntentReport";
 
 // Read a JSON data file synchronously. Avoids the Node-version-specific dynamic JSON import
 // attribute so the static pack guards run identically across runtimes.
@@ -33,6 +48,7 @@ const ROUTING_FIXTURE_STATE_URL = `${ROUTING_FIXTURE_BASE_URL}/__routing-fixture
 const ROUTING_FIXTURE_RESET_URL = `${ROUTING_FIXTURE_BASE_URL}/__routing-fixture/reset`;
 const ROUTING_FIXTURE_HEALTH_URL = `${ROUTING_FIXTURE_BASE_URL}/__routing-fixture/health`;
 const INTENT_ROUTING_TIMEOUT_MS = 180_000;
+const SYSTEM_ASSISTANT_ID = "3f9f84f7-2df0-4a5f-9c85-9f2d9b7aaf10";
 
 interface RoutingFixtureCall {
   provider: string;
@@ -48,6 +64,9 @@ interface RoutingFixtureCall {
 interface RoutingFixtureState {
   calls: RoutingFixtureCall[];
 }
+
+interface CreateIntentNodeResponse { nodeId: string }
+interface RoutePreviewResponse { status: string; nodeId?: string | null; reasonCode?: string | null; treeRoutable: boolean }
 
 async function requireRoutingFixture() {
   const response = await fetch(ROUTING_FIXTURE_HEALTH_URL);
@@ -71,7 +90,30 @@ function routeScenarioCalls(state: RoutingFixtureState): string[] {
   return state.calls.filter((call) => call.scenario.startsWith("route-")).map((call) => call.scenario);
 }
 
+function observedRouteOutcome(preview: RoutePreviewResponse): string {
+  if (preview.status === "MATCHED") return "MATCH";
+  if (preview.status === "AMBIGUOUS") return "AMBIGUOUS";
+  if (preview.status === "UNMATCHED" || preview.status.startsWith("UNRESOLVED")) return "NO_MATCH";
+  if (preview.reasonCode === "FAILED_CATALOG_INVALID") return "CATALOG_INVALID";
+  if (preview.reasonCode === "ROUTE_BINDING_TIMEOUT") return "TIMEOUT";
+  return "MALFORMED";
+}
+
+function observedCandidatePath(preview: RoutePreviewResponse, routeCalls: string[]): string {
+  if (preview.reasonCode === "FAILED_CATALOG_INVALID") return "catalog-invalid";
+  if (routeCalls.length > 0) return "classifier";
+  if (preview.status === "MATCHED") return "exact";
+  return "no-compatible";
+}
+
+function observedRouteFailure(preview: RoutePreviewResponse): string | undefined {
+  if (preview.reasonCode === "ROUTE_BINDING_TIMEOUT") return "TIMEOUT";
+  if (preview.reasonCode === "ROUTE_BINDING_MALFORMED") return "MALFORMED";
+  return undefined;
+}
+
 test.describe("@intent-routing deterministic typed contract gate", () => {
+  test.describe.configure({ timeout: 480_000 });
   test.use({ storageState: normalStorageStatePath });
   test.setTimeout(INTENT_ROUTING_TIMEOUT_MS);
 
@@ -130,22 +172,183 @@ test.describe("@intent-routing deterministic typed contract gate", () => {
   // with backend route state and no premature tool dispatch") claimed behavior this body does not
   // exercise — it sends no turn, so the routing fixture reports {"calls":[]} even when it passes.
   // The actual reconcile driver is TIC-F7-AC-014, owned by TIC-PHASE-06A.
-  test("holds the routing fixture prerequisite, reset contract, and state shape", async () => {
+  test("executes and reconciles all twelve deterministic route cases", async ({ page }, testInfo) => {
+    test.setTimeout(900_000);
     await requireRoutingFixture();
     await resetRoutingFixture();
+    const users = await readE2eUsers();
+    const admin = await playwrightRequest.newContext({ baseURL: apiBaseUrl });
+    const createdNodeIds: string[] = [];
     try {
-      // Scope of this test (deliberately narrow): the fixture is reachable, reset works, and the
-      // state endpoint returns the expected shape. It sends no turn and reaches no binder.
-      // The reconcile driver — send the ROUTE-* beacon objective, await the turn, read backend
-      // route/binding state, reconcile against a NON-EMPTY fixture call log, and fold via
-      // reportRouteLayeredCase — is TIC-F7-AC-014, owned by TIC-PHASE-06A.
-      const state = await readRoutingFixtureState();
-      expect(Array.isArray(state.calls)).toBe(true);
-      await test.info().attach("intent-routing-fixture-state", {
-        body: JSON.stringify({ callCount: state.calls.length, routeScenarios: routeScenarioCalls(state) }, null, 2),
+      const auth = await loginUser(admin, users.admin);
+      const createNode = async (body: Record<string, unknown>) => {
+        const result = await postApi<CreateIntentNodeResponse>(
+          admin, "/api/admin/assistant/intent-tree/nodes", body, auth.accessToken,
+        );
+        createdNodeIds.push(result.nodeId);
+        return result.nodeId;
+      };
+      const deleteNode = async (nodeId: string) => {
+        await deleteApi(admin, `/api/admin/assistant/intent-tree/nodes/${nodeId}`, auth.accessToken);
+        const index = createdNodeIds.indexOf(nodeId);
+        if (index >= 0) createdNodeIds.splice(index, 1);
+      };
+      const rootId = await createNode({
+        nodeLevel: "DOMAIN", name: "E2E F7 Route Domain", description: "Tier A route domain.",
+        examples: ["tier a route domain", "tier a semantic routing domain"],
+        enabled: true, sortOrder: 9800,
+      });
+      const categoryId = await createNode({
+        parentId: rootId, nodeLevel: "CATEGORY", name: "E2E F7 Route Category",
+        description: "Tier A route category.",
+        examples: ["tier a route category", "tier a semantic routing category"],
+        enabled: true, sortOrder: 0,
+      });
+      const exactNodeId = await createNode({
+        parentId: categoryId, nodeLevel: "TOPIC", name: "E2E F7 Route Annual Leave",
+        description: "Exact reviewed-example route.",
+        examples: ["Annual Leave", "Explain annual leave."], intentKind: "SYSTEM",
+        systemPromptOverride: "TIER-A-ROUTE-EXACT", enabled: true, sortOrder: 0,
+      });
+      const semanticNodeId = await createNode({
+        parentId: categoryId, nodeLevel: "TOPIC", name: "E2E F7 Route route-semantic-node",
+        description: "Routes paid-time-off semantic questions.",
+        examples: ["Explain the leave allowance.", "Show the vacation policy."],
+        negativeExamples: ["Track a shipment."], intentKind: "SYSTEM",
+        systemPromptOverride: "TIER-A-ROUTE-MATCH", enabled: true, sortOrder: 0,
+      });
+      await createNode({
+        parentId: categoryId, nodeLevel: "TOPIC", name: "E2E F7 Route route-ambig-a",
+        description: "First deterministic ambiguous route.",
+        examples: ["First ambiguous status", "Status route alpha"], intentKind: "SYSTEM",
+        systemPromptOverride: "TIER-A-AMBIG-A", enabled: true, sortOrder: 2,
+      });
+      await createNode({
+        parentId: categoryId, nodeLevel: "TOPIC", name: "E2E F7 Route route-ambig-b",
+        description: "Second deterministic ambiguous route.",
+        examples: ["Second ambiguous status", "Status route beta"], intentKind: "SYSTEM",
+        systemPromptOverride: "TIER-A-AMBIG-B", enabled: true, sortOrder: 3,
+      });
+      for (let index = 0; index < 7; index += 1) {
+        await createNode({
+          parentId: categoryId, nodeLevel: "TOPIC", name: `E2E F7 Route filler ${index}`,
+          description: `Deterministic route filler ${index}.`,
+          examples: [`Route filler ${index} alpha`, `Route filler ${index} beta`],
+          intentKind: "SYSTEM", systemPromptOverride: `TIER-A-FILLER-${index}`,
+          enabled: true, sortOrder: 10 + index,
+        });
+      }
+      const beyondNodeId = await createNode({
+        parentId: categoryId, nodeLevel: "TOPIC", name: "E2E F7 Route route-beyond-top6-node",
+        description: "Candidate beyond the retired top-six limit.",
+        examples: ["Beyond six route alpha", "Beyond six route beta"], intentKind: "SYSTEM",
+        systemPromptOverride: "TIER-A-BEYOND-SIX", enabled: true, sortOrder: 30,
+      });
+      const healthyNodeId = await createNode({
+        parentId: categoryId, nodeLevel: "TOPIC", name: "E2E F7 Route route-healthy-sibling",
+        description: "Healthy sibling for node-local exclusion.",
+        examples: ["Healthy sibling alpha", "Healthy sibling beta"], intentKind: "SYSTEM",
+        systemPromptOverride: "TIER-A-HEALTHY", enabled: true, sortOrder: 31,
+      });
+      const qualityProbeId = await createNode({
+        parentId: categoryId, nodeLevel: "TOPIC", name: "E2E F7 Route quality probe",
+        description: "Run-owned node mutated only for quality-gate cases.",
+        examples: ["Quality probe alpha", "Quality probe beta"], intentKind: "SYSTEM",
+        systemPromptOverride: "TIER-A-QUALITY-PROBE", enabled: true, sortOrder: 32,
+      });
+
+      const pack = readJsonData<RouteIntentScenarioPack>("../data/intent-routing-scenarios.json");
+      const expectedNodeIds = new Map([
+        ["F7-RT-C01", exactNodeId], ["F7-RT-C02", semanticNodeId],
+        ["F7-RT-C05", beyondNodeId], ["F7-RT-C08", healthyNodeId],
+      ]);
+      await loginThroughUi(page, users.normal, normalStorageStatePath);
+      const reports = [];
+      for (const baseScenario of pack.cases) {
+        if (baseScenario.id === "F7-RT-C06") {
+          expect(await setGeneratedIntentNodesEnabled(
+            SYSTEM_ASSISTANT_ID, "E2E F7 Route ", false)).toBeGreaterThan(0);
+          await patchApi(admin, `/api/admin/assistant/intent-tree/nodes/${rootId}`,
+            { description: "Tier A route domain." }, auth.accessToken);
+        } else if (baseScenario.id === "F7-RT-C07") {
+          expect(await setGeneratedIntentNodesEnabled(
+            SYSTEM_ASSISTANT_ID, "E2E F7 Route ", true)).toBeGreaterThan(0);
+          await patchApi(admin, `/api/admin/assistant/intent-tree/nodes/${rootId}`,
+            { description: "Tier A route domain." }, auth.accessToken);
+          // A self-parent is a deterministic HIGH parent_cycle finding. The previous unknown-tool
+          // mutation was ineffective because this probe is a SYSTEM node, not a TOOL node.
+          await setGeneratedIntentNodeParent(qualityProbeId, "E2E F7 Route ", qualityProbeId);
+          await patchApi(admin, `/api/admin/assistant/intent-tree/nodes/${rootId}`,
+            { description: "Tier A route domain." }, auth.accessToken);
+        } else if (baseScenario.id === "F7-RT-C08") {
+          await setGeneratedIntentNodeParent(qualityProbeId, "E2E F7 Route ", categoryId);
+          await patchApi(admin, `/api/admin/assistant/intent-tree/nodes/${rootId}`,
+            { description: "Tier A route domain." }, auth.accessToken);
+          await deleteNode(qualityProbeId);
+          const thinNodeId = await createNode({
+            parentId: categoryId, nodeLevel: "TOPIC", name: "E2E F7 Route thin node",
+            description: "Node made thin after creation.",
+            examples: ["Thin node alpha", "Thin node beta"], intentKind: "SYSTEM",
+            systemPromptOverride: "TIER-A-THIN", enabled: true, sortOrder: 33,
+          });
+          await setGeneratedIntentNodeExamples(thinNodeId, "E2E F7 Route ", ["Thin node alpha"]);
+          await patchApi(admin, `/api/admin/assistant/intent-tree/nodes/${rootId}`,
+            { description: "Tier A route domain." }, auth.accessToken);
+        }
+
+        await resetRoutingFixture();
+        const timeoutMs = baseScenario.id === "F7-RT-C09" ? 240_000 : 180_000;
+        const turn = await startChatAndWaitForAssistant(page, baseScenario.prompt, { timeoutMs });
+        if (!turn.user.turnId) throw new Error(`${baseScenario.id}: missing turn id`);
+        await waitForTurnCompletion(turn.sessionId, turn.user.turnId);
+        const toolEvidence = await readToolCallEvidence(turn.sessionId, turn.user.turnId);
+        expect(toolEvidence.calls, `${baseScenario.id}: unresolved route dispatched a tool`).toHaveLength(0);
+
+        const preview = await postApi<RoutePreviewResponse>(
+          admin, "/api/admin/assistant/intent-tree/route-preview",
+          { taskText: baseScenario.prompt }, auth.accessToken, timeoutMs,
+        );
+        const state = await readRoutingFixtureState();
+        expect(state.calls.length, `${baseScenario.id}: provider fixture journal is empty`).toBeGreaterThan(0);
+        const routeCalls = routeScenarioCalls(state);
+        if (baseScenario.beacon) {
+          expect(routeCalls, `${baseScenario.id}: classifier beacon was not exercised`)
+            .toContain(`route-${baseScenario.beacon.split("-")[1]}`);
+        }
+        const expectedNodeId = expectedNodeIds.get(baseScenario.id);
+        const scenario = expectedNodeId
+          ? { ...baseScenario, expectedLayeredOutcome: { ...baseScenario.expectedLayeredOutcome, expectedNodeId } }
+          : baseScenario;
+        const expected = scenario.expectedLayeredOutcome;
+        const report = reportRouteLayeredCase(scenario, {
+          caseId: scenario.id,
+          plannerStage: "success",
+          candidatePath: observedCandidatePath(preview, routeCalls),
+          routeOutcome: observedRouteOutcome(preview),
+          bindingStatus: preview.status,
+          boundNodeId: preview.nodeId ?? undefined,
+          clarificationReason: expected.clarificationReason
+            ? (preview.reasonCode ?? undefined) : undefined,
+          routeFailure: observedRouteFailure(preview),
+          dispatchedToolBeforeResolvedMatch: toolEvidence.calls.length > 0,
+        }, pack);
+        expect(report.layerVerdict, JSON.stringify({ preview, state, report })).toBe("pass");
+        reports.push({ preview, fixtureCallCount: state.calls.length, report });
+      }
+      expect(reports).toHaveLength(12);
+      await testInfo.attach("intent-routing-tier-a-reconcile", {
+        body: JSON.stringify(reports, null, 2),
         contentType: "application/json",
       });
     } finally {
+      const auth = await loginUser(admin, users.admin).catch(() => null);
+      if (auth) {
+        for (const nodeId of [...createdNodeIds].reverse()) {
+          await deleteApi(admin, `/api/admin/assistant/intent-tree/nodes/${nodeId}`, auth.accessToken)
+            .catch(() => undefined);
+        }
+      }
+      await admin.dispose();
       await resetRoutingFixture();
     }
   });

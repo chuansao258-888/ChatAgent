@@ -45,7 +45,12 @@ export type ToolType = "FIXED" | "OPTIONAL";
 export interface ToolVO {
   name: string;
   description: string;
-  type: ToolType;
+  source: "OPTIONAL_SYSTEM" | "MCP";
+  status: "AVAILABLE" | "UNAVAILABLE";
+  effectClass: "READ_ONLY" | "IDEMPOTENT" | "NON_IDEMPOTENT" | "UNKNOWN";
+  requiresConfirmation: boolean;
+  modelFacingNames: string[];
+  schemaQuality: "VALID" | "MISSING" | "INVALID";
 }
 
 export interface GetOptionalToolsResponse {

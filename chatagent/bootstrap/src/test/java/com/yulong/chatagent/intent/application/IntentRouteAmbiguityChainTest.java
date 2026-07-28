@@ -94,7 +94,7 @@ class IntentRouteAmbiguityChainTest {
     void shouldPersistCandidatesOnThePendingClarificationWithoutDispatching() {
         StructuredUserTaskPlanner planner = mock(StructuredUserTaskPlanner.class);
         IntentTreeCacheManager cacheManager = mock(IntentTreeCacheManager.class);
-        PendingTaskClarificationStore clarificationStore = mock(PendingTaskClarificationStore.class);
+        TaskClarificationStore clarificationStore = mock(TaskClarificationStore.class);
         PendingToolApprovalStore approvalStore = mock(PendingToolApprovalStore.class);
         when(planner.plan(any())).thenReturn(StructuredUserTaskPlanner.Result.success(
                 question("how do I handle this request")));
@@ -102,12 +102,16 @@ class IntentRouteAmbiguityChainTest {
         TaskQueryFinalizer queryFinalizer = mock(TaskQueryFinalizer.class);
         when(queryFinalizer.finalizeQueries(any()))
                 .thenAnswer(invocation -> invocation.getArgument(0));
+        when(clarificationStore.create(any()))
+                .thenReturn(TaskClarificationStore.CreateOutcome.CREATED);
 
         ConversationTurnPreparationService service = new ConversationTurnPreparationService(
                 planner, binder(AMBIGUOUS_RESPONSE), queryFinalizer,
                 new TurnExecutionContractBuilder(), cacheManager,
-                clarificationStore, approvalStore, null, null,
-                new IntentOperationalProperties(), new AgentRunPolicyProperties(),
+                clarificationStore, mock(TaskClarificationCoordinator.class),
+                mock(RouteChoiceReplyInterpreter.class), mock(TaskClarificationControlInterpreter.class),
+                approvalStore, mock(ToolApprovalReplyInterpreter.class), null,
+                new AgentRunPolicyProperties(),
                 new WebSearchProperties(), new ObjectMapper());
 
         TurnPreparationResult result = service.prepare("agent", "session-1", "how do I handle this request");
@@ -116,8 +120,18 @@ class IntentRouteAmbiguityChainTest {
         assertThat(result.executionContract()).isNull();
         ArgumentCaptor<PendingTaskClarification> captor =
                 ArgumentCaptor.forClass(PendingTaskClarification.class);
-        verify(clarificationStore).save(captor.capture());
-        assertThat(captor.getValue().candidateNodeIds()).containsExactly("n-a", "n-b");
+        verify(clarificationStore).create(captor.capture());
+        PendingTaskClarification pending = captor.getValue();
+        // Each ambiguous node becomes an opaque choice. The node ID is retained server-side so the
+        // reply can be resolved, but the choiceId is the only identity a client ever sees.
+        assertThat(pending.choices()).extracting(ClarificationChoice::nodeId)
+                .containsExactly("n-a", "n-b");
+        assertThat(pending.choices()).extracting(ClarificationChoice::choiceId)
+                .allSatisfy(choiceId -> assertThat(choiceId)
+                        .matches("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"))
+                .doesNotHaveDuplicates();
+        assertThat(pending.state()).isEqualTo(TaskClarificationState.PENDING);
+        assertThat(pending.clarificationId()).isNotBlank();
     }
 
     private IntentNodeRouteBinder binder(String classifierResponse) {

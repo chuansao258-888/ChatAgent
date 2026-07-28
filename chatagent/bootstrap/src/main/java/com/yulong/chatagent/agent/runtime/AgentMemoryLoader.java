@@ -82,6 +82,8 @@ public class AgentMemoryLoader {
         List<ChatMessageDTO> chatMessages = chatMessageRepository.findRecentBySessionId(chatSessionId, 100)
                 .stream()
                 .filter(message -> message.getSeqNo() == null || message.getSeqNo() > summarizedUntilSeqNo)
+                .map(this::toSemanticMessage)
+                .filter(java.util.Objects::nonNull)
                 .toList();
         if (chatMessages.isEmpty()) {
             return List.of();
@@ -147,6 +149,30 @@ public class AgentMemoryLoader {
         boolean hasAssistant = turnMessages.stream()
                 .anyMatch(message -> message.getRole() == ChatMessageDTO.RoleType.ASSISTANT);
         return hasUser && !hasAssistant;
+    }
+
+    private ChatMessageDTO toSemanticMessage(ChatMessageDTO message) {
+        if (!message.isTaskClarificationProtocolMessage()) {
+            return message;
+        }
+        ChatMessageDTO.TaskClarificationMetadata clarification =
+                message.getMetadata().getTaskClarification();
+        if (message.getRole() != ChatMessageDTO.RoleType.USER
+                || !StringUtils.hasText(clarification.effectiveRequest())) {
+            return null;
+        }
+        return ChatMessageDTO.builder()
+                .id(message.getId())
+                .sessionId(message.getSessionId())
+                .turnId(message.getTurnId())
+                .turnSeq(message.getTurnSeq())
+                .role(ChatMessageDTO.RoleType.USER)
+                .content(clarification.effectiveRequest().trim())
+                .seqNo(message.getSeqNo())
+                .turnCompleted(message.getTurnCompleted())
+                .createdAt(message.getCreatedAt())
+                .updatedAt(message.getUpdatedAt())
+                .build();
     }
 
     private long summarizedUntilSeqNo(String chatSessionId) {

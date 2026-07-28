@@ -22,7 +22,7 @@ import java.util.Map;
  * <p>Every turn needs the current tree for routing. Re-reading nodes and their
  * knowledge-base bindings from PostgreSQL on each turn would slow the chat
  * entrypoint, so the assembled tree is held for a short TTL. The database rows
- * remain the only current state: this is a read cache, not a published snapshot,
+ * remain the only current state: this cache is not a second state authority,
  * and it is evicted after administrator writes commit.</p>
  */
 @Component

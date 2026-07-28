@@ -30,10 +30,12 @@ export async function postApi<T>(
   path: string,
   data?: unknown,
   accessToken?: string,
+  timeoutMs?: number,
 ): Promise<T> {
   const response = await request.post(path, {
     data,
     headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : undefined,
+    timeout: timeoutMs,
   });
   return (await parseEnvelope<T>(response)).data;
 }

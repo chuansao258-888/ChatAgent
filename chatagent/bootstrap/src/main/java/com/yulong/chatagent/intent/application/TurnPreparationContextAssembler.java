@@ -1,5 +1,7 @@
 package com.yulong.chatagent.intent.application;
 
+import com.yulong.chatagent.context.LoginUser;
+import com.yulong.chatagent.context.UserContext;
 import com.yulong.chatagent.support.dto.ChatMessageDTO;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
@@ -29,6 +31,21 @@ public class TurnPreparationContextAssembler {
                                            String currentUserMessageId,
                                            List<ChatMessageDTO> recentHistory,
                                            String sessionAssetSummary) {
+        return assemble(agentId, sessionId, userInput, currentUserMessageId, recentHistory,
+                sessionAssetSummary, null);
+    }
+
+    public TurnPreparationContext assemble(String agentId,
+                                           String sessionId,
+                                           String userInput,
+                                           String currentUserMessageId,
+                                           List<ChatMessageDTO> recentHistory,
+                                           String sessionAssetSummary,
+                                           ChatMessageDTO.MetaData userMessageMetadata) {
+        // Identity is read from the authenticated request rather than accepted from the caller, so a
+        // clarification reply can be checked against the user who was actually asked.
+        LoginUser loginUser = UserContext.get();
+        String userId = loginUser == null ? null : loginUser.getUserId();
         boolean available = recentHistory != null;
         List<ChatMessageDTO> visible = visibleCompletedHistory(recentHistory, currentUserMessageId);
         int maximumTurns = properties.boundedRecentContextTurns();
@@ -43,8 +60,8 @@ public class TurnPreparationContextAssembler {
         BoundedTurns bounded = boundCharacters(retained, properties.boundedRecentContextMaxChars());
         boolean truncated = bounded.truncated() || retainedTurnKeys.size() < distinctTurnCount(visible);
         return new TurnPreparationContext(
-                agentId, sessionId, userInput, bounded.turns(), available, truncated,
-                sessionAssetSummary);
+                agentId, sessionId, userId, userInput, bounded.turns(), available, truncated,
+                sessionAssetSummary, userMessageMetadata);
     }
 
     private List<ChatMessageDTO> visibleCompletedHistory(List<ChatMessageDTO> history,
@@ -57,6 +74,9 @@ public class TurnPreparationContextAssembler {
                 .filter(message -> message.getRole() == ChatMessageDTO.RoleType.USER
                         || message.getRole() == ChatMessageDTO.RoleType.ASSISTANT)
                 .filter(message -> !Objects.equals(message.getId(), currentUserMessageId))
+                .filter(message -> message.getMetadata() == null
+                        || message.getMetadata().getTaskClarification() == null
+                        || !message.getMetadata().getTaskClarification().protocolMessage())
                 .filter(message -> StringUtils.hasText(message.getContent()))
                 .sorted(Comparator
                         .comparing(ChatMessageDTO::getSeqNo, Comparator.nullsLast(Comparator.naturalOrder()))

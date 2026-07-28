@@ -100,7 +100,7 @@ public class ChatAgent {
                      com.yulong.chatagent.agent.runtime.contract.TurnExecutionContract executionContract,
                      com.yulong.chatagent.agent.tools.ToolApprovalPort approvalPort,
                      com.yulong.chatagent.agent.tools.ToolExecutionLedgerPort ledgerPort,
-                     String currentUserInput) {
+                     String effectiveUserInput) {
         this.agentId = agentId;
         this.name = name;
         this.chatSessionId = chatSessionId;
@@ -137,7 +137,7 @@ public class ChatAgent {
         // Disable Spring AI auto tool execution
         ToolCallingChatOptions chatOptions = DefaultToolCallingChatOptions.builder()
                 .internalToolExecutionEnabled(false)
-                .toolContext(buildToolContext(userId, chatSessionId, turnId, currentUserInput))
+                .toolContext(buildToolContext(userId, chatSessionId, turnId, effectiveUserInput))
                 .build();
 
         AgentRunPolicy policy = AgentRunPolicy.react(policyProperties);
@@ -195,7 +195,7 @@ public class ChatAgent {
     private Map<String, Object> buildToolContext(String userId,
                                                  String chatSessionId,
                                                  String turnId,
-                                                 String currentUserInput) {
+                                                 String effectiveUserInput) {
         Map<String, Object> context = new LinkedHashMap<>();
         if (StringUtils.hasText(userId)) {
             context.put("userId", userId);
@@ -206,7 +206,11 @@ public class ChatAgent {
         if (StringUtils.hasText(turnId)) {
             context.put("turnId", turnId);
         }
-        if (StringUtils.hasText(currentUserInput)) context.put("currentUserInput", currentUserInput);
+        // The stable key is retained for the memory tool contract; its value is the
+        // execution-contract request, never the raw clarification transport reply.
+        if (StringUtils.hasText(effectiveUserInput)) {
+            context.put("currentUserInput", effectiveUserInput);
+        }
         return context;
     }
 

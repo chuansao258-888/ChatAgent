@@ -73,7 +73,7 @@ export default function IntentTreeViewer({
   if (nodes.length === 0) {
     return (
       <div className="rounded-section border border-dashed border-white/10 bg-white/[0.04] py-10">
-        <Empty description="Create the first DOMAIN node to start the draft tree." />
+        <Empty description="Create the first DOMAIN node to start the current tree." />
       </div>
     );
   }

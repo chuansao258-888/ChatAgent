@@ -233,7 +233,7 @@ class StructuredUserTaskPlannerTest {
 
         StructuredUserTaskPlanner.Result nullContext = blankPlanner.plan(null);
         StructuredUserTaskPlanner.Result blankInput = blankPlanner.plan(
-                new TurnPreparationContext("agent", "session", "   ", List.of(), false, false, null));
+                new TurnPreparationContext("agent", "session", "user", "   ", List.of(), false, false, null));
 
         assertThat(nullContext.failure()).isEqualTo(TaskPlanningFailure.INVALID_SCHEMA);
         assertThat(nullContext.stage()).isEqualTo(StructuredUserTaskPlanner.TaskPlanningStage.INPUT_INVALID);
@@ -425,7 +425,7 @@ class StructuredUserTaskPlannerTest {
                 new StructuredUserTaskPlanner(promptLoader(), router, new ObjectMapper(), "model");
 
         StructuredUserTaskPlanner.Result result = timeoutPlanner.plan(
-                new TurnPreparationContext("agent", "session", "valid input", List.of(), false, false, null));
+                new TurnPreparationContext("agent", "session", "user", "valid input", List.of(), false, false, null));
 
         assertThat(result.failure()).isEqualTo(TaskPlanningFailure.TIMEOUT);
         assertThat(result.stage()).isEqualTo(StructuredUserTaskPlanner.TaskPlanningStage.PROVIDER_TIMEOUT);
@@ -442,7 +442,7 @@ class StructuredUserTaskPlannerTest {
                 new StructuredUserTaskPlanner(promptLoader(), router, new ObjectMapper(), "model");
 
         StructuredUserTaskPlanner.Result result = providerPlanner.plan(
-                new TurnPreparationContext("agent", "session", "valid input", List.of(), false, false, null));
+                new TurnPreparationContext("agent", "session", "user", "valid input", List.of(), false, false, null));
 
         assertThat(result.failure()).isEqualTo(TaskPlanningFailure.PROVIDER_FAILURE);
         assertThat(result.stage()).isEqualTo(StructuredUserTaskPlanner.TaskPlanningStage.PROVIDER_FAILURE);

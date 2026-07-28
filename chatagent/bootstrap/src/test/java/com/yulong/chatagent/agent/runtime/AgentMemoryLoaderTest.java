@@ -388,6 +388,47 @@ class AgentMemoryLoaderTest {
         assertThat(memory).isEmpty();
     }
 
+    @Test
+    void shouldExcludeClarificationProtocolMessagesFromRuntimeMemory() {
+        AgentDTO agent = agentWithBudget(1000);
+        ChatMessageDTO protocolReply = message(
+                "m2", "turn-2", ChatMessageDTO.RoleType.USER, "2", 2L);
+        protocolReply.setMetadata(ChatMessageDTO.MetaData.builder()
+                .taskClarification(new ChatMessageDTO.TaskClarificationMetadata(
+                        true, "clarification-1", "ROUTE_CHOICE", "ANSWERED", List.of(), "choice-2"))
+                .build());
+        when(chatMessageRepository.findRecentBySessionId("session-1", 100)).thenReturn(List.of(
+                message("m1", "turn-1", ChatMessageDTO.RoleType.USER, "original request", 1L),
+                protocolReply
+        ));
+
+        List<Message> memory = agentMemoryLoader.load("session-1", agent);
+
+        assertThat(memory).extracting(Message::getText)
+                .containsExactly("original request")
+                .doesNotContain("2");
+    }
+
+    @Test
+    void shouldReplaceResolvedProtocolReplyWithEffectiveRequestInRuntimeMemory() {
+        AgentDTO agent = agentWithBudget(1000);
+        ChatMessageDTO protocolReply = message(
+                "m1", "turn-1", ChatMessageDTO.RoleType.USER, "2", 1L);
+        protocolReply.setMetadata(ChatMessageDTO.MetaData.builder()
+                .taskClarification(new ChatMessageDTO.TaskClarificationMetadata(
+                        true, "clarification-1", "ROUTE_CHOICE", "REPLIED", List.of(), "choice-2",
+                        "summarize the selected policy"))
+                .build());
+        when(chatMessageRepository.findRecentBySessionId("session-1", 100))
+                .thenReturn(List.of(protocolReply));
+
+        List<Message> memory = agentMemoryLoader.load("session-1", agent);
+
+        assertThat(memory).extracting(Message::getText)
+                .containsExactly("summarize the selected policy")
+                .doesNotContain("2");
+    }
+
     private AgentDTO agentWithBudget(int tokenBudget) {
         return AgentDTO.builder()
                 .chatOptions(AgentDTO.ChatOptions.builder()

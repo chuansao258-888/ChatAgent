@@ -229,10 +229,13 @@ const scenarioSuffixes = new Set([
   "__stale",
 ]);
 
-function resolveScenario(name) {
+function resolveScenario(name, args = {}) {
   for (const suffix of scenarioSuffixes) {
     if (name.endsWith(suffix)) {
       return { baseName: name.slice(0, -suffix.length), scenario: suffix.slice(2) };
+    }
+    if (Object.values(args).some((value) => typeof value === "string" && value.endsWith(suffix))) {
+      return { baseName: name, scenario: suffix.slice(2) };
     }
   }
   return { baseName: name, scenario: null };
@@ -321,7 +324,7 @@ const server = http.createServer(async (request, response) => {
   if (method === "tools/call") {
     const requestedName = message.params?.name;
     const args = message.params?.arguments ?? {};
-    const { baseName, scenario } = resolveScenario(requestedName);
+    const { baseName, scenario } = resolveScenario(requestedName, args);
     // Sanitized args carry only the marker shape (key presence + sanitized value), never the raw
     // request body, credentials, or free-form text.
     const sanitizedArgs = Object.fromEntries(

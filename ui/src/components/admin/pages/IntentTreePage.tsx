@@ -375,8 +375,8 @@ export default function IntentTreePage() {
               title="Delete intent node?"
               description={
                 selectedNodeChildren.length > 0
-                  ? "Its draft subtree will be deleted as well."
-                  : "This action removes the node from the current draft."
+                  ? "Its current subtree will be deleted as well."
+                  : "This action removes the node from the current tree."
               }
               okText="Delete"
               okButtonProps={{ danger: true }}
@@ -415,7 +415,7 @@ export default function IntentTreePage() {
                 </Typography.Title>
                 <Typography.Text className="!text-white/60">
                   Inspect routing metadata, quick actions, and bindings for the
-                  currently selected draft node.
+                  currently selected node.
                 </Typography.Text>
               </div>
               {selectedNode ? (
@@ -426,7 +426,7 @@ export default function IntentTreePage() {
             </div>
 
             {!selectedNode ? (
-              <Empty description="Select a node from the draft tree." />
+              <Empty description="Select a node from the current tree." />
             ) : (
               <div className="space-y-5">
                 <div>
@@ -478,8 +478,7 @@ export default function IntentTreePage() {
                       Node enabled
                     </div>
                     <Typography.Text className="block text-sm !text-white/60">
-                      Disabled nodes are excluded from the published snapshot at
-                      runtime.
+                      Disabled nodes are excluded from runtime routing.
                     </Typography.Text>
                   </div>
                   <Switch

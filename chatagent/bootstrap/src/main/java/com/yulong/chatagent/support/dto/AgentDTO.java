@@ -11,7 +11,8 @@ import java.util.List;
 
 /**
  * DTO carrying an agent's configuration between layers: identity, system prompt, allowed tools,
- * selected model, chat-generation options, and the active intent version.
+ * selected model and chat-generation options. The current intent tree is owned by the intent
+ * module and is not copied into this DTO.
  */
 @Data
 @Builder

@@ -30,6 +30,110 @@ describe("AgentChatHistory", () => {
     expect(screen.queryByText("深度思考详情")).toBeNull();
   });
 
+  it("renders durable opaque clarification choices and submits only the selected choice", () => {
+    const onSelect = vi.fn();
+    const clarification = {
+      protocolMessage: true as const,
+      clarificationId: "clarification-1",
+      kind: "ROUTE_CHOICE" as const,
+      status: "PENDING" as const,
+      choices: [
+        { choiceId: "c1", label: "Orders", path: "Business / Orders" },
+        { choiceId: "c2", label: "Inventory", path: "Business / Inventory" },
+      ],
+    };
+    render(
+      <AgentChatHistory
+        messages={[makeMessage({
+          id: "clarification-prompt",
+          content: "Please choose",
+          metadata: { taskClarification: clarification },
+        })]}
+        onSelectClarification={onSelect}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Inventory/ }));
+
+    expect(onSelect).toHaveBeenCalledWith(clarification, clarification.choices[1]);
+    expect(document.body.textContent).not.toContain("nodeId");
+  });
+
+  it("does not render stale choices after a persisted reply for the clarification", () => {
+    const clarification = {
+      protocolMessage: true as const,
+      clarificationId: "clarification-1",
+      kind: "ROUTE_CHOICE" as const,
+      status: "PENDING" as const,
+      choices: [{ choiceId: "opaque-1", label: "Orders" }],
+    };
+
+    render(
+      <AgentChatHistory messages={[
+        makeMessage({
+          id: "clarification-prompt",
+          content: "Please choose",
+          metadata: { taskClarification: clarification },
+        }),
+        makeMessage({
+          id: "clarification-reply",
+          role: "user",
+          content: "Orders",
+          metadata: {
+            taskClarification: {
+              ...clarification,
+              status: "REPLIED",
+              choices: [],
+              selectedChoiceId: "opaque-1",
+            },
+          },
+        }),
+      ]} />,
+    );
+
+    expect(screen.queryByRole("button", { name: "Orders" })).toBeNull();
+  });
+
+  it("keeps pending choices after a non-terminal failed clarification reply", () => {
+    const onSelect = vi.fn();
+    const clarification = {
+      protocolMessage: true as const,
+      clarificationId: "clarification-1",
+      kind: "ROUTE_CHOICE" as const,
+      status: "PENDING" as const,
+      choices: [{ choiceId: "opaque-1", label: "Orders" }],
+    };
+
+    render(
+      <AgentChatHistory
+        messages={[
+          makeMessage({
+            id: "clarification-prompt",
+            content: "Please choose",
+            metadata: { taskClarification: clarification },
+          }),
+          makeMessage({
+            id: "clarification-failed-reply",
+            role: "user",
+            content: "the orders option",
+            metadata: {
+              taskClarification: {
+                ...clarification,
+                status: "PENDING",
+                choices: [],
+              },
+            },
+          }),
+        ]}
+        onSelectClarification={onSelect}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Orders" }));
+
+    expect(onSelect).toHaveBeenCalledWith(clarification, clarification.choices[0]);
+  });
+
   it("groups consecutive tool activity messages into one collapsible row", () => {
     const messages: ChatMessageVO[] = [
       makeMessage({ id: "user-1", role: "user", content: "Check current status" }),

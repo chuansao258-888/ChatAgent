@@ -107,4 +107,61 @@ class TurnBasedContextExtractorTest {
         verify(summaryWatermarkService).loadPendingMessages("session-1", 6L);
     }
 
+    @Test
+    void shouldExcludeClarificationProtocolMessagesFromSummaryInput() {
+        ChatMessageDTO protocolReply = ChatMessageDTO.builder()
+                .id("m2")
+                .sessionId("session-1")
+                .turnId("turn-2")
+                .role(ChatMessageDTO.RoleType.USER)
+                .content("2")
+                .metadata(ChatMessageDTO.MetaData.builder()
+                        .taskClarification(new ChatMessageDTO.TaskClarificationMetadata(
+                                true, "clarification-1", "ROUTE_CHOICE", "ANSWERED", List.of(), "choice-2"))
+                        .build())
+                .seqNo(2L)
+                .build();
+        when(chatMessageRepository.findBySessionId("session-1")).thenReturn(List.of(
+                ChatMessageDTO.builder()
+                        .id("m1")
+                        .sessionId("session-1")
+                        .turnId("turn-1")
+                        .role(ChatMessageDTO.RoleType.USER)
+                        .content("original request")
+                        .seqNo(1L)
+                        .build(),
+                protocolReply
+        ));
+
+        List<AtomicConversationTurn> turns = turnBasedContextExtractor.extractAllTurns("session-1");
+
+        assertThat(turns).hasSize(1);
+        assertThat(turns.get(0).userMessages()).containsExactly("original request");
+    }
+
+    @Test
+    void shouldSummarizeEffectiveRequestInsteadOfResolvedProtocolReply() {
+        ChatMessageDTO resolvedReply = ChatMessageDTO.builder()
+                .id("m1")
+                .sessionId("session-1")
+                .turnId("turn-1")
+                .role(ChatMessageDTO.RoleType.USER)
+                .content("2")
+                .metadata(ChatMessageDTO.MetaData.builder()
+                        .taskClarification(new ChatMessageDTO.TaskClarificationMetadata(
+                                true, "clarification-1", "ROUTE_CHOICE", "REPLIED", List.of(), "choice-2",
+                                "summarize the selected policy"))
+                        .build())
+                .seqNo(1L)
+                .build();
+        when(chatMessageRepository.findBySessionId("session-1")).thenReturn(List.of(resolvedReply));
+
+        List<AtomicConversationTurn> turns = turnBasedContextExtractor.extractAllTurns("session-1");
+
+        assertThat(turns).hasSize(1);
+        assertThat(turns.get(0).userMessages())
+                .containsExactly("summarize the selected policy")
+                .doesNotContain("2");
+    }
+
 }

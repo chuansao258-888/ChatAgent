@@ -36,6 +36,8 @@ public class StructuredUserTaskPlanner {
             "taskId", "objective", "operation", "evidenceRequests", "missingDimensions");
     private static final Set<String> REQUEST_FIELDS = Set.of(
             "evidenceRequestId", "source", "query");
+    private static final Set<String> PATCH_FIELDS = Set.of(
+            "objective", "operation", "evidenceRequests", "missingDimensions");
     private static final Pattern NUMBERED_TASK =
             Pattern.compile("(?m)^\\s*\\d+[.)、]\\s*(.+)$");
 
@@ -77,6 +79,83 @@ public class StructuredUserTaskPlanner {
             TaskPlanningStage stage = failure == TaskPlanningFailure.TIMEOUT
                     ? TaskPlanningStage.PROVIDER_TIMEOUT : TaskPlanningStage.PROVIDER_FAILURE;
             return Result.failure(failure, stage);
+        }
+    }
+
+    /**
+     * One-call patch for one already-identified task. This entry cannot add/remove tasks or IDs and
+     * never falls back to {@link #plan(TurnPreparationContext)}.
+     */
+    public PatchResult patchTask(TurnTask task, String reply) {
+        if (task == null || !StringUtils.hasText(reply)) {
+            return PatchResult.failure(TaskPlanningFailure.INVALID_SCHEMA, TaskPlanningStage.INPUT_INVALID);
+        }
+        try {
+            String prompt = promptLoader.render(PromptConstants.INTENT_TASK_CLARIFICATION_PATCH, Map.of(
+                    "taskJson", objectMapper.writeValueAsString(task),
+                    "replyJson", objectMapper.writeValueAsString(reply)));
+            String content = chatModelRouter.route(plannerModel).prompt(prompt)
+                    .options(plannerOptions()).call().content();
+            return parsePatch(content, task);
+        } catch (Exception exception) {
+            TaskPlanningFailure failure = isTimeout(exception)
+                    ? TaskPlanningFailure.TIMEOUT : TaskPlanningFailure.PROVIDER_FAILURE;
+            TaskPlanningStage stage = failure == TaskPlanningFailure.TIMEOUT
+                    ? TaskPlanningStage.PROVIDER_TIMEOUT : TaskPlanningStage.PROVIDER_FAILURE;
+            return PatchResult.failure(failure, stage);
+        }
+    }
+
+    PatchResult parsePatch(String content, TurnTask original) {
+        if (!StringUtils.hasText(content)) {
+            return PatchResult.failure(TaskPlanningFailure.BLANK_RESPONSE, TaskPlanningStage.BLANK_CONTENT);
+        }
+        try {
+            JsonNode root = objectMapper.readTree(content.trim());
+            if (!exactFields(root, PATCH_FIELDS) || !root.get("evidenceRequests").isArray()
+                    || !root.get("missingDimensions").isArray()) {
+                throw new SchemaException(TaskPlanningStage.TASK_SCHEMA);
+            }
+            String objective = requiredText(root, "objective", TaskPlanningStage.TASK_SCHEMA);
+            TaskOperation operation = parseEnum(
+                    requiredText(root, "operation", TaskPlanningStage.TASK_SCHEMA),
+                    TaskOperation.class, TaskPlanningStage.TASK_ENUM);
+            JsonNode requestsNode = root.get("evidenceRequests");
+            if (requestsNode.size() != original.evidenceRequests().size()) {
+                throw new IdFormatException(TaskPlanningStage.EVIDENCE_ID);
+            }
+            List<EvidenceRequest> requests = new ArrayList<>();
+            for (int index = 0; index < requestsNode.size(); index++) {
+                JsonNode requestNode = requestsNode.get(index);
+                if (!exactFields(requestNode, REQUEST_FIELDS)) {
+                    throw new SchemaException(TaskPlanningStage.EVIDENCE_SCHEMA);
+                }
+                EvidenceRequest existing = original.evidenceRequests().get(index);
+                String id = requiredText(requestNode, "evidenceRequestId", TaskPlanningStage.EVIDENCE_SCHEMA);
+                if (!id.equals(existing.evidenceRequestId())) {
+                    throw new IdFormatException(TaskPlanningStage.EVIDENCE_ID);
+                }
+                EvidenceSource source = parseEnum(
+                        requiredText(requestNode, "source", TaskPlanningStage.EVIDENCE_SCHEMA),
+                        EvidenceSource.class, TaskPlanningStage.EVIDENCE_ENUM);
+                String query = requiredText(requestNode, "query", TaskPlanningStage.EVIDENCE_SCHEMA);
+                requests.add(new EvidenceRequest(id, source, query, null,
+                        EvidenceRequestStatus.PENDING, null));
+            }
+            List<MissingDimension> missing = parseEnumArray(
+                    root.get("missingDimensions"), MissingDimension.class,
+                    TaskPlanningStage.MISSING_DIMENSION_ENUM);
+            TurnTask patched = new TurnTask(original.taskId(), objective, operation, null, null,
+                    requests, null, missing);
+            return PatchResult.success(patched);
+        } catch (JsonProcessingException exception) {
+            return PatchResult.failure(TaskPlanningFailure.MALFORMED_RESPONSE, TaskPlanningStage.JSON_SYNTAX);
+        } catch (SchemaException exception) {
+            return PatchResult.failure(TaskPlanningFailure.INVALID_SCHEMA, exception.stage);
+        } catch (IdFormatException exception) {
+            return PatchResult.failure(TaskPlanningFailure.DUPLICATE_ID, exception.stage);
+        } catch (RuntimeException exception) {
+            return PatchResult.failure(TaskPlanningFailure.INVALID_SCHEMA, TaskPlanningStage.UNKNOWN_VALIDATION);
         }
     }
 
@@ -370,6 +449,20 @@ public class StructuredUserTaskPlanner {
 
         static Result failure(TaskPlanningFailure failure, TaskPlanningStage stage) {
             return new Result(null, failure, stage);
+        }
+    }
+
+    public record PatchResult(TurnTask task, TaskPlanningFailure failure, TaskPlanningStage stage) {
+        public boolean successful() {
+            return task != null && failure == TaskPlanningFailure.NONE;
+        }
+
+        static PatchResult success(TurnTask task) {
+            return new PatchResult(task, TaskPlanningFailure.NONE, TaskPlanningStage.NONE);
+        }
+
+        static PatchResult failure(TaskPlanningFailure failure, TaskPlanningStage stage) {
+            return new PatchResult(null, failure, stage);
         }
     }
 }

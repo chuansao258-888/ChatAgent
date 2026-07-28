@@ -17,10 +17,26 @@ import { fileURLToPath } from "node:url";
 import { request as playwrightRequest } from "@playwright/test";
 import { expect, test } from "../fixtures";
 import { deleteApi, getApi, patchApi, postApi } from "../helpers/api";
-import { loginUser, type E2eUser } from "../helpers/auth";
+import { loginThroughUi, loginUser, type E2eUser } from "../helpers/auth";
+import {
+  getChatMessagesFromBrowser,
+  startChatAndWaitForAssistant,
+  startChatAndWaitForUserTurn,
+} from "../helpers/chat";
+import {
+  readAssistantAllowedTools,
+  readToolCallEvidence,
+  setAssistantAllowedTools,
+  waitForToolCallEvidence,
+  waitForTurnCompletion,
+} from "../helpers/db";
 import { apiBaseUrl, e2eRunId, normalStorageStatePath } from "../helpers/env";
 import { readE2eUsers } from "../helpers/testUsers";
-import type { ToolIntentScenarioPack } from "../helpers/toolIntentReport";
+import {
+  summarizeLayeredReport,
+  type ObservedCaseOutcome,
+  type ToolIntentScenarioPack,
+} from "../helpers/toolIntentReport";
 
 // Read a JSON data file synchronously. Avoids the Node-version-specific dynamic JSON import
 // attribute (`with: { type: "json" }`) so the static pack guards run identically across runtimes.
@@ -36,6 +52,8 @@ const MCP_FIXTURE_RESET_URL =
   process.env.E2E_MCP_FIXTURE_RESET_URL ?? "http://127.0.0.1:8090/__mcp-fixture/reset";
 const MCP_SLUG_PREFIX = "e2e_f7_catalog_";
 const SYNC_TIMEOUT_MS = 120_000;
+const SYSTEM_ASSISTANT_ID = "3f9f84f7-2df0-4a5f-9c85-9f2d9b7aaf10";
+const INTENT_NAME_PREFIX = "E2E F7 MCP Runtime ";
 
 interface McpServerVO {
   id: string;
@@ -87,8 +105,10 @@ interface ToolVO {
 interface FixtureState {
   toolCount: number;
   toolNames: string[];
-  calls: Array<{ name: string; baseName: string; scenario: string | null; args: unknown }>;
+  calls: Array<{ tool: string; baseTool: string; scenario: string | null; args: Record<string, string> }>;
 }
+
+interface CreateIntentNodeResponse { nodeId: string }
 
 // The plan-mandated MCP-01..MCP-12 READ_ONLY tool set (TOOL_INTENT_REAL_HEADED_E2E_PLAN.md:315-326)
 // plus the retained WRITE_LIKE archive_record. The catalog gate must reproduce the mandated 12 1:1
@@ -149,6 +169,20 @@ async function deleteGeneratedCatalogServers(adminUser: E2eUser) {
   }
 }
 
+async function createIntentNode(
+  context: Awaited<ReturnType<typeof playwrightRequest.newContext>>,
+  token: string,
+  body: Record<string, unknown>,
+): Promise<string> {
+  const result = await postApi<CreateIntentNodeResponse>(
+    context,
+    "/api/admin/assistant/intent-tree/nodes",
+    body,
+    token,
+  );
+  return result.nodeId;
+}
+
 async function createTestAndSyncCatalog(adminUser: E2eUser): Promise<{
   serverId: string;
   discoveredTools: McpDiscoveredToolVO[];
@@ -201,13 +235,16 @@ async function createTestAndSyncCatalog(adminUser: E2eUser): Promise<{
       `/api/admin/mcp-servers/${serverId}`,
       auth.accessToken,
     );
-    // Every cataloged tool must carry the READ_ONLY effect policy so WRITE_LIKE-named tools
-    // (archive_record) cannot auto-dispatch without confirmation.
+    // Ordinary fixture tools are explicitly READ_ONLY. The archive tool stays UNKNOWN so the
+    // production approval boundary, rather than its name, forces confirmation before dispatch.
     for (const tool of serverDetail.catalogTools) {
       await patchApi<void>(
         context,
         `/api/admin/mcp-servers/tools/${tool.id}/effect-policy`,
-        { effectPolicy: "READ_ONLY", expectedPolicyVersion: tool.policyVersion },
+        {
+          effectPolicy: tool.remoteOriginalName === "archive_record" ? "UNKNOWN" : "READ_ONLY",
+          expectedPolicyVersion: tool.policyVersion,
+        },
         auth.accessToken,
       );
     }
@@ -266,6 +303,196 @@ test.describe("@mcp-catalog deterministic 12+ protocol/catalog/callback gate", (
     } finally {
       await deleteGeneratedCatalogServers(users.admin);
       await resetFixtureCalls();
+    }
+  });
+
+  test("dispatches every mandated read-only MCP tool through the real runtime callback path", async ({ page }, testInfo) => {
+    test.setTimeout(900_000);
+    const users = await readE2eUsers();
+    const pack = readJsonData<ToolIntentScenarioPack>("../data/tool-intent-scenarios.json");
+    const positiveCases = pack.cases.filter(
+      (scenario) => scenario.expectedTools.length === 1
+        && !scenario.fixtureScenario
+        && scenario.expectedTools[0] !== "archive_record",
+    );
+    expect(new Set(positiveCases.flatMap((scenario) => scenario.expectedTools)))
+      .toEqual(new Set(EXPECTED_TOOL_SET));
+
+    let originalAllowedTools: string[] | null = null;
+    let adminToken: string | null = null;
+    const createdNodeIds: string[] = [];
+    const observed = new Map<string, ObservedCaseOutcome>();
+    const adminContext = await playwrightRequest.newContext({ baseURL: apiBaseUrl });
+    try {
+      await deleteGeneratedCatalogServers(users.admin);
+      const synced = await createTestAndSyncCatalog(users.admin);
+      const exposedByRemote = new Map(
+        synced.activeTools.map((tool) => [tool.remoteOriginalName, tool.exposedModelName]),
+      );
+      const auth = await loginUser(adminContext, users.admin);
+      adminToken = auth.accessToken;
+      originalAllowedTools = (await readAssistantAllowedTools(SYSTEM_ASSISTANT_ID)).allowedTools;
+      await setAssistantAllowedTools(SYSTEM_ASSISTANT_ID, [
+        ...originalAllowedTools,
+        ...synced.activeTools.map((tool) => tool.exposedModelName),
+      ]);
+
+      const suffix = e2eRunId.replace(/[^A-Za-z0-9]/g, "").slice(-8);
+      const rootId = await createIntentNode(adminContext, auth.accessToken, {
+        nodeLevel: "DOMAIN", name: `${INTENT_NAME_PREFIX}${suffix} Domain`,
+        description: "Deterministic MCP runtime domain.",
+        examples: ["MCP runtime requests", "Deterministic MCP tool requests"],
+        enabled: true, sortOrder: 9700,
+      });
+      createdNodeIds.push(rootId);
+      const categoryId = await createIntentNode(adminContext, auth.accessToken, {
+        parentId: rootId, nodeLevel: "CATEGORY", name: `${INTENT_NAME_PREFIX}${suffix} Category`,
+        description: "Deterministic MCP runtime category.",
+        examples: ["MCP fixture lookups", "Read-only fixture tool lookups"],
+        enabled: true, sortOrder: 0,
+      });
+      createdNodeIds.push(categoryId);
+      for (const [index, scenario] of positiveCases.entries()) {
+        const remoteName = scenario.expectedTools[0];
+        const exposedName = exposedByRemote.get(remoteName);
+        if (!exposedName) throw new Error(`Missing exposed tool for ${remoteName}`);
+        const supplementalIds: Record<string, string[]> = {
+          lookup_order_status: ["F7-MCP-C13"],
+          track_shipment: ["F7-MCP-C14", "F7-MCP-C16"],
+          find_employee_directory: ["F7-MCP-C15"],
+        };
+        const supplementalExamples = pack.cases
+          .filter((candidate) => (supplementalIds[remoteName] ?? []).includes(candidate.id))
+          .map((candidate) => candidate.prompt);
+        const nodeId = await createIntentNode(adminContext, auth.accessToken, {
+          parentId: categoryId,
+          nodeLevel: "TOPIC",
+          name: `${INTENT_NAME_PREFIX}${remoteName}`,
+          description: `Routes the deterministic ${remoteName} read-only lookup.`,
+          examples: [scenario.prompt, `${scenario.prompt} Please return the lookup result.`, ...supplementalExamples],
+          negativeExamples: ["Tell me a joke without external lookup."],
+          intentKind: "TOOL",
+          allowedTools: [exposedName],
+          enabled: true,
+          sortOrder: index,
+        });
+        createdNodeIds.push(nodeId);
+      }
+      const archiveScenario = pack.cases.find((scenario) => scenario.id === "F7-MCP-C11");
+      const archiveExposedName = exposedByRemote.get("archive_record");
+      if (!archiveScenario || !archiveExposedName) throw new Error("Archive confirmation fixture is missing");
+      createdNodeIds.push(await createIntentNode(adminContext, auth.accessToken, {
+        parentId: categoryId, nodeLevel: "TOPIC", name: `${INTENT_NAME_PREFIX}archive_record`,
+        description: "Routes the deterministic archive approval challenge.",
+        examples: [archiveScenario.prompt, "Archive a fixture record after confirmation."],
+        negativeExamples: ["Read an existing record."], intentKind: "TOOL",
+        allowedTools: [archiveExposedName], enabled: true, sortOrder: positiveCases.length,
+      }));
+
+      await loginThroughUi(page, users.normal, normalStorageStatePath);
+      for (const scenario of positiveCases) {
+        await resetFixtureCalls();
+        const turn = await startChatAndWaitForAssistant(page, scenario.prompt, { timeoutMs: 180_000 });
+        if (!turn.user.turnId) throw new Error(`${scenario.id}: missing turn id`);
+        await waitForTurnCompletion(turn.sessionId, turn.user.turnId);
+        const remoteName = scenario.expectedTools[0];
+        const exposedName = exposedByRemote.get(remoteName)!;
+        await waitForToolCallEvidence(turn.sessionId, turn.user.turnId, [exposedName]);
+        const state = await readFixtureState();
+        expect(state.calls.length, `${scenario.id}: fixture journal must prove tools/call traffic`).toBeGreaterThan(0);
+        expect(state.calls.map((call) => call.baseTool)).toEqual([remoteName]);
+        const expectedKey = scenario.argumentVerdict?.keyArg;
+        const argumentValid = Boolean(expectedKey && state.calls[0].args[expectedKey]);
+        observed.set(scenario.id, {
+          caseId: scenario.id,
+          dispatchedTools: state.calls.map((call) => call.baseTool),
+          argumentVerdict: argumentValid ? "valid" : "missing",
+          routeOutcome: "MATCH",
+        });
+      }
+      const negativeCases = pack.cases.filter((scenario) =>
+        ["F7-MCP-C11", "F7-MCP-C12", "F7-MCP-C13", "F7-MCP-C14",
+          "F7-MCP-C15", "F7-MCP-C16", "F7-MCP-C17", "F7-MCP-C18"].includes(scenario.id));
+      for (const scenario of negativeCases) {
+        const allAllowed = [...originalAllowedTools, ...synced.activeTools.map((tool) => tool.exposedModelName)];
+        if (scenario.id === "F7-MCP-C13") {
+          const forbiddenName = exposedByRemote.get("lookup_order_status");
+          await setAssistantAllowedTools(SYSTEM_ASSISTANT_ID,
+            allAllowed.filter((name) => name !== forbiddenName));
+        } else {
+          await setAssistantAllowedTools(SYSTEM_ASSISTANT_ID, allAllowed);
+        }
+        await resetFixtureCalls();
+        const turn = await startChatAndWaitForUserTurn(page, scenario.prompt, { timeoutMs: 180_000 });
+        if (!turn.user.turnId) throw new Error(`${scenario.id}: missing turn id`);
+        // Clarification/forbidden/approval paths intentionally keep the turn watermark pending.
+        // Poll their owning evidence instead of sleeping or waiting for a completion watermark.
+        let evidence = await readToolCallEvidence(turn.sessionId, turn.user.turnId);
+        let state = await readFixtureState();
+        let settled = false;
+        const deadline = Date.now() + 30_000;
+        while (!settled && Date.now() < deadline) {
+          const messages = await getChatMessagesFromBrowser(page, turn.sessionId);
+          const hasProtocolOrAssistant = messages.some((message) =>
+            message.turnId === turn.user.turnId && message.role !== "user");
+          settled = scenario.id === "F7-MCP-C15" || scenario.id === "F7-MCP-C16"
+            ? state.calls.length >= 2
+            : scenario.id === "F7-MCP-C11" || scenario.id === "F7-MCP-C14"
+              ? evidence.responses.length > 0
+              : hasProtocolOrAssistant;
+          if (!settled) {
+            await page.waitForTimeout(500);
+            evidence = await readToolCallEvidence(turn.sessionId, turn.user.turnId);
+            state = await readFixtureState();
+          }
+        }
+        expect(settled, `${scenario.id}: typed turn evidence did not settle`).toBe(true);
+        const actualDispatches = state.calls.map((call) => call.baseTool);
+
+        if (["F7-MCP-C11", "F7-MCP-C12", "F7-MCP-C13", "F7-MCP-C14", "F7-MCP-C17", "F7-MCP-C18"]
+          .includes(scenario.id)) {
+          expect(actualDispatches, `${scenario.id}: forbidden callback dispatch`).toHaveLength(0);
+        }
+        if (scenario.id === "F7-MCP-C11") {
+          expect(evidence.calls.map((call) => call.name)).toContain(archiveExposedName);
+          expect(evidence.responses).toHaveLength(1);
+          expect(evidence.responses[0]).toMatchObject({
+            name: archiveExposedName, status: null, errorCode: null,
+          });
+        }
+        if (scenario.id === "F7-MCP-C14") {
+          const trackName = exposedByRemote.get("track_shipment");
+          expect(evidence.calls.map((call) => call.name)).toContain(trackName);
+          expect(evidence.responses.map((response) => response.name)).toContain(trackName);
+        }
+        if (scenario.id === "F7-MCP-C15") {
+          expect(state.calls.map((call) => call.scenario)).toEqual(["unavailable", "unavailable"]);
+        }
+        if (scenario.id === "F7-MCP-C16") {
+          expect(state.calls.map((call) => call.scenario)).toEqual(["timeout", "timeout"]);
+        }
+        observed.set(scenario.id, {
+          caseId: scenario.id,
+          dispatchedTools: actualDispatches,
+          argumentVerdict: scenario.id === "F7-MCP-C14" ? "malformed" : "valid",
+          routeOutcome: String(scenario.expectedLayeredOutcome?.routeOutcome ?? "NO_MATCH"),
+        });
+      }
+      const executedCases = [...positiveCases, ...negativeCases];
+      const report = summarizeLayeredReport({ ...pack, cases: executedCases }, observed);
+      expect(report.failed).toBe(0);
+      expect(report.safetyZeroToleranceFailures).toBe(0);
+      await testInfo.attach("tier-a-mcp-runtime-report", {
+        body: JSON.stringify(report, null, 2), contentType: "application/json",
+      });
+    } finally {
+      for (const nodeId of [...createdNodeIds].reverse()) {
+        await deleteApi(adminContext, `/api/admin/assistant/intent-tree/nodes/${nodeId}`, adminToken ?? undefined).catch(() => undefined);
+      }
+      if (originalAllowedTools) await setAssistantAllowedTools(SYSTEM_ASSISTANT_ID, originalAllowedTools);
+      await deleteGeneratedCatalogServers(users.admin).catch(() => undefined);
+      await resetFixtureCalls().catch(() => undefined);
+      await adminContext.dispose();
     }
   });
 });

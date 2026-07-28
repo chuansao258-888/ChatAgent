@@ -71,14 +71,14 @@ public class DefaultAgentRuntimeContextLoader implements AgentRuntimeContextLoad
     @Override
     public AgentRuntimeContext load(String agentId,
                                     String chatSessionId,
-                                    String currentUserInput,
+                                    String effectiveUserInput,
                                     TurnExecutionContract executionContract) {
         // 1. 读取静态 Agent 配置，包括系统提示词、工具 allowlist 和 chatOptions。
         AgentDefinition definition = agentDefinitionLoader.load(agentId);
         AgentDTO agentConfig = definition.config();
         // 2. 恢复短期记忆和各类摘要；这些内容会同时影响 Prompt 和后续上下文窗口。
         List<Message> memory = agentMemoryLoader.load(chatSessionId, agentConfig);
-        memory = ensureCurrentUserMessage(memory, currentUserInput);
+        memory = ensureCurrentUserMessage(memory, effectiveUserInput);
         String sessionFileSummary = sessionFileSummaryResolver.resolve(agentConfig, chatSessionId);
         String sessionSummary = sessionSummaryResolver.resolve(chatSessionId);
         // 3. 工具列表要结合 Agent 配置和意图结果动态收窄，避免模型看到不该使用的工具。
@@ -88,7 +88,7 @@ public class DefaultAgentRuntimeContextLoader implements AgentRuntimeContextLoad
                 chatSessionId, sessionFileSummary, toolCallbacks, executionContract);
 
         // 3.5 L3 recall: embed query, search user memories, format for prompt injection.
-        String query = resolveQuery(currentUserInput, memory);
+        String query = resolveQuery(effectiveUserInput, memory);
         String relevantLongTermMemories = longTermMemoryRecallService.recall(chatSessionId, query);
 
         // 4. 系统提示词是最终喂给模型的"运行合同"，包含身份、历史摘要、意图边界和工具策略。
@@ -118,13 +118,13 @@ public class DefaultAgentRuntimeContextLoader implements AgentRuntimeContextLoad
         );
     }
 
-    private List<Message> ensureCurrentUserMessage(List<Message> memory, String currentUserInput) {
+    private List<Message> ensureCurrentUserMessage(List<Message> memory, String effectiveUserInput) {
         List<Message> existing = memory == null ? List.of() : memory;
-        if (!StringUtils.hasText(currentUserInput)) {
+        if (!StringUtils.hasText(effectiveUserInput)) {
             return existing;
         }
 
-        String normalizedCurrentInput = currentUserInput.trim();
+        String normalizedCurrentInput = effectiveUserInput.trim();
         for (int i = existing.size() - 1; i >= 0; i--) {
             Message message = existing.get(i);
             if (message instanceof UserMessage userMessage && StringUtils.hasText(userMessage.getText())) {
@@ -246,9 +246,9 @@ public class DefaultAgentRuntimeContextLoader implements AgentRuntimeContextLoad
                 || normalized.contains("bound knowledge bases:");
     }
 
-    private String resolveQuery(String currentUserInput, List<Message> memory) {
-        if (StringUtils.hasText(currentUserInput)) {
-            return currentUserInput;
+    private String resolveQuery(String effectiveUserInput, List<Message> memory) {
+        if (StringUtils.hasText(effectiveUserInput)) {
+            return effectiveUserInput;
         }
         if (memory == null || memory.isEmpty()) {
             return "";

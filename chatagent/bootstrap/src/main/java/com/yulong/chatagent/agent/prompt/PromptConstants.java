@@ -26,6 +26,8 @@ public final class PromptConstants {
     // ── 意图路由 ───────────────────────────────────────────────────────
     public static final String INTENT_TASK_PLANNER = "intent/task-planner-v2.md";
     public static final String INTENT_ROUTE_BINDER = "intent/route-binder.md";
+    public static final String INTENT_ROUTE_CHOICE_REPLY = "intent/route-choice-reply.md";
+    public static final String INTENT_TASK_CLARIFICATION_PATCH = "intent/task-clarification-patch.md";
 
     // ── RAG 入库/切分 ──────────────────────────────────────────────────
     public static final String RAG_DOC_METADATA = "rag/ingestion/document-metadata.md";

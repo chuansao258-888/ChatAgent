@@ -6,6 +6,6 @@ import com.yulong.chatagent.agent.runtime.contract.TurnExecutionContract;
 public interface AgentRuntimeContextLoader {
     AgentRuntimeContext load(String agentId,
                              String chatSessionId,
-                             String currentUserInput,
+                             String effectiveUserInput,
                              TurnExecutionContract executionContract);
 }

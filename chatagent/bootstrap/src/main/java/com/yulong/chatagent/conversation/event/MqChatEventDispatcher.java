@@ -52,6 +52,9 @@ public class MqChatEventDispatcher implements ChatEventDispatcher {
     }
 
     private String idempotencyKey(ChatEvent event) {
+        if (org.springframework.util.StringUtils.hasText(event.getDispatchIdempotencyKey())) {
+            return event.getSessionId() + ":clarification:" + event.getDispatchIdempotencyKey();
+        }
         return event.getSessionId() + ":" + event.getTurnId();
     }
 }

@@ -281,7 +281,7 @@ public class IntentTreeFacadeServiceImpl implements IntentTreeFacadeService {
         // here would make every tool action look like a knowledge-base question.
         AgentDTO assistant = internalAssistantService.getRequiredAssistant();
         StructuredUserTaskPlanner.Result planned = taskPlanner.plan(new TurnPreparationContext(
-                assistant.getId(), null, taskText, List.of(), false, false, null));
+                assistant.getId(), null, null, taskText, List.of(), false, false, null));
         if (!planned.successful()) {
             return new RoutePreviewResponse(IntentBindingStatus.FAILED, null,
                     "PREVIEW_TASK_PLAN_FAILED", false);

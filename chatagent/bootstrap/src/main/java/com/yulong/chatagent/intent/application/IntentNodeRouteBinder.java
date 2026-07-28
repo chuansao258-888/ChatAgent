@@ -163,6 +163,23 @@ public class IntentNodeRouteBinder {
             List<IntentNodeDTO> compatible =
                     compatibleNodes(task, tree, quality, currentToolNames, authorizedKbIds);
             candidateCount[0] += compatible.size();
+
+            // A task the user already answered carries a resolution marker: status MATCHED plus the
+            // chosen node ID and no governance. Re-classifying it would ask the same question again,
+            // so the node is honoured here — but the binding is still derived from the tree, so the
+            // binder stays the sole governance authority. The node must still be compatible: one
+            // that was deleted, disabled or lost its capability since the question was asked falls
+            // back to unmatched rather than dispatching against stale scope.
+            String resolvedNodeId = userResolvedNodeId(task);
+            if (resolvedNodeId != null) {
+                boolean stillOffered = compatible.stream()
+                        .anyMatch(node -> resolvedNodeId.equals(node.getId()));
+                bindings.put(task.taskId(), stillOffered
+                        ? matchedBinding(tree, resolvedNodeId)
+                        : unmatchedBinding(task, defaultKbIds));
+                continue;
+            }
+
             IntentNodeDTO exact = uniqueExactMatch(task.objective(), compatible);
             if (exact != null) {
                 exactMatchCount++;
@@ -359,6 +376,20 @@ public class IntentNodeRouteBinder {
                     ? "failed" : failure.name().toLowerCase(Locale.ROOT);
             default -> "no_match";
         };
+    }
+
+    /**
+     * The node a user chose in a clarification, or null when this task still needs routing.
+     *
+     * <p>Only a MATCHED binding carrying a node ID counts. AMBIGUOUS and FAILED bindings from an
+     * earlier pass are deliberately re-classified rather than short-circuited.</p>
+     */
+    private String userResolvedNodeId(TurnTask task) {
+        IntentNodeBinding binding = task.governanceBinding();
+        return binding != null
+                && binding.status() == IntentBindingStatus.MATCHED
+                && StringUtils.hasText(binding.nodeId())
+                ? binding.nodeId() : null;
     }
 
     /** Bound node kind for one task; never a node ID or path. */

@@ -54,6 +54,27 @@ class TurnPreparationContextAssemblerTest {
                 .isLessThanOrEqualTo(12);
     }
 
+    @Test
+    void shouldExcludeClarificationProtocolMessagesFromSemanticHistory() {
+        IntentOperationalProperties properties = new IntentOperationalProperties();
+        TurnPreparationContextAssembler assembler = new TurnPreparationContextAssembler(properties);
+        ChatMessageDTO.MetaData protocol = ChatMessageDTO.MetaData.builder()
+                .taskClarification(new ChatMessageDTO.TaskClarificationMetadata(
+                        true, "clarification-1", "ROUTE_CHOICE", "PENDING", List.of(), null))
+                .build();
+        ChatMessageDTO prompt = message(
+                "a1", "t1", 1L, ChatMessageDTO.RoleType.ASSISTANT, "Choose one", true);
+        prompt.setMetadata(protocol);
+        ChatMessageDTO reply = message(
+                "u1", "t2", 2L, ChatMessageDTO.RoleType.USER, "Orders", true);
+        reply.setMetadata(protocol);
+
+        TurnPreparationContext context = assembler.assemble(
+                "agent", "session", "next", "current", List.of(prompt, reply), null);
+
+        assertThat(context.recentVisibleTurns()).isEmpty();
+    }
+
     private ChatMessageDTO message(String id, String turnId, Long seq,
                                    ChatMessageDTO.RoleType role, String content,
                                    boolean completed) {

@@ -96,14 +96,16 @@ class ConversationTurnPreparationServiceLogTest {
         IntentNodeRouteBinder routeBinder = mock(IntentNodeRouteBinder.class);
         TurnExecutionContractBuilder contractBuilder = mock(TurnExecutionContractBuilder.class);
         IntentTreeCacheManager intentTreeCacheManager = mock(IntentTreeCacheManager.class);
-        PendingTaskClarificationStore clarificationStore = mock(PendingTaskClarificationStore.class);
+        TaskClarificationStore clarificationStore = mock(TaskClarificationStore.class);
         PendingToolApprovalStore approvalStore = mock(PendingToolApprovalStore.class);
         when(planner.plan(any())).thenReturn(
                 StructuredUserTaskPlanner.Result.failure(failure, stage));
         ConversationTurnPreparationService service = new ConversationTurnPreparationService(
                 planner, routeBinder, null, contractBuilder, intentTreeCacheManager,
-                clarificationStore, approvalStore, null, null,
-                new IntentOperationalProperties(), new AgentRunPolicyProperties(),
+                clarificationStore, mock(TaskClarificationCoordinator.class),
+                mock(RouteChoiceReplyInterpreter.class), mock(TaskClarificationControlInterpreter.class),
+                approvalStore, mock(ToolApprovalReplyInterpreter.class), null,
+                new AgentRunPolicyProperties(),
                 new WebSearchProperties(), new ObjectMapper());
 
         TurnPreparationResult result = service.prepare(

@@ -17,6 +17,9 @@ import { useAuth } from "../../hooks/useAuth.ts";
 import { useChatSessions } from "../../hooks/useChatSessions.ts";
 import type {
   ChatMessageVO,
+  ChatMessageVOMetadata,
+  TaskClarificationChoice,
+  TaskClarificationMetadata,
   SseMessage,
   SseMessageType,
 } from "../../types";
@@ -417,8 +420,11 @@ const AgentChatView: React.FC = () => {
     mergeRealtimeMessages,
   ]);
 
-  const handleSendMessage = async (value: string | { text: string }) => {
+  const handleSendMessage = async (
+    value: string | { text: string; metadata?: ChatMessageVOMetadata },
+  ) => {
     const message = typeof value === "string" ? value : value.text;
+    const messageMetadata = typeof value === "string" ? undefined : value.metadata;
 
     if (!message || !message.trim()) {
       return;
@@ -465,6 +471,7 @@ const AgentChatView: React.FC = () => {
       turnId,
       role: "user",
       content: message,
+      metadata: messageMetadata,
     };
 
     setMessages((prev) => [...prev, tempUserMessage]);
@@ -495,6 +502,7 @@ const AgentChatView: React.FC = () => {
           turnId,
           role: "user",
           content: message,
+          metadata: messageMetadata,
         });
         setPendingTurnId(activeChatSessionId, response.turnId);
         setActivePendingTurnId(response.turnId);
@@ -515,6 +523,24 @@ const AgentChatView: React.FC = () => {
       console.warn("Reconciliation fetch failed after successful send:", error);
     }
   };
+
+  const handleClarificationChoice = (
+    clarification: TaskClarificationMetadata,
+    choice: TaskClarificationChoice,
+  ) =>
+    handleSendMessage({
+      text: choice.label,
+      metadata: {
+        taskClarification: {
+          protocolMessage: true,
+          clarificationId: clarification.clarificationId,
+          kind: clarification.kind,
+          status: "RESOLVED",
+          choices: [],
+          selectedChoiceId: choice.choiceId,
+        },
+      },
+    });
 
   const handleUploadFile = useCallback(
     async (file: File) => {
@@ -686,6 +712,7 @@ const AgentChatView: React.FC = () => {
         persistentErrorText={persistentErrorText}
         onRetryLastMessage={retryMessage ? handleRetryLastMessage : undefined}
         onDismissError={persistentErrorText ? clearPersistentError : undefined}
+        onSelectClarification={handleClarificationChoice}
       />
       <div className="bg-[#212121] px-5 pb-6 pt-2 md:px-8">
         <AgentChatInput

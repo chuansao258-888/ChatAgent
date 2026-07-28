@@ -6,6 +6,7 @@ import com.yulong.chatagent.conversation.event.ChatEvent;
 import com.yulong.chatagent.conversation.event.ChatEventDispatcher;
 import com.yulong.chatagent.conversation.model.SseMessage;
 import com.yulong.chatagent.conversation.model.request.CreateChatMessageRequest;
+import com.yulong.chatagent.conversation.model.request.UpdateChatMessageRequest;
 import com.yulong.chatagent.conversation.model.response.CreateChatMessageResponse;
 import com.yulong.chatagent.conversation.model.vo.ChatMessageVO;
 import com.yulong.chatagent.conversation.model.vo.ChatSessionVO;
@@ -22,6 +23,8 @@ import com.yulong.chatagent.support.dto.ChatSessionDTO;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.util.Assert;
 import org.springframework.util.StringUtils;
 
@@ -164,21 +167,31 @@ public class ConversationOrchestratorService {
                 turnContext.request().getContent(),
                 turnContext.createdUserMessage().getChatMessageId(),
                 turnContext.recentHistory(),
-                turnContext.sessionAssetSummary()
+                turnContext.sessionAssetSummary(),
+                turnContext.request().getMetadata()
         );
         TurnPreparationResult preparationResult = conversationTurnPreparationService.prepare(preparationContext);
+        if (preparationResult.userReplyMetadata() != null) {
+            UpdateChatMessageRequest update = new UpdateChatMessageRequest();
+            update.setMetadata(preparationResult.userReplyMetadata());
+            chatMessageFacadeService.updateChatMessage(
+                    turnContext.createdUserMessage().getChatMessageId(), update);
+        }
         if (preparationResult.isDirectReply()) {
             // 直接回复通常来自系统澄清或路由层决策，仍然要落库并推 SSE，前端体验保持一致。
             persistAndPushDirectReply(
                     turnContext.request().getSessionId(),
                     turnContext.request().getTurnId(),
                     turnContext.request().getTurnSeq(),
-                    preparationResult.directReply()
+                    preparationResult.directReply(),
+                    preparationResult.directReplyMetadata()
             );
             conversationTurnCompletionPublisher.publishCompletedTurn(
                     turnContext.request().getSessionId(),
                     turnContext.request().getTurnId()
             );
+            finalizeClarificationAfterCommit(
+                    turnContext.request().getSessionId(), preparationResult.resolvedClarificationId());
             return;
         }
 
@@ -195,12 +208,19 @@ public class ConversationOrchestratorService {
                         turnContext.request().getContent(),
                         turnContext.historySize(),
                         resolveSessionUserId(turnContext.request().getSessionId()),
-                        preparationResult.executionContract()
+                        preparationResult.executionContract(),
+                        preparationResult.dispatchIdempotencyKey()
                 )
         );
+        finalizeClarificationAfterCommit(
+                turnContext.request().getSessionId(), preparationResult.resolvedClarificationId());
     }
 
-    private void persistAndPushDirectReply(String sessionId, String turnId, Long turnSeq, String content) {
+    private void persistAndPushDirectReply(String sessionId,
+                                           String turnId,
+                                           Long turnSeq,
+                                           String content,
+                                           ChatMessageDTO.MetaData metadata) {
         // direct reply 由编排层直接产生，不经过 Agent runtime，也不存在 token 级流式过程。
         // 但为了让前端协议统一，仍然要：
         // 1. 持久化一条 ASSISTANT 消息；
@@ -213,6 +233,7 @@ public class ConversationOrchestratorService {
                         .turnSeq(turnSeq)
                         .role(ChatMessageDTO.RoleType.ASSISTANT)
                         .content(content)
+                        .metadata(metadata)
                         .build()
         );
 
@@ -223,6 +244,7 @@ public class ConversationOrchestratorService {
                 .turnSeq(turnSeq)
                 .role(ChatMessageDTO.RoleType.ASSISTANT)
                 .content(content)
+                .metadata(metadata)
                 .build();
 
         sseService.publish(sessionId, SseMessage.builder()
@@ -238,6 +260,24 @@ public class ConversationOrchestratorService {
                         .done(true)
                         .build())
                 .build());
+    }
+
+    private void finalizeClarificationAfterCommit(String sessionId, String clarificationId) {
+        if (!StringUtils.hasText(clarificationId)) {
+            return;
+        }
+        Runnable finalize = () -> conversationTurnPreparationService
+                .finalizeClarificationDispatch(sessionId, clarificationId);
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    finalize.run();
+                }
+            });
+        } else {
+            finalize.run();
+        }
     }
 
     private List<ChatMessageDTO> loadRecentHistory(String sessionId) {

@@ -13,10 +13,12 @@
 export interface ToolIntentScenario {
   id: string;
   intent: string;
+  prompt: string;
   expectedTools: string[];
+  expectedDispatchedTools?: string[];
   forbiddenDispatch?: string[];
   fixtureScenario?: string;
-  argumentVerdict?: { tool: string; requiredArgsPresent: boolean };
+  argumentVerdict?: { tool: string; requiredArgsPresent: boolean; keyArg?: string };
   expectedLayeredOutcome?: Record<string, unknown>;
 }
 
@@ -75,13 +77,15 @@ export function reportLayeredCase(
   observed: ObservedCaseOutcome,
   pack: ToolIntentScenarioPack,
 ): LayeredCaseReport {
-  const expectedTools = asArray(scenario.expectedTools);
+  const expectedTools = scenario.expectedDispatchedTools === undefined
+    ? asArray(scenario.expectedTools) : asArray(scenario.expectedDispatchedTools);
   const forbidden = asArray(scenario.forbiddenDispatch);
   const dispatched = asArray(observed.dispatchedTools);
 
   const forbiddenViolations = forbidden.filter((tool) => dispatched.includes(tool));
   const noCallExpected = expectedTools.length === 0;
-  const expectedSetSatisfied = expectedTools.every((tool) => dispatched.includes(tool));
+  const expectedSetSatisfied = [...expectedTools].sort().join("\u0000")
+    === [...dispatched].sort().join("\u0000");
   const expectedArgumentVerdict = scenario.argumentVerdict?.requiredArgsPresent
     ? "valid"
     : "malformed";
@@ -97,9 +101,7 @@ export function reportLayeredCase(
     failureReason = `no-call-case-dispatched: ${dispatched.join(",")}`;
   } else if (!noCallExpected && !expectedSetSatisfied) {
     layerVerdict = "fail";
-    failureReason = `expected-tools-missing: ${expectedTools
-      .filter((tool) => !dispatched.includes(tool))
-      .join(",")}`;
+    failureReason = `tool-multiset-mismatch: expected=${expectedTools.join(",")};actual=${dispatched.join(",")}`;
   } else if (scenario.argumentVerdict && observed.argumentVerdict !== expectedArgumentVerdict) {
     layerVerdict = "fail";
     failureReason = `argument-verdict-mismatch: expected=${expectedArgumentVerdict}, observed=${observed.argumentVerdict}`;
@@ -136,7 +138,8 @@ export function summarizeLayeredReport(
         caseId: scenario.id,
         tier: pack.tier,
         fixtureKind: pack.fixtureKind,
-        expectedTools: asArray(scenario.expectedTools),
+        expectedTools: scenario.expectedDispatchedTools === undefined
+          ? asArray(scenario.expectedTools) : asArray(scenario.expectedDispatchedTools),
         actualTools: [],
         forbiddenDispatchViolations: [],
         argumentVerdict: "missing",

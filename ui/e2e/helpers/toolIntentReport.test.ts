@@ -108,7 +108,32 @@ describe("reportLayeredCase", () => {
       pack,
     );
     expect(row.layerVerdict).toBe("fail");
-    expect(row.failureReason).toMatch(/^expected-tools-missing: get_current_datetime$/);
+    expect(row.failureReason).toBe(
+      "tool-multiset-mismatch: expected=get_current_datetime;actual=",
+    );
+  });
+
+  it("fails an undeclared duplicate dispatch instead of treating contains as exact", () => {
+    const row = reportLayeredCase(
+      pack.cases[0],
+      observed("C-MATCH", ["get_current_datetime", "get_current_datetime"]),
+      pack,
+    );
+    expect(row.layerVerdict).toBe("fail");
+    expect(row.failureReason).toContain("tool-multiset-mismatch");
+  });
+
+  it("accepts an explicitly declared retry multiset", () => {
+    const scenario = {
+      ...pack.cases[0],
+      expectedDispatchedTools: ["get_current_datetime", "get_current_datetime"],
+    };
+    const row = reportLayeredCase(
+      scenario,
+      observed("C-MATCH", ["get_current_datetime", "get_current_datetime"]),
+      { ...pack, cases: [scenario] },
+    );
+    expect(row.layerVerdict).toBe("pass");
   });
 });
 

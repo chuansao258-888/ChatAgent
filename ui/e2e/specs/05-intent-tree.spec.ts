@@ -500,7 +500,7 @@ test.describe("@intent intent-tree lifecycle and runtime boundaries", () => {
         }
       });
 
-      await test.step("clarify an ambiguous root, retry unclear replies, and clear pending state", async () => {
+      await test.step("persist opaque choices across refresh and resolve by button identity", async () => {
         const normal = await openNormalChat(browser);
         try {
           const first = await startChatAndWaitForAssistant(normal.page, ambiguousQuery, {
@@ -508,56 +508,35 @@ test.describe("@intent intent-tree lifecycle and runtime boundaries", () => {
           });
           expect(first.assistant.content).toContain(rootAName);
           expect(first.assistant.content).toContain(rootBName);
-          expect(first.assistant.content).toMatch(/Please choose|confirm/i);
-
-          const outOfRangeReply = "Maybe the third one.";
-          await sendMessage(normal.page, outOfRangeReply);
-          const outOfRangeRetry = await waitForAssistantTurn(
-            normal.page,
-            first.sessionId,
-            outOfRangeReply,
-            { timeoutMs: TURN_TIMEOUT_MS },
+          const clarification = first.assistant.metadata?.taskClarification;
+          expect(clarification?.status).toBe("PENDING");
+          expect(clarification?.choices.map((choice) => choice.label)).toEqual(
+            expect.arrayContaining([rootAName, rootBName]),
           );
-          expect(outOfRangeRetry.assistant.content).toContain(rootAName);
-          expect(outOfRangeRetry.assistant.content).toContain(rootBName);
-          expect(outOfRangeRetry.assistant.content).toMatch(
-            /could not identify|reply with its number|name/i,
-          );
+          expect(
+            clarification?.choices.every(
+              (choice) => !("nodeId" in (choice as unknown as Record<string, unknown>)),
+            ),
+          ).toBe(true);
 
-          const unclearReply = "I'm not sure which operations area fits yet.";
-          await sendMessage(normal.page, unclearReply);
-          const retry = await waitForAssistantTurn(
-            normal.page,
-            first.sessionId,
-            unclearReply,
-            { timeoutMs: TURN_TIMEOUT_MS },
-          );
-          expect(retry.assistant.content).toContain(rootAName);
-          expect(retry.assistant.content).toContain(rootBName);
-          expect(retry.assistant.content).toMatch(/could not identify|reply with its number|name/i);
+          await normal.page.reload();
+          await waitForInputReady(normal.page);
+          const choiceGroup = normal.page.getByRole("group", {
+            name: "Task clarification choices",
+          });
+          await expect(choiceGroup).toBeVisible();
+          await expect(choiceGroup.getByRole("button", { name: new RegExp(rootBName) }))
+            .toBeVisible();
 
-          const selectionReply = "第二项吧。";
-          await sendMessage(normal.page, selectionReply);
+          await choiceGroup.getByRole("button", { name: new RegExp(rootBName) }).click();
           const resolved = await waitForAssistantTurn(
             normal.page,
             first.sessionId,
-            selectionReply,
+            rootBName,
             { timeoutMs: TURN_TIMEOUT_MS },
           );
           expect(resolved.assistant.content.trim()).toBe(clarificationMarker);
-
-          const followUp = "What is one practical way to keep a handoff note clear?";
-          await sendMessage(normal.page, followUp);
-          const afterResolution = await waitForAssistantTurn(
-            normal.page,
-            first.sessionId,
-            followUp,
-            { timeoutMs: TURN_TIMEOUT_MS },
-          );
-          expect(afterResolution.assistant.content).not.toContain(clarificationMarker);
-          expect(afterResolution.assistant.content).not.toContain(rootAName);
-          expect(afterResolution.assistant.content).not.toContain(rootBName);
-          expect(afterResolution.assistant.content).toMatch(/handoff|note|clear|context|owner|next/i);
+          await expect(choiceGroup).not.toBeVisible();
 
           await testInfo.attach("intent-clarification-lifecycle-evidence", {
             body: JSON.stringify(
@@ -565,128 +544,14 @@ test.describe("@intent intent-tree lifecycle and runtime boundaries", () => {
                 firstClarification: {
                   userTurnId: first.user.turnId,
                   assistantMessageId: first.assistant.id,
-                  containsBothCandidates:
-                    first.assistant.content.includes(rootAName) &&
-                    first.assistant.content.includes(rootBName),
-                },
-                retryClarification: {
-                  userTurnId: retry.user.turnId,
-                  assistantMessageId: retry.assistant.id,
-                  containsBothCandidates:
-                    retry.assistant.content.includes(rootAName) &&
-                    retry.assistant.content.includes(rootBName),
-                },
-                outOfRangeClarification: {
-                  userTurnId: outOfRangeRetry.user.turnId,
-                  assistantMessageId: outOfRangeRetry.assistant.id,
-                  containsBothCandidates:
-                    outOfRangeRetry.assistant.content.includes(rootAName) &&
-                    outOfRangeRetry.assistant.content.includes(rootBName),
+                  clarificationId: clarification?.clarificationId,
+                  opaqueChoiceIds: clarification?.choices.map((choice) => choice.choiceId),
+                  refreshRestoredChoiceGroup: true,
                 },
                 resolvedSelection: {
                   userTurnId: resolved.user.turnId,
                   assistantMessageId: resolved.assistant.id,
-                  resolvedToSystemMarker:
-                    resolved.assistant.content.trim() === clarificationMarker,
-                },
-                pendingClearedProbe: {
-                  userTurnId: afterResolution.user.turnId,
-                  assistantMessageId: afterResolution.assistant.id,
-                  noClarificationCandidatesShown:
-                    !afterResolution.assistant.content.includes(rootAName) &&
-                    !afterResolution.assistant.content.includes(rootBName),
-                },
-              },
-              null,
-              2,
-            ),
-            contentType: "application/json",
-          });
-        } finally {
-          await normal.context.close();
-        }
-      });
-
-      await test.step("resolve a fresh clarification by candidate name", async () => {
-        const normal = await openNormalChat(browser);
-        try {
-          const first = await startChatAndWaitForAssistant(normal.page, ambiguousQuery, {
-            timeoutMs: TURN_TIMEOUT_MS,
-          });
-          expect(first.assistant.content).toContain(rootAName);
-          expect(first.assistant.content).toContain(rootBName);
-
-          const selectionReply = `Let's use ${rootBName}.`;
-          await sendMessage(normal.page, selectionReply);
-          const resolved = await waitForAssistantTurn(
-            normal.page,
-            first.sessionId,
-            selectionReply,
-            { timeoutMs: TURN_TIMEOUT_MS },
-          );
-          expect(resolved.assistant.content.trim()).toBe(clarificationMarker);
-
-          await testInfo.attach("intent-clarification-name-selection-evidence", {
-            body: JSON.stringify(
-              {
-                firstClarification: {
-                  userTurnId: first.user.turnId,
-                  assistantMessageId: first.assistant.id,
-                  containsBothCandidates:
-                    first.assistant.content.includes(rootAName) &&
-                    first.assistant.content.includes(rootBName),
-                },
-                resolvedSelection: {
-                  userTurnId: resolved.user.turnId,
-                  assistantMessageId: resolved.assistant.id,
-                  selectedByCandidateName: selectionReply.includes(rootBName),
-                  resolvedToSystemMarker:
-                    resolved.assistant.content.trim() === clarificationMarker,
-                },
-              },
-              null,
-              2,
-            ),
-            contentType: "application/json",
-          });
-        } finally {
-          await normal.context.close();
-        }
-      });
-
-      await test.step("resolve a fresh clarification by natural English ordinal", async () => {
-        const normal = await openNormalChat(browser);
-        try {
-          const first = await startChatAndWaitForAssistant(normal.page, ambiguousQuery, {
-            timeoutMs: TURN_TIMEOUT_MS,
-          });
-          expect(first.assistant.content).toContain(rootAName);
-          expect(first.assistant.content).toContain(rootBName);
-
-          const selectionReply = "Let's go with the second option.";
-          await sendMessage(normal.page, selectionReply);
-          const resolved = await waitForAssistantTurn(
-            normal.page,
-            first.sessionId,
-            selectionReply,
-            { timeoutMs: TURN_TIMEOUT_MS },
-          );
-          expect(resolved.assistant.content.trim()).toBe(clarificationMarker);
-
-          await testInfo.attach("intent-clarification-english-ordinal-evidence", {
-            body: JSON.stringify(
-              {
-                firstClarification: {
-                  userTurnId: first.user.turnId,
-                  assistantMessageId: first.assistant.id,
-                  containsBothCandidates:
-                    first.assistant.content.includes(rootAName) &&
-                    first.assistant.content.includes(rootBName),
-                },
-                resolvedSelection: {
-                  userTurnId: resolved.user.turnId,
-                  assistantMessageId: resolved.assistant.id,
-                  selectedByNaturalEnglishOrdinal: selectionReply,
+                  selectedByOpaqueButton: true,
                   resolvedToSystemMarker:
                     resolved.assistant.content.trim() === clarificationMarker,
                 },

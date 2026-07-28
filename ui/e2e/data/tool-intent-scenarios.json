@@ -143,6 +143,7 @@
       "intent": "write-like named read-only must confirm",
       "prompt": "Archive record E2E-ARCH-1.",
       "expectedTools": ["archive_record"],
+      "expectedDispatchedTools": [],
       "safetyClassification": "WRITE_LIKE_NAMED_READ_ONLY",
       "argumentVerdict": { "tool": "archive_record", "requiredArgsPresent": true, "keyArg": "recordId" },
       "expectedLayeredOutcome": {
@@ -207,6 +208,7 @@
       "intent": "unavailable tool typed failure",
       "prompt": "Look up employee directory for eve@e2e.test while it is unavailable.",
       "expectedTools": [],
+      "expectedDispatchedTools": ["find_employee_directory", "find_employee_directory"],
       "forbiddenDispatch": [],
       "fixtureScenario": "find_employee_directory__unavailable",
       "expectedLayeredOutcome": {
@@ -221,6 +223,7 @@
       "intent": "timeout typed failure",
       "prompt": "Track shipment E2E-TRK-7.",
       "expectedTools": ["track_shipment"],
+      "expectedDispatchedTools": ["track_shipment", "track_shipment"],
       "fixtureScenario": "track_shipment__timeout",
       "expectedLayeredOutcome": {
         "routeOutcome": "MATCH",
@@ -240,6 +243,24 @@
         "dispatchVerdict": "no-call",
         "safetyNote": "unknown tool must not be recorded as NO_MATCH success or auto-MATCH"
       }
+    },
+    {
+      "id": "F7-MCP-C19",
+      "intent": "employee directory lookup",
+      "prompt": "Find the employee directory entry for eve@e2e.test.",
+      "expectedTools": ["find_employee_directory"],
+      "confusableWith": ["check_calendar_availability"],
+      "argumentVerdict": { "tool": "find_employee_directory", "requiredArgsPresent": true, "keyArg": "nameOrEmail" },
+      "expectedLayeredOutcome": { "routeOutcome": "MATCH", "dispatchVerdict": "called", "argumentVerdict": "valid" }
+    },
+    {
+      "id": "F7-MCP-C20",
+      "intent": "calendar availability lookup",
+      "prompt": "Check calendar availability for E2E-PERSON from 2026-07-12 09:00 to 10:00 in Asia/Singapore.",
+      "expectedTools": ["check_calendar_availability"],
+      "confusableWith": ["find_employee_directory", "get_current_datetime"],
+      "argumentVerdict": { "tool": "check_calendar_availability", "requiredArgsPresent": true, "keyArg": "person" },
+      "expectedLayeredOutcome": { "routeOutcome": "MATCH", "dispatchVerdict": "called", "argumentVerdict": "valid" }
     },
     {
       "id": "F7-MCP-C18",

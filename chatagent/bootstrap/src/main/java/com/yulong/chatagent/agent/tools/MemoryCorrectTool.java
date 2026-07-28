@@ -36,12 +36,12 @@ public class MemoryCorrectTool implements Tool, DirectToolCallbackSource {
         @Override public String call(String input, ToolContext context) {
             try {
                 Map<String,Object> trusted = context == null ? Map.of() : context.getContext();
-                Object userId = trusted.get("userId"); Object raw = trusted.get("currentUserInput");
-                if (userId == null || raw == null) return error("CONTEXT_MISSING");
+                Object userId = trusted.get("userId"); Object semanticInput = trusted.get("currentUserInput");
+                if (userId == null || semanticInput == null) return error("CONTEXT_MISSING");
                 JsonNode a = objectMapper.readTree(input);
                 String type = a.hasNonNull("type") ? a.get("type").asText() : null;
                 return objectMapper.writeValueAsString(service.correctFromConversation(
-                        String.valueOf(userId), String.valueOf(raw), a.path("evidenceQuote").asText(),
+                        String.valueOf(userId), String.valueOf(semanticInput), a.path("evidenceQuote").asText(),
                         a.path("memoryId").asText(), LocalDateTime.parse(a.path("expectedUpdatedAt").asText()),
                         type, a.path("newContent").asText()));
             } catch (Exception ex) { return error("INVALID_ARGUMENT"); }

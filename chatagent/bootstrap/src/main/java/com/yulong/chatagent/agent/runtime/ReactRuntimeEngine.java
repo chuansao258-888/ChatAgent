@@ -535,7 +535,8 @@ public class ReactRuntimeEngine implements AgentRuntimeEngine {
                 policy.getMaxToolCallsPerStep(),
                 executionContract,
                 pendingSlice,
-                finalSynthesis);
+                finalSynthesis,
+                task == null ? null : task.objective());
         this.toolExecutionEngine = new AgentToolExecutionEngine(
                 callbacks,
                 runContext.chatOptions(),
@@ -708,6 +709,9 @@ public class ReactRuntimeEngine implements AgentRuntimeEngine {
     }
 
     private String latestUserRequest(List<Message> promptMessages) {
+        if (executionContract != null) {
+            return executionContract.effectiveRequest();
+        }
         for (int i = promptMessages.size() - 1; i >= 0; i--) {
             if (promptMessages.get(i) instanceof UserMessage userMessage
                     && StringUtils.hasText(userMessage.getText())) {

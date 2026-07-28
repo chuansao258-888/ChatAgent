@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import XMarkdown from "@ant-design/x-markdown";
 import Latex from "@ant-design/x-markdown/plugins/Latex";
 import {
@@ -14,6 +14,8 @@ import type {
   SseMessageType,
   ToolCall,
   ToolResponse,
+  TaskClarificationChoice,
+  TaskClarificationMetadata,
 } from "../../../types";
 import CitationInlineTag from "./CitationInlineTag.tsx";
 import CitationSourcePanel from "./CitationSourcePanel.tsx";
@@ -26,6 +28,10 @@ interface AgentChatHistoryProps {
   persistentErrorText?: string;
   onRetryLastMessage?: (() => void) | undefined;
   onDismissError?: (() => void) | undefined;
+  onSelectClarification?: (
+    clarification: TaskClarificationMetadata,
+    choice: TaskClarificationChoice,
+  ) => void;
 }
 
 type MarkdownComponentProps = React.HTMLAttributes<HTMLElement> & {
@@ -410,9 +416,17 @@ const AgentChatHistory: React.FC<AgentChatHistoryProps> = ({
   persistentErrorText = "",
   onRetryLastMessage,
   onDismissError,
+  onSelectClarification,
 }) => {
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const [isNearBottom, setIsNearBottom] = useState(true);
+  const answeredClarificationIds = useMemo(
+    () => new Set(messages.flatMap((message) => {
+      const protocol = message.metadata?.taskClarification;
+      return protocol?.status === "REPLIED" ? [protocol.clarificationId] : [];
+    })),
+    [messages],
+  );
   const previousLengthRef = useRef(messages.length);
   const scrollThreshold = 20;
   const visibleItems = buildVisibleChatItems(messages);
@@ -538,6 +552,28 @@ const AgentChatHistory: React.FC<AgentChatHistoryProps> = ({
                         navigateToCitation(message.id, index)
                       }
                     />
+                  ) : null}
+                  {message.metadata?.taskClarification?.status === "PENDING" &&
+                  !answeredClarificationIds.has(message.metadata.taskClarification.clarificationId) &&
+                  message.metadata.taskClarification.choices.length > 0 ? (
+                    <div className="mt-3 flex flex-wrap gap-2" role="group" aria-label="Task clarification choices">
+                      {message.metadata.taskClarification.choices.map((choice) => (
+                        <button
+                          key={choice.choiceId}
+                          type="button"
+                          className="rounded-full border border-sky-300/30 bg-sky-400/10 px-4 py-2 text-left text-sm text-sky-100 transition hover:bg-sky-400/20"
+                          title={choice.description ?? choice.path}
+                          onClick={() => onSelectClarification?.(
+                            message.metadata!.taskClarification!, choice,
+                          )}
+                        >
+                          <span className="font-medium">{choice.label}</span>
+                          {choice.path && choice.path !== choice.label ? (
+                            <span className="ml-2 text-xs text-sky-200/60">{choice.path}</span>
+                          ) : null}
+                        </button>
+                      ))}
+                    </div>
                   ) : null}
                   {message.metadata?.citations &&
                   message.metadata.citations.length > 0 ? (

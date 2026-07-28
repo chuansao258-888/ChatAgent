@@ -57,6 +57,8 @@ public class ChatEventProcessor {
                         event.getExecutionContract().clarification().blocking());
             }
 
+            String effectiveUserInput = requireEffectiveUserInput(event);
+
             if (!chatModelAvailability.hasConfiguredProvider()) {
                 // 本地开发环境可能没有配置模型 API key；直接给用户可见的降级说明，而不是静默失败。
                 log.warn("No chat model provider configured: sessionId={}, userMessageId={}",
@@ -68,7 +70,7 @@ public class ChatEventProcessor {
                                 I received your message: %s
 
                                 To enable real AI responses, set CHATAGENT_ZAI_CODING_API_KEY or CHATAGENT_DEEPSEEK_API_KEY and restart the backend.
-                                """.formatted(event.getUserInput())
+                                """.formatted(effectiveUserInput)
                 );
                 recordMetricQuietly(
                         event,
@@ -85,7 +87,6 @@ public class ChatEventProcessor {
                     event.getSessionId(),
                     event.getTurnId(),
                     resolveUserId(event),
-                    event.getUserInput(),
                     event.getExecutionContract()
             );
             // 到这里 conversation 编排层的职责基本结束，控制权正式交给 Agent runtime。
@@ -234,5 +235,13 @@ public class ChatEventProcessor {
         // 兜底场景（老消息、兼容路径）再回 session 表补查一次。
         ChatSessionDTO chatSession = chatSessionRepository.findById(event.getSessionId());
         return chatSession == null ? null : chatSession.getUserId();
+    }
+
+    private String requireEffectiveUserInput(ChatEvent event) {
+        if (event == null || event.getExecutionContract() == null) {
+            throw new com.yulong.chatagent.agent.runtime.contract.TurnContractEnforcementException(
+                    "Chat event requires a v2 turn execution contract");
+        }
+        return event.getExecutionContract().effectiveRequest();
     }
 }

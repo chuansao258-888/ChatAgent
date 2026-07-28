@@ -42,6 +42,25 @@ export interface ChatMessageVOMetadata {
   toolCalls?: ToolCall[];
   toolResponse?: ToolResponse;
   citations?: CitationMetadata[];
+  taskClarification?: TaskClarificationMetadata;
+}
+
+export interface TaskClarificationChoice {
+  choiceId: string;
+  label: string;
+  description?: string;
+  path?: string;
+}
+
+export interface TaskClarificationMetadata {
+  protocolMessage: boolean;
+  clarificationId: string;
+  kind: "ROUTE_CHOICE" | "MISSING_DETAIL_FREE_TEXT";
+  status: "PENDING" | "REPLIED" | "RESOLVED" | "CANCELLED";
+  choices: TaskClarificationChoice[];
+  selectedChoiceId?: string;
+  /** Durable semantic request for resolved replies; never used as a UI command. */
+  effectiveRequest?: string;
 }
 
 export interface ChatMessageVO {

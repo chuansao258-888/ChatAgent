@@ -1,5 +1,5 @@
 import { del, get, patch, post } from "./http.ts";
-import type { ChatMessageVO, MessageType } from "../types";
+import type { ChatMessageVO, ChatMessageVOMetadata, MessageType } from "../types";
 
 export interface ChatOptions {
   temperature?: number;
@@ -67,9 +67,7 @@ export async function deleteChatSession(chatSessionId: string): Promise<void> {
   return del<void>(`/chat-sessions/${chatSessionId}`);
 }
 
-export interface MetaData {
-  [key: string]: unknown;
-}
+export type MetaData = ChatMessageVOMetadata;
 
 // GetChatMessagesResponse removed in Phase 9-β-1 — backend returns ChatMessageVO[] directly
 

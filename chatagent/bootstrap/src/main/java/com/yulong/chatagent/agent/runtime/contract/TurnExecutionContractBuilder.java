@@ -1,5 +1,6 @@
 package com.yulong.chatagent.agent.runtime.contract;
 
+import com.yulong.chatagent.intent.application.MissingDimension;
 import com.yulong.chatagent.intent.model.IntentKind;
 import org.springframework.stereotype.Component;
 
@@ -25,7 +26,7 @@ public class TurnExecutionContractBuilder {
                         "A system command cannot be combined with other tasks. Please send it separately.")
                 : unresolved
                 ? new ClarificationPlan(
-                        ClarificationKind.SOURCE_SCOPE,
+                        clarificationKind(tasks),
                         true,
                         "Please clarify the earliest unresolved task before execution.")
                 : ClarificationPlan.none();
@@ -72,6 +73,34 @@ public class TurnExecutionContractBuilder {
                 && (task.governanceBinding().status() == IntentBindingStatus.AMBIGUOUS
                 || task.governanceBinding().status() == IntentBindingStatus.UNRESOLVED_NO_SCOPE
                 || task.governanceBinding().status() == IntentBindingStatus.UNRESOLVED_NO_TOOL_SCOPE);
+    }
+
+    private ClarificationKind clarificationKind(List<TurnTask> tasks) {
+        TurnTask blockingTask = tasks.stream().filter(this::requiresClarification).findFirst()
+                .orElseThrow(() -> new IllegalStateException("Unresolved task is required"));
+        IntentNodeBinding binding = blockingTask.governanceBinding();
+        if (binding != null) {
+            if (binding.status() == IntentBindingStatus.AMBIGUOUS) {
+                return ClarificationKind.ROUTE_CHOICE;
+            }
+            if (binding.status() == IntentBindingStatus.UNRESOLVED_NO_SCOPE) {
+                return ClarificationKind.SOURCE_SCOPE;
+            }
+            if (binding.status() == IntentBindingStatus.UNRESOLVED_NO_TOOL_SCOPE) {
+                return ClarificationKind.ACTION_CONFIRMATION;
+            }
+        }
+        MissingDimension dimension = blockingTask.missingDimensions().stream().findFirst()
+                .orElse(null);
+        if (dimension == null) {
+            return ClarificationKind.SOURCE_SCOPE;
+        }
+        return switch (dimension) {
+            case SOURCE -> ClarificationKind.SOURCE_SCOPE;
+            case OBJECT -> ClarificationKind.OBJECT_IDENTITY;
+            case TIME_OR_VERSION -> ClarificationKind.TIME_OR_VERSION;
+            case ACTION, ORDER, CONFIRMATION -> ClarificationKind.ACTION_CONFIRMATION;
+        };
     }
 
     private boolean hasAnyToolVisible(List<TurnTask> tasks) {

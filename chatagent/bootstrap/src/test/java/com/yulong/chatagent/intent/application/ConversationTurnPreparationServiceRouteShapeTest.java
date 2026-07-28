@@ -359,9 +359,10 @@ class ConversationTurnPreparationServiceRouteShapeTest {
         when(queryFinalizer.finalizeQueries(any())).thenAnswer(invocation -> invocation.getArgument(0));
         return new ConversationTurnPreparationService(
                 planner, routeBinder, queryFinalizer, contractBuilder, cacheManager,
-                mock(PendingTaskClarificationStore.class), mock(PendingToolApprovalStore.class),
-                mock(ClarificationResolver.class), mock(SystemIntentResponseRenderer.class),
-                new IntentOperationalProperties(), new AgentRunPolicyProperties(),
+                mock(TaskClarificationStore.class), mock(TaskClarificationCoordinator.class),
+                mock(RouteChoiceReplyInterpreter.class), mock(TaskClarificationControlInterpreter.class),
+                mock(PendingToolApprovalStore.class), mock(ToolApprovalReplyInterpreter.class),
+                mock(SystemIntentResponseRenderer.class), new AgentRunPolicyProperties(),
                 new WebSearchProperties(), new ObjectMapper());
     }
 

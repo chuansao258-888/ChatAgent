@@ -119,6 +119,80 @@ test("ROUTE-MATCH returns the exact single-node MATCH envelope", async () => {
   });
 });
 
+test("ROUTE-MATCH extracts the real candidate id from a rendered payload with trailing SDK text", async () => {
+  const prompt = `Classify ROUTE-MATCH-route-semantic-node for T1.\n\nTasks and allowlisted candidates JSON:\n${JSON.stringify([{
+    taskId: "T1",
+    candidates: [{
+      nodeId: "4d12f86e-5e5c-4d28-aee2-7f7f6cb0fd1a",
+      name: "route-semantic-node",
+      path: ["E2E", "Route", "route-semantic-node"],
+      aliases: [],
+    }],
+  }])}\nSDK-FLATTENED-SUFFIX`;
+  const response = await deepSeekChat(prompt);
+  const body = await response.json();
+  assert.deepEqual(JSON.parse(body.choices[0].message.content), {
+    bindings: [{
+      taskId: "T1",
+      outcome: "MATCH",
+      nodeIds: ["4d12f86e-5e5c-4d28-aee2-7f7f6cb0fd1a"],
+    }],
+  });
+});
+
+test("task planner prompt returns one strict task without being mistaken for a route response", async () => {
+  const input = "What is the status of order E2E-ORDER-42? ROUTE-MATCH-order";
+  const response = await deepSeekChat([
+    "You are the User Task planner for one assistant turn.",
+    `User input JSON:\n${JSON.stringify(input)}`,
+    "Recent visible context JSON:\n[]",
+  ].join("\n\n"));
+  const body = await response.json();
+  assert.deepEqual(JSON.parse(body.choices[0].message.content), {
+    tasks: [{
+      taskId: "T1",
+      objective: input,
+      operation: "ACT",
+      evidenceRequests: [],
+      missingDimensions: [],
+    }],
+  });
+});
+
+test("all twelve mandated MCP requests produce their exact exposed callback and arguments", async () => {
+  const cases = [
+    ["What is the current datetime?", "get_current_datetime", { timezone: "Asia/Singapore" }],
+    ["Convert 2026 between timezones", "convert_time", { datetime: "2026-06-19T09:30:00", fromTimezone: "Asia/Singapore", toTimezone: "America/New_York" }],
+    ["Get the weather forecast", "get_weather_forecast", { city: "Singapore", date: "2026-07-12" }],
+    ["Get the exchange rate", "get_exchange_rate", { base: "USD", quote: "CNY" }],
+    ["Get the status of order E2E-ORDER-42", "lookup_order_status", { orderId: "E2E-ORDER-42" }],
+    ["Where is shipment E2E-TRK-7?", "track_shipment", { trackingNumber: "E2E-TRK-7" }],
+    ["How many units remain?", "check_inventory", { sku: "E2E-SKU-9", location: "E2E-WAREHOUSE" }],
+    ["Get the price of SKU", "get_product_price", { sku: "E2E-SKU-9", currency: "USD" }],
+    ["Find support ticket E2E-TICKET-3", "lookup_support_ticket", { ticketId: "E2E-TICKET-3" }],
+    ["Find customer record E2E-CUST-1", "find_customer_record", { customerId: "E2E-CUST-1" }],
+    ["Find employee directory entry eve@e2e.test", "find_employee_directory", { nameOrEmail: "eve@e2e.test" }],
+    ["Check calendar availability", "check_calendar_availability", { person: "E2E-PERSON", start: "2026-07-12T09:00:00", end: "2026-07-12T10:00:00", timezone: "Asia/Singapore" }],
+  ];
+  for (const [prompt, remoteName, expectedArgs] of cases) {
+    const exposedName = `fixture_${remoteName}`;
+    const response = await fetch(`${baseUrl}/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        model: "deepseek-v4-flash",
+        stream: false,
+        messages: [{ role: "user", content: prompt }],
+        tools: [{ type: "function", function: { name: exposedName, parameters: { type: "object" } } }],
+      }),
+    });
+    const body = await response.json();
+    const toolCall = body.choices[0].message.tool_calls[0];
+    assert.equal(toolCall.function.name, exposedName);
+    assert.deepEqual(JSON.parse(toolCall.function.arguments), expectedArgs);
+  }
+});
+
 test("ROUTE-AMBIGUOUS returns exactly two distinct candidate node ids", async () => {
   const response = await deepSeekChat("Classify ROUTE-AMBIGUOUS-route-ambig for T1.");
   const body = await response.json();
@@ -166,9 +240,10 @@ test("ROUTE-UNKNOWN returns an envelope with an unrecognized outcome, never NO_M
   assert.notEqual(envelope.bindings[0].outcome, "MATCH");
 });
 
-test("ROUTE-TIMEOUT never writes a body, so the binder maps it to a typed timeout (AC-005)", async () => {
+test("ROUTE-TIMEOUT sends headers but no body before the production read deadline (AC-005)", async () => {
   const response = await deepSeekChat("Classify ROUTE-TIMEOUT for T1.");
-  // The fixture holds the response open without a body; the request must not carry any envelope.
+  // Headers arrive immediately so this contract test remains fast. The headed fixture holds the
+  // body beyond the production client's 180-second read deadline, yielding a real timeout there.
   assert.ok(!response.bodyUsed);
   // Drain so the process can exit cleanly in the after() hook.
   response.body.cancel();

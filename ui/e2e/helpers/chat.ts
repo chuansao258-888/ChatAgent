@@ -19,6 +19,12 @@ export interface ChatTurnEvidence {
   messages: ChatMessageVO[];
 }
 
+export interface StartedChatTurn {
+  sessionId: string;
+  user: ChatMessageVO;
+  messages: ChatMessageVO[];
+}
+
 const FINAL_RESPONSE_STABLE_MS = 2_000;
 
 async function browserRefreshAccessToken(
@@ -210,13 +216,42 @@ export async function startChatAndWaitForAssistant(
   await page.goto("/chat");
   await browserRefreshAccessToken(page, normalStorageStatePath);
   await sendMessage(page, message);
-  await page.waitForURL(/\/chat\/[^/]+$/, { timeout: 30_000 });
+  // New-chat navigation happens only after createChatMessage returns. Failure-path fixtures can
+  // intentionally hold that request until the backend's provider deadline, so use the caller's
+  // turn budget here as well instead of imposing an unrelated 30-second navigation ceiling.
+  await page.waitForURL(/\/chat\/[^/]+$/, { timeout: options.timeoutMs ?? 30_000 });
   const sessionId = sessionIdFromUrl(page.url());
   const evidence = await waitForAssistantTurn(page, sessionId, message, {
     timeoutMs: options.timeoutMs,
   });
   await waitForInputReady(page);
   return evidence;
+}
+
+/** Starts a turn and waits only for its persisted USER message.
+ *
+ * Approval and other typed protocol paths may intentionally end with a TOOL message rather than
+ * a non-empty assistant answer. Callers must subsequently assert the expected protocol/DB state.
+ */
+export async function startChatAndWaitForUserTurn(
+  page: Page,
+  message: string,
+  options: { timeoutMs?: number } = {},
+): Promise<StartedChatTurn> {
+  await page.goto("/chat");
+  await browserRefreshAccessToken(page, normalStorageStatePath);
+  await sendMessage(page, message);
+  await page.waitForURL(/\/chat\/[^/]+$/, { timeout: 30_000 });
+  const sessionId = sessionIdFromUrl(page.url());
+  const deadline = Date.now() + (options.timeoutMs ?? 120_000);
+  let messages: ChatMessageVO[] = [];
+  while (Date.now() < deadline) {
+    messages = await getChatMessagesFromBrowser(page, sessionId);
+    const user = findUserMessage(messages, message);
+    if (user) return { sessionId, user, messages };
+    await page.waitForTimeout(500);
+  }
+  throw new Error(`Timed out waiting for persisted user turn in ${sessionId}.`);
 }
 
 export function latestMessageByRole(

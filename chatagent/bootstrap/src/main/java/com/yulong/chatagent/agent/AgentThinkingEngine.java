@@ -112,6 +112,7 @@ public class AgentThinkingEngine {
     private final ToolCallPreflight toolCallPreflight;
     private final List<EvidenceRequest> currentPendingEvidence;
     private final boolean allowFinalStream;
+    private final String currentTaskObjective;
 
     public AgentThinkingEngine(PromptLoader promptLoader,
                         LLMService llmService,
@@ -124,7 +125,7 @@ public class AgentThinkingEngine {
                         int maxToolCallsPerStep) {
         this(promptLoader, llmService, chatOptions, availableTools, sessionFileSummary,
                 relevantLongTermMemories, turnId, messageBridge, maxToolCallsPerStep,
-                null, List.of(), true);
+                null, List.of(), true, null);
     }
 
     public AgentThinkingEngine(PromptLoader promptLoader,
@@ -139,6 +140,24 @@ public class AgentThinkingEngine {
                                TurnExecutionContract executionContract,
                                List<EvidenceRequest> currentPendingEvidence,
                                boolean allowFinalStream) {
+        this(promptLoader, llmService, chatOptions, availableTools, sessionFileSummary,
+                relevantLongTermMemories, turnId, messageBridge, maxToolCallsPerStep,
+                executionContract, currentPendingEvidence, allowFinalStream, null);
+    }
+
+    public AgentThinkingEngine(PromptLoader promptLoader,
+                               LLMService llmService,
+                               ChatOptions chatOptions,
+                               List<ToolCallback> availableTools,
+                               String sessionFileSummary,
+                               String relevantLongTermMemories,
+                               String turnId,
+                               AgentMessageBridge messageBridge,
+                               int maxToolCallsPerStep,
+                               TurnExecutionContract executionContract,
+                               List<EvidenceRequest> currentPendingEvidence,
+                               boolean allowFinalStream,
+                               String currentTaskObjective) {
         this.promptLoader = promptLoader;
         this.llmService = llmService;
         this.chatOptions = chatOptions;
@@ -153,6 +172,7 @@ public class AgentThinkingEngine {
         this.currentPendingEvidence = currentPendingEvidence == null
                 ? List.of() : List.copyOf(currentPendingEvidence);
         this.allowFinalStream = allowFinalStream;
+        this.currentTaskObjective = currentTaskObjective;
     }
 
     /**
@@ -471,6 +491,12 @@ public class AgentThinkingEngine {
     }
 
     private String latestUserRequest(List<Message> promptMessages) {
+        if (StringUtils.hasText(currentTaskObjective)) {
+            return currentTaskObjective.trim();
+        }
+        if (executionContract != null) {
+            return executionContract.effectiveRequest();
+        }
         for (int i = promptMessages.size() - 1; i >= 0; i--) {
             if (promptMessages.get(i) instanceof UserMessage userMessage
                     && StringUtils.hasText(userMessage.getText())) {

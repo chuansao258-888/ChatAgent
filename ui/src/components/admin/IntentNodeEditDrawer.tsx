@@ -131,7 +131,7 @@ export default function IntentNodeEditDrawer({
     () =>
       optionalTools.map((tool) => ({
         value: tool.name,
-        label: tool.name,
+        label: `${tool.name} · ${tool.source === "MCP" ? "MCP" : "System"} · ${tool.status} · ${tool.effectClass} · schema ${tool.schemaQuality}${tool.requiresConfirmation ? " · confirmation required" : ""}`,
       })),
     [optionalTools],
   );
