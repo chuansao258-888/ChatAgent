@@ -13,6 +13,8 @@
     "e2e:headed:full": "node e2e/run-headed-full.mjs",
     "e2e:irn-gate-a": "node e2e/run-irn-gate-a.mjs",
     "test:irn-gate-a": "node --test e2e/run-irn-gate-a.test.mjs",
+    "e2e:pos-phase2": "node e2e/run-pos-phase2.mjs",
+    "test:pos-phase2": "node --test e2e/run-pos-phase2.test.mjs",
     "e2e:debug": "playwright test --debug",
     "e2e:driver": "node e2e/driver/server.mjs",
     "e2e:routing-fixture": "node e2e/fixtures/routing-provider-fixture.mjs",
