@@ -1,5 +1,6 @@
 package com.yulong.chatagent.chat.routing;
 
+import com.yulong.chatagent.chat.routing.RoutingLLMService.ProbeBufferingCallback;
 import org.junit.jupiter.api.Test;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.messages.UserMessage;
@@ -218,6 +219,50 @@ class RoutingLLMServiceTest {
                 .isInstanceOf(RuntimeException.class)
                 .hasMessageContaining("流式决策超时: 1s");
         assertThat(primaryDisposable.disposed).isTrue();
+    }
+
+    @Test
+    void probeBufferingCallbackShouldRunDownstreamOutsideLockAndPreserveOrder() {
+        List<String> order = new ArrayList<>();
+        List<Boolean> lockHeldDuringCallback = new ArrayList<>();
+        ProbeBufferingCallback[] probeRef = new ProbeBufferingCallback[1];
+
+        StreamCallback downstream = new StreamCallback() {
+            @Override
+            public void onContent(String content) {
+                order.add(content);
+                lockHeldDuringCallback.add(probeRef[0].lock.isHeldByCurrentThread());
+            }
+
+            @Override
+            public void onComplete() {
+            }
+
+            @Override
+            public void onError(Throwable error) {
+            }
+        };
+
+        ProbeBufferingCallback probe = new ProbeBufferingCallback(
+                downstream,
+                new FirstPacketAwaiter(),
+                mock(ModelHealthStore.class),
+                "glm-5.1");
+        probeRef[0] = probe;
+
+        // 首包探测期间的事件先缓存，commit 之前不会转发给下游。
+        probe.onContent("flush-1");
+        probe.onContent("flush-2");
+        assertThat(order).isEmpty();
+
+        // commit 在锁外按原顺序刷出缓冲事件。
+        probe.commit();
+        // commit 之后的事件立即在锁外转发。
+        probe.onContent("post-1");
+        probe.onContent("post-2");
+
+        assertThat(order).containsExactly("flush-1", "flush-2", "post-1", "post-2");
+        assertThat(lockHeldDuringCallback).containsOnly(false);
     }
 
     private static RoutingLLMService service(ChatRoutingProperties properties,

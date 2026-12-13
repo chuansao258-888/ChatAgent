@@ -2,6 +2,9 @@
 spring:
   application:
     name: chatagent
+  threads:
+    virtual:
+      enabled: true # Enables JDK 21 virtual threads for Tomcat and @Scheduled tasks (falls back safely on JDK 17).
   config:
     # Local secrets come only from an explicitly selected, git-ignored properties file.
     import: optional:file:${chatagent.secrets.file:__chatagent_secrets_not_configured__}[.properties]
@@ -46,6 +49,9 @@ spring:
       pool:
         # Isolate @Scheduled pollers so one slow job cannot starve the others.
         size: 4
+      simple:
+        # Cap concurrent virtual-thread @Scheduled executions under Spring Boot 3.5.8.
+        concurrency-limit: 4
   # --- AI Providers & Routing ---
   ai:
     deepseek:

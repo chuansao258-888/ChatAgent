@@ -31,5 +31,11 @@ class SchedulingPoolConfigurationTest {
 
         assertThat(environment.getProperty("spring.task.scheduling.pool.size", Integer.class))
                 .isEqualTo(4);
+        // Platform fallback keeps the bounded pool; JDK 21 schedules on virtual threads.
+        assertThat(environment.getProperty("spring.threads.virtual.enabled", Boolean.class))
+                .isTrue();
+        // Caps concurrent virtual-thread @Scheduled executions under Spring Boot 3.5.8.
+        assertThat(environment.getProperty("spring.task.scheduling.simple.concurrency-limit", Integer.class))
+                .isEqualTo(4);
     }
 }

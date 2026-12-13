@@ -8,6 +8,7 @@ import org.springframework.boot.autoconfigure.amqp.SimpleRabbitListenerContainer
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.task.VirtualThreadTaskExecutor;
 import org.springframework.scheduling.annotation.EnableScheduling;
 
 /**
@@ -50,6 +51,8 @@ public class MqRuntimeConfiguration {
     ) {
         SimpleRabbitListenerContainerFactory factory = new SimpleRabbitListenerContainerFactory();
         configurer.configure(factory, connectionFactory);
+        // 阻塞的 LLM 消费轮次跑在虚拟线程上；并发上限仍由容器的 concurrentConsumers/prefetch 治理。
+        factory.setTaskExecutor(new VirtualThreadTaskExecutor("agent-mq-vt-"));
         // agent.run 可能耗时更长，必须手动 ack，确保 Agent 真正完成后才确认消息。
         factory.setAcknowledgeMode(AcknowledgeMode.MANUAL);
         factory.setConcurrentConsumers(properties.getConsumers().getAgentConcurrency());

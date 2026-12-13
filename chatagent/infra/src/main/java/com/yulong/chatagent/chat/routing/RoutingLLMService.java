@@ -16,6 +16,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * {@link LLMService} 的核心实现：带首包探测与熔断的多模型路由引擎。
@@ -259,8 +260,9 @@ public class RoutingLLMService implements LLMService {
         private final ModelHealthStore healthStore;
         private final String modelId;
 
-        // buffers 和 committed 由不同回调线程/routeAndStream 等待线程共同访问，需要同步保护。
-        private final Object lock = new Object();
+        // buffers 和 committed 由不同回调线程/routeAndStream 等待线程共同访问，用 ReentrantLock 保护。
+        // 锁只在读写状态时持有，下游回调一律在锁外执行，避免阻塞载体线程（虚拟线程 pinning）。
+        final ReentrantLock lock = new ReentrantLock();
         private final List<Runnable> buffers = new ArrayList<>();
         private boolean committed = false;
 
@@ -306,22 +308,34 @@ public class RoutingLLMService implements LLMService {
         }
 
         void commit() {
-            synchronized (lock) {
+            List<Runnable> snapshot = List.of();
+            lock.lock();
+            try {
                 if (committed) return;
                 committed = true;
-                // commit 时把首包探测期间缓存的事件按原顺序刷给下游。
-                List<Runnable> snapshot = new ArrayList<>(buffers);
+                // commit 时把首包探测期间缓存的事件按原顺序快照出来。
+                snapshot = new ArrayList<>(buffers);
                 buffers.clear();
-                snapshot.forEach(Runnable::run);
+            } finally {
+                lock.unlock();
             }
+            // 先解锁再逐个转发，保证下游回调不会在持有锁的线程（虚拟线程）上执行。
+            snapshot.forEach(Runnable::run);
         }
 
         private void bufferOrDispatch(Runnable action) {
-            synchronized (lock) {
-                // 未 commit 前只缓存；commit 后的新事件直接向下游转发。
-                if (!committed) buffers.add(action);
-                else action.run();
+            lock.lock();
+            try {
+                // 未 commit 前只缓存首包探测期间的事件。
+                if (!committed) {
+                    buffers.add(action);
+                    return;
+                }
+            } finally {
+                lock.unlock();
             }
+            // commit 之后的事件在锁外直接转发。
+            action.run();
         }
     }
 
