@@ -20,6 +20,7 @@ import com.yulong.chatagent.support.dto.ChatMessageDTO;
 import com.yulong.chatagent.support.dto.ChatSessionDTO;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.springframework.transaction.support.TransactionOperations;
 
 import java.util.List;
 
@@ -42,7 +43,8 @@ class ConversationOrchestratorServiceTest {
             mock(ConversationTurnCompletionPublisher.class),
             mock(SseService.class),
             mock(AgentSessionFileSummaryResolver.class),
-            mock(TurnPreparationContextAssembler.class)
+            mock(TurnPreparationContextAssembler.class),
+            TransactionOperations.withoutTransaction()
     );
 
     @Test
@@ -71,7 +73,7 @@ class ConversationOrchestratorServiceTest {
         ConversationOrchestratorService service = new ConversationOrchestratorService(
                 sessionService, sessionRepository, messageService, preparationService, dispatcher,
                 mock(ConversationTurnCompletionPublisher.class), mock(SseService.class),
-                assetResolver, assembler);
+                assetResolver, assembler, TransactionOperations.withoutTransaction());
         String turnId = "11111111-1111-1111-1111-111111111111";
         when(sessionService.getChatSession("session-1")).thenReturn(
                 ChatSessionVO.builder().id("session-1").agentId("agent-1").build());
@@ -118,7 +120,8 @@ class ConversationOrchestratorServiceTest {
                 sessionService, sessionRepository, messageService, preparationService,
                 mock(ChatEventDispatcher.class), mock(ConversationTurnCompletionPublisher.class),
                 sseService, mock(AgentSessionFileSummaryResolver.class),
-                new TurnPreparationContextAssembler(new IntentOperationalProperties()));
+                new TurnPreparationContextAssembler(new IntentOperationalProperties()),
+                TransactionOperations.withoutTransaction());
         String turnId = "11111111-1111-1111-1111-111111111111";
         when(sessionService.getChatSession("session-1")).thenReturn(
                 ChatSessionVO.builder().id("session-1").agentId("agent-1").build());
@@ -173,7 +176,8 @@ class ConversationOrchestratorServiceTest {
                 sessionService, sessionRepository, messageService, preparationService,
                 mock(ChatEventDispatcher.class), completionPublisher, mock(SseService.class),
                 mock(AgentSessionFileSummaryResolver.class),
-                new TurnPreparationContextAssembler(new IntentOperationalProperties()));
+                new TurnPreparationContextAssembler(new IntentOperationalProperties()),
+                TransactionOperations.withoutTransaction());
         String turnId = "22222222-2222-2222-2222-222222222222";
         when(sessionService.getChatSession("session-1")).thenReturn(
                 ChatSessionVO.builder().id("session-1").agentId("agent-1").build());

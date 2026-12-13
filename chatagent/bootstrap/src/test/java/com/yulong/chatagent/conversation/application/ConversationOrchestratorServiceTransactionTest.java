@@ -11,10 +11,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 class ConversationOrchestratorServiceTransactionTest {
 
     @Test
-    void handleUserTurnShouldRemainTransactional() throws NoSuchMethodException {
+    void handleUserTurnShouldNotBeAnnotatedWithTransactional() throws NoSuchMethodException {
+        // The entrypoint now relies on two explicit short transactions around an untransacted
+        // prepare step; a method-level @Transactional would re-wrap the whole turn again.
         Method method = ConversationOrchestratorService.class
                 .getMethod("handleUserTurn", CreateChatMessageRequest.class);
 
-        assertThat(method.isAnnotationPresent(Transactional.class)).isTrue();
+        assertThat(method.isAnnotationPresent(Transactional.class)).isFalse();
     }
 }

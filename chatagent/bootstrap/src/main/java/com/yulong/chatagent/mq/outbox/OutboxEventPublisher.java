@@ -6,8 +6,12 @@ import com.yulong.chatagent.mq.config.ChatAgentMqProperties;
 import com.yulong.chatagent.mq.support.MqMessageHeaders;
 import com.yulong.chatagent.mq.support.MqMessageIdentity;
 import com.yulong.chatagent.support.persistence.entity.MqOutbox;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.time.LocalDateTime;
 import java.util.UUID;
@@ -27,13 +31,23 @@ public class OutboxEventPublisher {
     private final OutboxRepository outboxRepository;
     private final ObjectMapper objectMapper;
     private final UUID outboxIdNamespace;
+    private final ObjectProvider<OutboxPollingPublisher> outboxPollingPublisherProvider;
 
     public OutboxEventPublisher(OutboxRepository outboxRepository,
                                 ObjectMapper objectMapper,
                                 ChatAgentMqProperties properties) {
+        this(outboxRepository, objectMapper, properties, null);
+    }
+
+    @Autowired
+    public OutboxEventPublisher(OutboxRepository outboxRepository,
+                                ObjectMapper objectMapper,
+                                ChatAgentMqProperties properties,
+                                ObjectProvider<OutboxPollingPublisher> outboxPollingPublisherProvider) {
         this.outboxRepository = outboxRepository;
         this.objectMapper = objectMapper;
         this.outboxIdNamespace = UUID.fromString(properties.getOutbox().getIdNamespace());
+        this.outboxPollingPublisherProvider = outboxPollingPublisherProvider;
     }
 
     public void publish(String eventType, String exchange, String routingKey,
@@ -63,7 +77,29 @@ public class OutboxEventPublisher {
         if (inserted == 0) {
             // insert = 0 通常说明唯一键冲突：同一个 eventType + idempotencyKey 已经写过 outbox。
             throwDuplicateInsertWarning(eventType, identity);
+            return;
         }
+        triggerImmediateDispatch();
+    }
+
+    private void triggerImmediateDispatch() {
+        OutboxPollingPublisher pollingPublisher = outboxPollingPublisherProvider == null
+                ? null
+                : outboxPollingPublisherProvider.getIfAvailable();
+        if (pollingPublisher == null) {
+            return;
+        }
+        // 事务内必须等提交后再触发：回滚时 outbox 行不存在，提前投递会产生幽灵消息。
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    pollingPublisher.triggerImmediatePublish();
+                }
+            });
+            return;
+        }
+        pollingPublisher.triggerImmediatePublish();
     }
 
     private void throwDuplicateInsertWarning(String eventType, MqMessageIdentity identity) {

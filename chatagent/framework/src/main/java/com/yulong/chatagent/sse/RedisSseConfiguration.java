@@ -3,12 +3,14 @@ package com.yulong.chatagent.sse;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.data.redis.connection.RedisConnectionFactory;
 import org.springframework.data.redis.listener.ChannelTopic;
 import org.springframework.data.redis.listener.RedisMessageListenerContainer;
 import org.springframework.data.redis.listener.adapter.MessageListenerAdapter;
+import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 
 /**
  * Configures Redis Pub/Sub to distribute SSE messages across nodes in a cluster.
@@ -30,11 +32,36 @@ public class RedisSseConfiguration {
     @Bean
     public RedisMessageListenerContainer redisMessageListenerContainer(
             RedisConnectionFactory connectionFactory,
-            MessageListenerAdapter sseMessageListenerAdapter) {
+            MessageListenerAdapter sseMessageListenerAdapter,
+            @Qualifier("sseRedisDispatchExecutor") ThreadPoolTaskExecutor sseRedisDispatchExecutor) {
         RedisMessageListenerContainer container = new RedisMessageListenerContainer();
         container.setConnectionFactory(connectionFactory);
+        // Redis Pub/Sub callbacks arrive on the listener's async executor. Pinning
+        // dispatch to a single worker preserves the publish order of SSE frames
+        // (e.g. AI_GENERATED_CONTENT immediately before AI_DONE) per stream.
+        container.setTaskExecutor(sseRedisDispatchExecutor);
         container.addMessageListener(sseMessageListenerAdapter, new ChannelTopic(REDIS_CHANNEL));
         return container;
+    }
+
+    /**
+     * Dedicated single-threaded executor for Redis SSE dispatch. Core and max
+     * pool sizes are both one with an unbounded queue so broadcasts that arrive
+     * on any node are delivered to local emitters in strict FIFO publish order.
+     *
+     * @return dispatch executor bound to {@link #redisMessageListenerContainer}
+     */
+    @Bean(name = "sseRedisDispatchExecutor")
+    public ThreadPoolTaskExecutor sseRedisDispatchExecutor() {
+        ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
+        executor.setCorePoolSize(1);
+        executor.setMaxPoolSize(1);
+        executor.setQueueCapacity(Integer.MAX_VALUE);
+        executor.setThreadNamePrefix("sse-redis-dispatch-");
+        executor.setWaitForTasksToCompleteOnShutdown(false);
+        executor.setDaemon(true);
+        executor.initialize();
+        return executor;
     }
 
     /**

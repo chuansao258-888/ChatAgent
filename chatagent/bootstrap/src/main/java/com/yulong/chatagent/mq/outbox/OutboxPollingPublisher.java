@@ -6,10 +6,12 @@ import com.yulong.chatagent.mq.config.ChatAgentMqProperties;
 import com.yulong.chatagent.mq.support.MqMessageHeaders;
 import com.yulong.chatagent.mq.support.RabbitMqMessagePublisher;
 import com.yulong.chatagent.support.persistence.entity.MqOutbox;
+import jakarta.annotation.PreDestroy;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.amqp.core.Message;
 import org.springframework.amqp.core.MessageBuilder;
 import org.springframework.amqp.core.MessageProperties;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
@@ -18,6 +20,12 @@ import java.lang.management.ManagementFactory;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
 import java.util.Map;
+import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Outbox 扫描发布器。
@@ -35,21 +43,36 @@ public class OutboxPollingPublisher {
 
     private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() {
     };
+    private static final int IMMEDIATE_DISPATCH_THREADS = 2;
 
     private final OutboxRecordService outboxRecordService;
     private final RabbitMqMessagePublisher rabbitMqMessagePublisher;
     private final ObjectMapper objectMapper;
     private final ChatAgentMqProperties properties;
     private final String claimedBy = ManagementFactory.getRuntimeMXBean().getName();
+    private final Executor immediateDispatchExecutor;
+    private final AtomicBoolean immediateDispatchPending = new AtomicBoolean(false);
+    private final AtomicBoolean immediateDispatchRunning = new AtomicBoolean(false);
 
+    @Autowired
     public OutboxPollingPublisher(OutboxRecordService outboxRecordService,
                                   RabbitMqMessagePublisher rabbitMqMessagePublisher,
                                   ObjectMapper objectMapper,
                                   ChatAgentMqProperties properties) {
+        this(outboxRecordService, rabbitMqMessagePublisher, objectMapper, properties,
+                newImmediateDispatchExecutor());
+    }
+
+    OutboxPollingPublisher(OutboxRecordService outboxRecordService,
+                           RabbitMqMessagePublisher rabbitMqMessagePublisher,
+                           ObjectMapper objectMapper,
+                           ChatAgentMqProperties properties,
+                           Executor immediateDispatchExecutor) {
         this.outboxRecordService = outboxRecordService;
         this.rabbitMqMessagePublisher = rabbitMqMessagePublisher;
         this.objectMapper = objectMapper;
         this.properties = properties;
+        this.immediateDispatchExecutor = immediateDispatchExecutor;
     }
 
     @Scheduled(fixedDelayString = "${chatagent.mq.outbox.poll-interval-ms:2000}")
@@ -91,6 +114,64 @@ public class OutboxPollingPublisher {
         if (deleted > 0) {
             log.info("Outbox cleanup removed sent rows: count={}, cutoff={}", deleted, cutoff);
         }
+    }
+
+    /**
+     * 请求尽快执行一次投递。事务提交后调用；只做触发，不直接发布。
+     *
+     * 真正的 claim/publish/markSent 仍由 {@link #publishDueRows()} 独占负责；
+     * 并发触发通过 pending/running 合并，保证最多只有一个 drain 任务在跑，
+     * 定时轮询仍是进程重启、拒绝提交等场景的兜底通道。
+     */
+    public void triggerImmediatePublish() {
+        immediateDispatchPending.set(true);
+        if (immediateDispatchRunning.compareAndSet(false, true)) {
+            submitImmediateDispatch();
+        }
+    }
+
+    @PreDestroy
+    public void destroy() {
+        if (immediateDispatchExecutor instanceof ExecutorService executorService) {
+            executorService.shutdownNow();
+        }
+    }
+
+    private void submitImmediateDispatch() {
+        try {
+            immediateDispatchExecutor.execute(this::drainPendingImmediateDispatch);
+        } catch (RejectedExecutionException e) {
+            // 关闭期间拒绝任务要复位 running；剩余 pending 交给定时轮询或下次进程启动恢复。
+            immediateDispatchRunning.set(false);
+            log.warn("Immediate outbox dispatch rejected because the dispatch executor is shutting down; "
+                    + "the scheduled outbox poller remains the fallback");
+        }
+    }
+
+    private void drainPendingImmediateDispatch() {
+        try {
+            while (immediateDispatchPending.getAndSet(false)) {
+                publishDueRows();
+            }
+        } catch (Exception e) {
+            log.warn("Immediate outbox dispatch failed; the scheduled outbox poller will retry: error={}",
+                    e.getMessage());
+        } finally {
+            immediateDispatchRunning.set(false);
+            // drain 期间又来了触发时，running 已复位，这里补提交一次，避免尾触发丢失。
+            if (immediateDispatchPending.get() && immediateDispatchRunning.compareAndSet(false, true)) {
+                submitImmediateDispatch();
+            }
+        }
+    }
+
+    private static ExecutorService newImmediateDispatchExecutor() {
+        AtomicInteger sequence = new AtomicInteger();
+        return Executors.newFixedThreadPool(IMMEDIATE_DISPATCH_THREADS, runnable -> {
+            Thread thread = new Thread(runnable, "outbox-immediate-dispatch-" + sequence.incrementAndGet());
+            thread.setDaemon(true);
+            return thread;
+        });
     }
 
     private Message buildMessage(MqOutbox outbox) throws Exception {

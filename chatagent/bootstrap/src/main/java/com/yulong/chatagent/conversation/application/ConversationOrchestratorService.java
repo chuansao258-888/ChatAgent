@@ -22,9 +22,7 @@ import com.yulong.chatagent.sse.SseService;
 import com.yulong.chatagent.support.dto.ChatSessionDTO;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
-import org.springframework.transaction.support.TransactionSynchronization;
-import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionOperations;
 import org.springframework.util.Assert;
 import org.springframework.util.StringUtils;
 
@@ -43,6 +41,9 @@ import java.util.regex.Pattern;
  * </ul>
  * 它做的不是“生成回答”，而是把一次用户输入稳定地组织成一个 turn：
  * 校验请求、保存用户消息、验证上下文一致性、执行 prepare，然后决定是直接回复还是派发 ChatEvent。
+ * <p>
+ * 由于 prepare 可能触发 Redis 澄清查询或 Planner LLM 调用，入口链路被拆成两段短事务：
+ * 事务 A 只负责 turn 上下文装配，prepare 在事务外执行，事务 B 只负责最终落库与派发。
  */
 @Service
 @Slf4j
@@ -61,6 +62,7 @@ public class ConversationOrchestratorService {
     private final SseService sseService;
     private final AgentSessionFileSummaryResolver sessionAssetSummaryResolver;
     private final TurnPreparationContextAssembler turnPreparationContextAssembler;
+    private final TransactionOperations transactionOperations;
 
     public ConversationOrchestratorService(ChatSessionFacadeService chatSessionFacadeService,
                                            ChatSessionRepository chatSessionRepository,
@@ -70,7 +72,8 @@ public class ConversationOrchestratorService {
                                            ConversationTurnCompletionPublisher conversationTurnCompletionPublisher,
                                            SseService sseService,
                                            AgentSessionFileSummaryResolver sessionAssetSummaryResolver,
-                                           TurnPreparationContextAssembler turnPreparationContextAssembler) {
+                                           TurnPreparationContextAssembler turnPreparationContextAssembler,
+                                           TransactionOperations transactionOperations) {
         this.chatSessionFacadeService = chatSessionFacadeService;
         this.chatSessionRepository = chatSessionRepository;
         this.chatMessageFacadeService = chatMessageFacadeService;
@@ -80,6 +83,7 @@ public class ConversationOrchestratorService {
         this.sseService = sseService;
         this.sessionAssetSummaryResolver = sessionAssetSummaryResolver;
         this.turnPreparationContextAssembler = turnPreparationContextAssembler;
+        this.transactionOperations = transactionOperations;
     }
 
     /**
@@ -88,16 +92,25 @@ public class ConversationOrchestratorService {
      * @param request 用户消息创建请求
      * @return 已创建的用户侧消息记录
      */
-    @Transactional
     public CreateChatMessageResponse handleUserTurn(CreateChatMessageRequest request) {
-        // 这里的事务只覆盖“入口编排”这段同步链路：
-        // 用户消息落库、最近历史读取、prepare 判断、构造 direct reply 或 ChatEvent。
-        // 真正耗时的 Agent 运行通常发生在事务外的异步线程里。
+        // 入口编排拆成两段短事务，中间夹一段事务外的 prepare：
+        // 事务 A：会话绑定、序号分配、用户消息落库、最近历史与附件摘要读取；
+        // 事务外：意图准备（可能触发 Redis 澄清查询或 Planner LLM 调用）；
+        // 事务 B：消息更新、direct reply 落库或 ChatEvent/Outbox 派发。
         validateRequest(request);
-        ConversationTurnContext turnContext = buildTurnContext(request);
-        verifyTurnContext(turnContext);
-        prepareAndDispatchTurn(turnContext);
-        return turnContext.createdUserMessage();
+        CreateChatMessageRequest normalizedRequest = normalizeRequest(request);
+
+        TurnSetup setup = transactionOperations.execute(status -> loadTurnSetup(normalizedRequest));
+
+        TurnPreparationResult preparationResult = prepareTurn(setup);
+
+        ChatMessageVO directReplyMessage = transactionOperations.execute(
+                status -> persistPreparedTurn(setup, preparationResult));
+
+        // 事务 B 提交后才允许 SSE 推送和澄清指针清理，避免回滚后前端收到不可达状态。
+        publishPreparedTurnCommitted(setup, preparationResult, directReplyMessage);
+
+        return setup.turnContext().createdUserMessage();
     }
 
     private void validateRequest(CreateChatMessageRequest request) {
@@ -116,22 +129,35 @@ public class ConversationOrchestratorService {
         }
     }
 
-    private ConversationTurnContext buildTurnContext(CreateChatMessageRequest request) {
+    /**
+     * 短事务 A：只持有会话行锁和数据库连接完成必要的读写，返回后续步骤所需的稳定上下文。
+     */
+    private TurnSetup loadTurnSetup(CreateChatMessageRequest request) {
         // turnId 是整轮对话的稳定关联键，后续 assistant/tool 消息、SSE、metrics 都靠它串起来。
-        CreateChatMessageRequest normalizedRequest = normalizeRequest(request);
+        ChatSessionVO chatSession = chatSessionFacadeService.getChatSession(request.getSessionId());
+        String resolvedAgentId = requireAgentId(chatSession, request.getSessionId());
+        // userId 在事务 A 一次性读取，事务 B 派发时无需再回查 chat_session。
+        String sessionUserId = resolveSessionUserId(request.getSessionId());
 
-        ChatSessionVO chatSession = chatSessionFacadeService.getChatSession(normalizedRequest.getSessionId());
-        String resolvedAgentId = requireAgentId(chatSession, normalizedRequest.getSessionId());
-        Long turnSeq = chatSessionRepository.allocateNextTurnSeq(normalizedRequest.getSessionId());
+        Long turnSeq = chatSessionRepository.allocateNextTurnSeq(request.getSessionId());
         if (turnSeq == null || turnSeq <= 0L) {
-            throw new BizException("Failed to allocate turn sequence for session: " + normalizedRequest.getSessionId());
+            throw new BizException("Failed to allocate turn sequence for session: " + request.getSessionId());
         }
-        CreateChatMessageRequest sequencedRequest = withTurnSeq(normalizedRequest, turnSeq);
+        CreateChatMessageRequest sequencedRequest = withTurnSeq(request, turnSeq);
 
         // 先保存用户消息，再读取最近历史，确保当前输入也进入 Agent 的 L1 记忆候选。
         CreateChatMessageResponse createdMessage = chatMessageFacadeService.createChatMessage(sequencedRequest);
         List<ChatMessageDTO> recentHistory = loadRecentHistory(sequencedRequest.getSessionId());
         String sessionAssetSummary = sessionAssetSummaryResolver.resolveForSession(sequencedRequest.getSessionId());
+
+        ConversationTurnContext turnContext = new ConversationTurnContext(
+                sequencedRequest,
+                chatSession,
+                createdMessage,
+                recentHistory,
+                sessionAssetSummary
+        );
+        verifyTurnContext(turnContext);
 
         log.info("Conversation turn context built: sessionId={}, agentId={}, userMessageId={}, turnSeq={}, recentHistorySize={}",
                 sequencedRequest.getSessionId(),
@@ -140,29 +166,17 @@ public class ConversationOrchestratorService {
                 turnSeq,
                 recentHistory.size());
 
-        return new ConversationTurnContext(
-                sequencedRequest,
-                chatSession,
-                createdMessage,
-                recentHistory,
-                sessionAssetSummary
-        );
+        return new TurnSetup(turnContext, resolvedAgentId, sessionUserId);
     }
 
-    private void verifyTurnContext(ConversationTurnContext turnContext) {
-        // 如果保存后读回的最近历史不包含当前用户消息，Agent 会拿不到最新输入，必须立即失败。
-        boolean containsCreatedMessage = turnContext.recentHistory().stream()
-                .anyMatch(message -> turnContext.createdUserMessage().getChatMessageId().equals(message.getId()));
-        if (!containsCreatedMessage) {
-            throw new BizException("Failed to reload recent history after persisting user message");
-        }
-    }
-
-    private void prepareAndDispatchTurn(ConversationTurnContext turnContext) {
-        String resolvedAgentId = requireAgentId(turnContext.session(), turnContext.request().getSessionId());
-        // 意图准备会做分类、查询改写和澄清判断。澄清类结果会直接回复，不进入 Agent runtime。
+    /**
+     * 事务外：意图准备会做分类、查询改写和澄清判断。澄清类结果会直接回复，不进入 Agent runtime。
+     * 该步骤可能访问 Redis 或调用 Planner LLM，因此绝不能在数据库事务内执行。
+     */
+    private TurnPreparationResult prepareTurn(TurnSetup setup) {
+        ConversationTurnContext turnContext = setup.turnContext();
         TurnPreparationContext preparationContext = turnPreparationContextAssembler.assemble(
-                resolvedAgentId,
+                setup.resolvedAgentId(),
                 turnContext.request().getSessionId(),
                 turnContext.request().getContent(),
                 turnContext.createdUserMessage().getChatMessageId(),
@@ -170,7 +184,16 @@ public class ConversationOrchestratorService {
                 turnContext.sessionAssetSummary(),
                 turnContext.request().getMetadata()
         );
-        TurnPreparationResult preparationResult = conversationTurnPreparationService.prepare(preparationContext);
+        return conversationTurnPreparationService.prepare(preparationContext);
+    }
+
+    /**
+     * 短事务 B：把 prepare 的结论原子地落库与派发。
+     *
+     * @return direct reply 的待推送消息；正常派发时返回 {@code null}
+     */
+    private ChatMessageVO persistPreparedTurn(TurnSetup setup, TurnPreparationResult preparationResult) {
+        ConversationTurnContext turnContext = setup.turnContext();
         if (preparationResult.userReplyMetadata() != null) {
             UpdateChatMessageRequest update = new UpdateChatMessageRequest();
             update.setMetadata(preparationResult.userReplyMetadata());
@@ -178,75 +201,81 @@ public class ConversationOrchestratorService {
                     turnContext.createdUserMessage().getChatMessageId(), update);
         }
         if (preparationResult.isDirectReply()) {
-            // 直接回复通常来自系统澄清或路由层决策，仍然要落库并推 SSE，前端体验保持一致。
-            persistAndPushDirectReply(
-                    turnContext.request().getSessionId(),
-                    turnContext.request().getTurnId(),
-                    turnContext.request().getTurnSeq(),
-                    preparationResult.directReply(),
-                    preparationResult.directReplyMetadata()
-            );
+            // 直接回复通常来自系统澄清或路由层决策，仍然要落库；SSE 推送留到事务提交之后。
+            ChatMessageVO messageVo = persistDirectReply(turnContext, preparationResult);
             conversationTurnCompletionPublisher.publishCompletedTurn(
                     turnContext.request().getSessionId(),
                     turnContext.request().getTurnId()
             );
-            finalizeClarificationAfterCommit(
-                    turnContext.request().getSessionId(), preparationResult.resolvedClarificationId());
-            return;
+            return messageVo;
         }
 
         // 非直接回复时，这一层并不直接调用 ChatAgent.run()。
         // 它只把本轮最小运行快照包装成 ChatEvent，交给后续异步执行链处理。
-        // 这样同步入口线程可以尽快返回，前端后续主要通过 SSE 接收结果。
+        // Outbox 写入与业务事务保持原子，提交后由 afterCommit 钩子立即投递。
         chatEventDispatcher.dispatch(
                 new ChatEvent(
-                        resolvedAgentId,
+                        setup.resolvedAgentId(),
                         turnContext.request().getSessionId(),
                         turnContext.request().getTurnId(),
                         turnContext.request().getTurnSeq(),
                         turnContext.createdUserMessage().getChatMessageId(),
                         turnContext.request().getContent(),
                         turnContext.historySize(),
-                        resolveSessionUserId(turnContext.request().getSessionId()),
+                        setup.sessionUserId(),
                         preparationResult.executionContract(),
                         preparationResult.dispatchIdempotencyKey()
                 )
         );
-        finalizeClarificationAfterCommit(
-                turnContext.request().getSessionId(), preparationResult.resolvedClarificationId());
+        return null;
     }
 
-    private void persistAndPushDirectReply(String sessionId,
-                                           String turnId,
-                                           Long turnSeq,
-                                           String content,
-                                           ChatMessageDTO.MetaData metadata) {
+    /**
+     * 事务 B 提交后：只有成功提交才推送 direct reply SSE、清理澄清指针。
+     */
+    private void publishPreparedTurnCommitted(TurnSetup setup,
+                                              TurnPreparationResult preparationResult,
+                                              ChatMessageVO directReplyMessage) {
+        String sessionId = setup.turnContext().request().getSessionId();
+        if (preparationResult.isDirectReply()) {
+            pushDirectReply(sessionId, directReplyMessage);
+        }
+        if (StringUtils.hasText(preparationResult.resolvedClarificationId())) {
+            conversationTurnPreparationService.finalizeClarificationDispatch(
+                    sessionId, preparationResult.resolvedClarificationId());
+        }
+    }
+
+    private ChatMessageVO persistDirectReply(ConversationTurnContext turnContext,
+                                             TurnPreparationResult preparationResult) {
         // direct reply 由编排层直接产生，不经过 Agent runtime，也不存在 token 级流式过程。
-        // 但为了让前端协议统一，仍然要：
-        // 1. 持久化一条 ASSISTANT 消息；
-        // 2. 发送 AI_GENERATED_CONTENT；
-        // 3. 发送 AI_DONE。
+        // 但为了让前端协议统一，仍然要持久化一条 ASSISTANT 消息，并在提交后推送 SSE。
+        String sessionId = turnContext.request().getSessionId();
+        String turnId = turnContext.request().getTurnId();
+        Long turnSeq = turnContext.request().getTurnSeq();
         CreateChatMessageResponse savedMessage = chatMessageFacadeService.createChatMessage(
                 CreateChatMessageRequest.builder()
                         .sessionId(sessionId)
                         .turnId(turnId)
                         .turnSeq(turnSeq)
                         .role(ChatMessageDTO.RoleType.ASSISTANT)
-                        .content(content)
-                        .metadata(metadata)
+                        .content(preparationResult.directReply())
+                        .metadata(preparationResult.directReplyMetadata())
                         .build()
         );
 
-        ChatMessageVO messageVo = ChatMessageVO.builder()
+        return ChatMessageVO.builder()
                 .id(savedMessage.getChatMessageId())
                 .sessionId(sessionId)
                 .turnId(turnId)
                 .turnSeq(turnSeq)
                 .role(ChatMessageDTO.RoleType.ASSISTANT)
-                .content(content)
-                .metadata(metadata)
+                .content(preparationResult.directReply())
+                .metadata(preparationResult.directReplyMetadata())
                 .build();
+    }
 
+    private void pushDirectReply(String sessionId, ChatMessageVO messageVo) {
         sseService.publish(sessionId, SseMessage.builder()
                 .type(SseMessage.Type.AI_GENERATED_CONTENT)
                 .payload(SseMessage.Payload.builder()
@@ -262,21 +291,12 @@ public class ConversationOrchestratorService {
                 .build());
     }
 
-    private void finalizeClarificationAfterCommit(String sessionId, String clarificationId) {
-        if (!StringUtils.hasText(clarificationId)) {
-            return;
-        }
-        Runnable finalize = () -> conversationTurnPreparationService
-                .finalizeClarificationDispatch(sessionId, clarificationId);
-        if (TransactionSynchronizationManager.isSynchronizationActive()) {
-            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-                @Override
-                public void afterCommit() {
-                    finalize.run();
-                }
-            });
-        } else {
-            finalize.run();
+    private void verifyTurnContext(ConversationTurnContext turnContext) {
+        // 如果保存后读回的最近历史不包含当前用户消息，Agent 会拿不到最新输入，必须立即失败。
+        boolean containsCreatedMessage = turnContext.recentHistory().stream()
+                .anyMatch(message -> turnContext.createdUserMessage().getChatMessageId().equals(message.getId()));
+        if (!containsCreatedMessage) {
+            throw new BizException("Failed to reload recent history after persisting user message");
         }
     }
 
@@ -331,5 +351,11 @@ public class ConversationOrchestratorService {
         // toolContext、审计、指标等场景都可能需要它，因此这里尽量提前补齐。
         ChatSessionDTO chatSession = chatSessionRepository.findById(sessionId);
         return chatSession == null ? null : chatSession.getUserId();
+    }
+
+    /** 事务 A 装配出的稳定上下文，避免事务 B 再次读取会话或推断 agentId。 */
+    private record TurnSetup(ConversationTurnContext turnContext,
+                             String resolvedAgentId,
+                             String sessionUserId) {
     }
 }
