@@ -52,6 +52,18 @@ public class AgentSessionFileSummaryResolver {
 
     /** Builds the same content-only summary before the full Agent config is loaded. */
     public String resolveForSession(String chatSessionId) {
+        return buildSummary(chatSessionId, null);
+    }
+
+    /**
+     * Same summary, but skips the chat session lookup when the caller already resolved the
+     * session's agent binding — avoids a redundant {@code chat_session} read per turn.
+     */
+    public String resolveForSession(String chatSessionId, String agentId) {
+        return buildSummary(chatSessionId, agentId);
+    }
+
+    private String buildSummary(String chatSessionId, String agentId) {
         List<String> sections = new ArrayList<>();
 
         // 会话附件是用户当前上传的资料。
@@ -61,7 +73,7 @@ public class AgentSessionFileSummaryResolver {
         }
 
         // 绑定知识库是 Agent 长期可检索的资料范围。
-        String knowledgeBaseSummary = resolveBoundKnowledgeBases(chatSessionId);
+        String knowledgeBaseSummary = resolveBoundKnowledgeBases(chatSessionId, agentId);
         if (StringUtils.hasText(knowledgeBaseSummary)) {
             sections.add("Bound knowledge bases: " + knowledgeBaseSummary);
         }
@@ -90,14 +102,14 @@ public class AgentSessionFileSummaryResolver {
                 .collect(Collectors.joining(", "));
     }
 
-    private String resolveBoundKnowledgeBases(String chatSessionId) {
-        // 从会话找到绑定的 Agent，再查 Agent 绑定的 ACTIVE 知识库名称。
-        ChatSessionDTO session = chatSessionRepository.findById(chatSessionId);
-        if (session == null || !StringUtils.hasText(session.getAgentId())) {
+    private String resolveBoundKnowledgeBases(String chatSessionId, String agentId) {
+        // 会话已知绑定 Agent 时直接复用，避免重复读取 chat_session；否则回退到会话查找。
+        String boundAgentId = StringUtils.hasText(agentId) ? agentId : resolveAgentIdFromSession(chatSessionId);
+        if (!StringUtils.hasText(boundAgentId)) {
             return "";
         }
 
-        List<String> boundKnowledgeBaseIds = agentKnowledgeBaseRepository.findKnowledgeBaseIdsByAgentId(session.getAgentId());
+        List<String> boundKnowledgeBaseIds = agentKnowledgeBaseRepository.findKnowledgeBaseIdsByAgentId(boundAgentId);
         if (boundKnowledgeBaseIds.isEmpty()) {
             return "";
         }
@@ -107,5 +119,11 @@ public class AgentSessionFileSummaryResolver {
                 .map(KnowledgeBaseDTO::getName)
                 .filter(StringUtils::hasText)
                 .collect(Collectors.joining(", "));
+    }
+
+    private String resolveAgentIdFromSession(String chatSessionId) {
+        // 从会话找到绑定的 Agent。
+        ChatSessionDTO session = chatSessionRepository.findById(chatSessionId);
+        return session == null ? null : session.getAgentId();
     }
 }

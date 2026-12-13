@@ -28,12 +28,15 @@ import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.Generation;
 import org.springframework.ai.chat.prompt.Prompt;
 
+import java.util.ArrayList;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
@@ -1381,6 +1384,143 @@ class AgentMessageBridgeImplTest {
                 .contains("included Chinese text")
                 .contains("calls for English")
                 .contains("entirely in English");
+    }
+
+    @Test
+    void streamFinalResponseShouldPublishIncrementalSnapshotsBeforeCompleteForSafeContent() {
+        List<SseMessage> published = new ArrayList<>();
+        doAnswer(invocation -> {
+            published.add(invocation.getArgument(1));
+            return null;
+        }).when(sseService).publish(anyString(), any(SseMessage.class));
+
+        List<List<String>> snapshotsSeenDuringStreaming = new ArrayList<>();
+        LLMService llmService = mock(LLMService.class);
+        when(llmService.streamChat(any(Prompt.class), eq(false), any(StreamCallback.class)))
+                .thenAnswer(invocation -> {
+                    StreamCallback callback = invocation.getArgument(2);
+                    callback.onContent("Hello ");
+                    snapshotsSeenDuringStreaming.add(generatedContentFrames(published));
+                    callback.onContent("world");
+                    snapshotsSeenDuringStreaming.add(generatedContentFrames(published));
+                    callback.onContent("!");
+                    snapshotsSeenDuringStreaming.add(generatedContentFrames(published));
+                    callback.onComplete();
+                    return (reactor.core.Disposable) () -> {
+                    };
+                });
+        Prompt prompt = Prompt.builder()
+                .messages(List.of(new UserMessage("Say hello to the user.")))
+                .build();
+
+        String finalText = agentMessageBridge.streamFinalResponse("session-1", "turn-1", prompt, llmService, false);
+
+        assertThat(finalText).isEqualTo("Hello world!");
+        // Every chunk is published as a progressive snapshot before complete() runs.
+        assertThat(snapshotsSeenDuringStreaming).containsExactly(
+                List.of("Hello "),
+                List.of("Hello ", "Hello world"),
+                List.of("Hello ", "Hello world", "Hello world!"));
+        // complete() then emits the final snapshot followed by AI_DONE.
+        assertThat(generatedContentFrames(published)).endsWith("Hello world!");
+        assertThat(published).anyMatch(message -> message.getType() == SseMessage.Type.AI_DONE
+                && Boolean.TRUE.equals(message.getPayload().getDone()));
+    }
+
+    @Test
+    void streamFinalResponseShouldNotLeakToolCallMarkupSplitAcrossChunks() {
+        when(chatMessageFacadeService.createChatMessage(any(ChatMessageDTO.class)))
+                .thenReturn(
+                        CreateChatMessageResponse.builder().chatMessageId("msg-1").build(),
+                        CreateChatMessageResponse.builder().chatMessageId("msg-2").build());
+        List<SseMessage> published = new ArrayList<>();
+        doAnswer(invocation -> {
+            published.add(invocation.getArgument(1));
+            return null;
+        }).when(sseService).publish(anyString(), any(SseMessage.class));
+
+        List<List<String>> snapshotsSeenDuringStreaming = new ArrayList<>();
+        LLMService llmService = mock(LLMService.class);
+        when(llmService.streamChat(any(Prompt.class), eq(false), any(StreamCallback.class)))
+                .thenAnswer(invocation -> {
+                    StreamCallback callback = invocation.getArgument(2);
+                    callback.onContent("Result: <｜DSML");
+                    snapshotsSeenDuringStreaming.add(generatedContentFrames(published));
+                    callback.onContent("｜tool_calls><｜｜DSML｜｜invoke name=\"hallucinated_tool\"></｜｜DSML｜｜invoke></｜｜DSML｜｜tool_calls>");
+                    snapshotsSeenDuringStreaming.add(generatedContentFrames(published));
+                    callback.onComplete();
+                    return (reactor.core.Disposable) () -> {
+                    };
+                })
+                .thenAnswer(invocation -> {
+                    StreamCallback callback = invocation.getArgument(2);
+                    callback.onContent("Singapore local time matches the completed tool result.");
+                    callback.onComplete();
+                    return (reactor.core.Disposable) () -> {
+                    };
+                });
+        Prompt prompt = Prompt.builder()
+                .messages(List.of(new UserMessage("What time is it in Singapore?")))
+                .build();
+
+        String finalText = agentMessageBridge.streamFinalResponse("session-1", "turn-1", prompt, llmService, false);
+
+        // Neither the partial marker nor the completed marker is streamed before complete().
+        assertThat(snapshotsSeenDuringStreaming).allSatisfy(frames -> assertThat(frames)
+                .noneMatch(content -> content.contains("<｜DSML")
+                        || content.contains("tool_calls")
+                        || content.contains("hallucinated_tool")));
+        verify(chatMessageFacadeService).deleteChatMessage("msg-1");
+        assertThat(published).anyMatch(message -> message.getType() == SseMessage.Type.TURN_ROLLBACK);
+        assertThat(finalText).contains("Singapore").doesNotContain("DSML", "tool_calls");
+    }
+
+    @Test
+    void streamFinalResponseShouldHoldIncrementalSnapshotsWhenCitationsArePending() {
+        currentTurnCitationHolder.put("session-1", "turn-1", List.of(
+                citation("doc-1"),
+                citation("doc-2"),
+                citation("doc-3")
+        ));
+        List<SseMessage> published = new ArrayList<>();
+        doAnswer(invocation -> {
+            published.add(invocation.getArgument(1));
+            return null;
+        }).when(sseService).publish(anyString(), any(SseMessage.class));
+
+        List<List<String>> snapshotsSeenDuringStreaming = new ArrayList<>();
+        LLMService llmService = mock(LLMService.class);
+        when(llmService.streamChat(any(Prompt.class), eq(false), any(StreamCallback.class)))
+                .thenAnswer(invocation -> {
+                    StreamCallback callback = invocation.getArgument(2);
+                    callback.onContent("The archive code is MIXED-A-UNBOUND [3].");
+                    snapshotsSeenDuringStreaming.add(generatedContentFrames(published));
+                    callback.onContent(" It was confirmed this morning.");
+                    snapshotsSeenDuringStreaming.add(generatedContentFrames(published));
+                    callback.onComplete();
+                    return (reactor.core.Disposable) () -> {
+                    };
+                });
+        Prompt prompt = Prompt.builder()
+                .messages(List.of(new UserMessage("What is the archive code?")))
+                .build();
+
+        String finalText = agentMessageBridge.streamFinalResponse("session-1", "turn-1", prompt, llmService, false);
+
+        // Pending citations may be renumbered, so nothing is shown until complete().
+        assertThat(snapshotsSeenDuringStreaming).allSatisfy(frames -> assertThat(frames).isEmpty());
+        String renumbered = "The archive code is MIXED-A-UNBOUND [1]. It was confirmed this morning.";
+        assertThat(finalText).isEqualTo(renumbered);
+        assertThat(generatedContentFrames(published)).containsExactly(renumbered);
+        assertThat(published).anyMatch(message -> message.getType() == SseMessage.Type.AI_DONE);
+    }
+
+    private List<String> generatedContentFrames(List<SseMessage> messages) {
+        return messages.stream()
+                .filter(message -> message.getType() == SseMessage.Type.AI_GENERATED_CONTENT)
+                .filter(message -> message.getPayload() != null && message.getPayload().getMessage() != null)
+                .map(message -> message.getPayload().getMessage().getContent())
+                .toList();
     }
 
     private CitationMetadata citation(String documentId) {

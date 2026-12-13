@@ -87,7 +87,7 @@ class ConversationOrchestratorServiceTest {
                         "visible answer", true),
                 message("current", turnId, 4L, ChatMessageDTO.RoleType.USER,
                         "what about it?", false)));
-        when(assetResolver.resolveForSession("session-1")).thenReturn("PDF");
+        when(assetResolver.resolveForSession("session-1", "agent-1")).thenReturn("PDF");
         when(preparationService.prepare(any(TurnPreparationContext.class)))
                 .thenReturn(TurnPreparationResult.direct("prepared"));
         when(sessionRepository.findById("session-1"))
@@ -106,7 +106,9 @@ class ConversationOrchestratorServiceTest {
                 .doesNotContain("what about it?");
         assertThat(contextCaptor.getValue().sessionAssetSummary()).isEqualTo("PDF");
         verify(messageService, times(1)).getChatMessagesBySessionIdRecently("session-1", 12);
-        verify(assetResolver, times(1)).resolveForSession("session-1");
+        // P3-07: the summary reuses the already-resolved agentId, so chat_session is read once per turn.
+        verify(assetResolver, times(1)).resolveForSession("session-1", "agent-1");
+        verify(sessionRepository, times(1)).findById("session-1");
     }
 
     @Test

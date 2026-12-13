@@ -91,6 +91,7 @@ class ConversationOrchestratorShortTransactionTest {
         assertThat(depthOf("createUserMessage")).isEqualTo(1);
         assertThat(depthOf("loadRecentHistory")).isEqualTo(1);
         assertThat(depthOf("resolveAssets")).isEqualTo(1);
+        verify(f.assetResolver).resolveForSession(SESSION_ID, "agent-1");
 
         // Prepare and the post-commit work never run inside a database transaction.
         assertThat(depthOf("prepare")).isZero();
@@ -276,7 +277,7 @@ class ConversationOrchestratorShortTransactionTest {
                     .role(ChatMessageDTO.RoleType.USER).content("route this").turnCompleted(false)
                     .build());
         });
-        when(f.assetResolver.resolveForSession(SESSION_ID)).thenAnswer(invocation -> {
+        when(f.assetResolver.resolveForSession(SESSION_ID, "agent-1")).thenAnswer(invocation -> {
             mark("resolveAssets");
             return "PDF";
         });

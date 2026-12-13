@@ -15,6 +15,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -47,9 +48,10 @@ class RedisSseOrderedDeliveryTest {
     @Test
     void listenerContainer_isBoundToDispatchExecutorNotSimpleAsync() throws Exception {
         ThreadPoolTaskExecutor executor = configuration.sseRedisDispatchExecutor();
+        RedisSseConfiguration.SseShardedDispatcher dispatcher = configuration.sseShardedDispatcher();
         try {
             MessageListenerAdapter adapter = configuration.sseMessageListenerAdapter(
-                    configuration.sseMessageReceiver(mock(SseService.class), JSON));
+                    configuration.sseMessageReceiver(mock(SseService.class), JSON, dispatcher));
 
             RedisMessageListenerContainer container = configuration.redisMessageListenerContainer(
                     mock(RedisConnectionFactory.class), adapter, executor);
@@ -59,6 +61,7 @@ class RedisSseOrderedDeliveryTest {
             assertThat(boundExecutor).isSameAs(executor);
             assertThat(boundExecutor).isNotInstanceOf(SimpleAsyncTaskExecutor.class);
         } finally {
+            dispatcher.destroy();
             executor.shutdown();
         }
     }
@@ -78,8 +81,9 @@ class RedisSseOrderedDeliveryTest {
             return null;
         }).when(sseService).deliverLocal(anyString(), any());
 
+        RedisSseConfiguration.SseShardedDispatcher dispatcher = configuration.sseShardedDispatcher();
         RedisSseConfiguration.SseMessageReceiver receiver =
-                configuration.sseMessageReceiver(sseService, JSON);
+                configuration.sseMessageReceiver(sseService, JSON, dispatcher);
 
         List<String> expectedOrder = new ArrayList<>(PAIR_COUNT * 2);
         boolean allDelivered;
@@ -90,6 +94,7 @@ class RedisSseOrderedDeliveryTest {
             }
             allDelivered = delivered.await(AWAIT_SECONDS, TimeUnit.SECONDS);
         } finally {
+            dispatcher.destroy();
             executor.shutdown();
         }
 
@@ -118,6 +123,64 @@ class RedisSseOrderedDeliveryTest {
         assertThat(executor.getThreadPoolExecutor().isShutdown()).isTrue();
     }
 
+    @Test
+    void crossStreamKeyIsolation_deliversUnrelatedStreamWhileBlocked() throws Exception {
+        RedisSseConfiguration.SseShardedDispatcher dispatcher =
+                configuration.sseShardedDispatcher();
+        String[] keys = findTwoStreamKeysOnDifferentShards();
+        String blockedKey = keys[0];
+        String freeKey = keys[1];
+
+        assertThat(Math.floorMod(blockedKey.hashCode(), 8))
+                .as("fixture uses two stream keys routed to different shards")
+                .isNotEqualTo(Math.floorMod(freeKey.hashCode(), 8));
+
+        CountDownLatch blockedDeliveryStarted = new CountDownLatch(1);
+        CountDownLatch releaseBlockedDelivery = new CountDownLatch(1);
+        CountDownLatch freeDeliveryDone = new CountDownLatch(1);
+
+        SseService sseService = mock(SseService.class);
+        doAnswer(invocation -> {
+            String streamKey = invocation.getArgument(0);
+            if (blockedKey.equals(streamKey)) {
+                blockedDeliveryStarted.countDown();
+                releaseBlockedDelivery.await(AWAIT_SECONDS, TimeUnit.SECONDS);
+            } else if (freeKey.equals(streamKey)) {
+                freeDeliveryDone.countDown();
+            }
+            return null;
+        }).when(sseService).deliverLocal(anyString(), any());
+
+        RedisSseConfiguration.SseMessageReceiver receiver =
+                configuration.sseMessageReceiver(sseService, JSON, dispatcher);
+
+        boolean freeDeliveredWhileBlocked = false;
+        try {
+            receiver.receive(broadcastJson(blockedKey, "AI_GENERATED_CONTENT", 0));
+            assertThat(blockedDeliveryStarted.await(2, TimeUnit.SECONDS))
+                    .as("blocked shard began delivering the contended stream")
+                    .isTrue();
+
+            receiver.receive(broadcastJson(freeKey, "AI_GENERATED_CONTENT", 1));
+
+            freeDeliveredWhileBlocked = freeDeliveryDone.await(2, TimeUnit.SECONDS);
+        } finally {
+            releaseBlockedDelivery.countDown();
+        }
+
+        assertThat(freeDeliveredWhileBlocked)
+                .as("unrelated streamKey delivered within 2s while the blocked shard is held")
+                .isTrue();
+
+        dispatcher.destroy();
+
+        ExecutorService[] shards = (ExecutorService[]) readField(dispatcher, "shards");
+        assertThat(shards).hasSize(8);
+        for (ExecutorService shard : shards) {
+            assertThat(shard.isShutdown()).as("shard stopped on destroy").isTrue();
+        }
+    }
+
     private void submit(ThreadPoolTaskExecutor executor,
                         RedisSseConfiguration.SseMessageReceiver receiver,
                         List<String> expectedOrder,
@@ -136,6 +199,31 @@ class RedisSseOrderedDeliveryTest {
 
         expectedOrder.add(type + ":" + index);
         executor.execute(() -> receiver.receive(json));
+    }
+
+    private static String broadcastJson(String streamKey, String type, int seq) {
+        Map<String, Object> message = new LinkedHashMap<>();
+        message.put("type", type);
+        message.put("seq", seq);
+        try {
+            return JSON.writeValueAsString(
+                    new DefaultSseService.BroadcastPayload(streamKey, message));
+        } catch (Exception e) {
+            throw new IllegalStateException("Failed to serialize broadcast payload", e);
+        }
+    }
+
+    private static String[] findTwoStreamKeysOnDifferentShards() {
+        int shardCount = RedisSseConfiguration.SseShardedDispatcher.SHARD_COUNT;
+        String first = "stream-isolation-0";
+        int firstShard = Math.floorMod(first.hashCode(), shardCount);
+        for (int i = 1; i < 100; i++) {
+            String candidate = "stream-isolation-" + i;
+            if (Math.floorMod(candidate.hashCode(), shardCount) != firstShard) {
+                return new String[] {first, candidate};
+            }
+        }
+        throw new IllegalStateException("Unable to find two stream keys on different shards");
     }
 
     private static Object readField(Object target, String name) throws Exception {

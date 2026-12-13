@@ -43,7 +43,8 @@ public class OutboxPollingPublisher {
 
     private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() {
     };
-    private static final int IMMEDIATE_DISPATCH_THREADS = 2;
+    // The pending/running coalescing allows at most one active drain; one worker suffices.
+    private static final int IMMEDIATE_DISPATCH_THREADS = 1;
 
     private final OutboxRecordService outboxRecordService;
     private final RabbitMqMessagePublisher rabbitMqMessagePublisher;

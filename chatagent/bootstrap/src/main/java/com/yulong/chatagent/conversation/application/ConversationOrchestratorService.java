@@ -148,7 +148,9 @@ public class ConversationOrchestratorService {
         // 先保存用户消息，再读取最近历史，确保当前输入也进入 Agent 的 L1 记忆候选。
         CreateChatMessageResponse createdMessage = chatMessageFacadeService.createChatMessage(sequencedRequest);
         List<ChatMessageDTO> recentHistory = loadRecentHistory(sequencedRequest.getSessionId());
-        String sessionAssetSummary = sessionAssetSummaryResolver.resolveForSession(sequencedRequest.getSessionId());
+        // 复用本事务已解析出的 agentId，避免资源摘要再次回查 chat_session。
+        String sessionAssetSummary = sessionAssetSummaryResolver.resolveForSession(
+                sequencedRequest.getSessionId(), resolvedAgentId);
 
         ConversationTurnContext turnContext = new ConversationTurnContext(
                 sequencedRequest,

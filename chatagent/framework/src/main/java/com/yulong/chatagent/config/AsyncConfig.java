@@ -29,7 +29,7 @@ public class AsyncConfig {
      */
     @Bean
     public Executor taskExecutor() {
-        return buildExecutor(4, 10, 100, "async-event-", null);
+        return buildExecutor(4, 16, 32, "async-event-", null);
     }
 
     /**
@@ -43,19 +43,6 @@ public class AsyncConfig {
     @Bean("summaryExecutor")
     public Executor summaryExecutor() {
         return buildExecutor(1, 2, 8, "summary-task-", new ThreadPoolExecutor.DiscardOldestPolicy());
-    }
-
-    /**
-     * High-throughput executor for streaming model responses back to clients.
-     *
-     * <p>Uses an abort rejection policy so back-pressure surfaces immediately
-     * instead of being silently queued when the pool is saturated.</p>
-     *
-     * @return model-streaming executor
-     */
-    @Bean("modelStreamExecutor")
-    public Executor modelStreamExecutor() {
-        return buildExecutor(20, 100, 200, "LlmStream-", new ThreadPoolExecutor.AbortPolicy());
     }
 
     /**
@@ -111,6 +98,8 @@ public class AsyncConfig {
         executor.setQueueCapacity(queueCapacity);
         executor.setThreadNamePrefix(threadNamePrefix);
         executor.setTaskDecorator(traceTaskDecorator());
+        executor.setWaitForTasksToCompleteOnShutdown(true);
+        executor.setAwaitTerminationSeconds(15);
         if (rejectedExecutionHandler != null) {
             executor.setRejectedExecutionHandler(rejectedExecutionHandler);
         }

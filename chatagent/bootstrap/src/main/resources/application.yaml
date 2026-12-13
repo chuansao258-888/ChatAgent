@@ -1,402 +1,299 @@
-spring: # Groups spring configuration.
-  application: # Groups application configuration.
-    name: chatagent # Sets the Spring Boot application name.
-  config: # Groups external configuration imports.
-    import: optional:file:${chatagent.secrets.file:__chatagent_secrets_not_configured__}[.properties] # Loads local secrets only from an explicitly selected file.
-  servlet: # Groups servlet configuration.
-    multipart: # Groups multipart configuration.
-      max-file-size: 64MB # Sets the upper bound for max file size under servlet multipart.
-      max-request-size: 64MB # Sets the upper bound for max request size under servlet multipart.
-  data: # Groups data configuration.
-    redis: # Groups redis configuration.
-      host: localhost # Sets the network host for data redis.
-      port: 6379 # Sets the network port for data redis.
-      password: ${CHATAGENT_REDIS_PASSWORD:} # Loads the secret password for data redis from the process environment.
-      database: 0 # Names the database resource for data redis.
-  rabbitmq: # Groups rabbitmq configuration.
-    host: localhost # Sets the network host for spring rabbitmq.
-    port: 5672 # Sets the network port for spring rabbitmq.
-    username: guest # Sets the non-secret account name for spring rabbitmq.
-    password: ${CHATAGENT_RABBITMQ_PASSWORD:} # Loads the secret password for spring rabbitmq from the process environment.
-    virtual-host: / # Selects the RabbitMQ virtual host.
-    publisher-confirm-type: correlated # Sets the publisher confirm type identifier for spring rabbitmq.
-    publisher-returns: true # Controls publisher-return callbacks for unroutable messages.
-    template: # Groups template configuration.
-      # Keep unroutable messages observable for the future outbox/confirm flow.
-      mandatory: true # Controls mandatory behavior for rabbitmq template.
-    listener: # Groups listener configuration.
-      simple: # Groups simple configuration.
-        default-requeue-rejected: false # Controls default requeue rejected behavior for listener simple.
+# --- Spring & Infrastructure ---
+spring:
+  application:
+    name: chatagent
+  config:
+    # Local secrets come only from an explicitly selected, git-ignored properties file.
+    import: optional:file:${chatagent.secrets.file:__chatagent_secrets_not_configured__}[.properties]
+  servlet:
+    multipart:
+      max-file-size: 64MB
+      max-request-size: 64MB
+  data:
+    redis:
+      host: localhost
+      port: 6379
+      password: ${CHATAGENT_REDIS_PASSWORD:}
+      database: 0
+  rabbitmq:
+    host: localhost
+    port: 5672
+    username: guest
+    password: ${CHATAGENT_RABBITMQ_PASSWORD:}
+    virtual-host: /
+    publisher-confirm-type: correlated
+    publisher-returns: true
+    template:
+      # Keep unroutable messages observable for the outbox confirm flow.
+      mandatory: true
+    listener:
+      simple:
+        default-requeue-rejected: false
+  datasource:
+    url: jdbc:postgresql://localhost:5432/chatagent
+    username: app
+    password: ${CHATAGENT_DB_PASSWORD:}
+    driver-class-name: org.postgresql.Driver
+  flyway:
+    enabled: true
+    baseline-on-migrate: true
+    baseline-version: 1
+    postgresql:
+      # V9 uses CREATE UNIQUE INDEX CONCURRENTLY, which needs the non-transactional path.
+      transactional-lock: false
+  task:
+    scheduling:
+      pool:
+        # Isolate @Scheduled pollers so one slow job cannot starve the others.
+        size: 4
+  # --- AI Providers & Routing ---
+  ai:
+    deepseek:
+      api-key: ${CHATAGENT_DEEPSEEK_API_KEY:}
+      base-url: https://api.deepseek.com
+      chat:
+        options:
+          model: deepseek-v4-flash
+          temperature: 0.2
+          top-p: 0.8
+          max-tokens: 2048
+    anthropic:
+      api-key: ${CHATAGENT_ZAI_CODING_API_KEY:}
+      base-url: https://api.z.ai/api/anthropic
+      chat:
+        options:
+          model: "glm-5.1"
+          temperature: 0.35
+          top-p: 0.85
+          max-tokens: 8192
+    # Manually constructed OpenAI-compatible Z.AI VLM client; reuses the Coding credential.
+    openai:
+      api-key: ${CHATAGENT_ZAI_CODING_API_KEY:}
+      base-url: https://api.z.ai/api/coding/paas/v4
+      chat:
+        completions-path: /chat/completions
+        options:
+          model: glm-4.6v-flash
+          temperature: 0.35
+          top-p: 0.85
+          max-tokens: 4096
 
-  datasource: # Groups datasource configuration.
-    url: jdbc:postgresql://localhost:5432/chatagent # Sets the service endpoint for spring datasource.
-    username: app # Sets the non-secret account name for spring datasource.
-    password: ${CHATAGENT_DB_PASSWORD:} # Loads the secret password for spring datasource from the process environment.
-    driver-class-name: org.postgresql.Driver # Sets the driver class name identifier for spring datasource.
-  flyway: # Groups flyway configuration.
-    enabled: true # Controls whether spring flyway is enabled.
-    baseline-on-migrate: true # Controls Flyway baselining for an existing non-empty schema.
-    baseline-version: 1 # Sets the baseline version identifier for spring flyway.
-    postgresql: # Groups postgresql configuration.
-      transactional-lock: false # Controls Flyway transactional locking for PostgreSQL migrations.
-  ai: # Groups ai configuration.
-    deepseek: # Groups deepseek configuration.
-      api-key: ${CHATAGENT_DEEPSEEK_API_KEY:} # Loads the secret api key for ai deepseek from the process environment.
-      base-url: https://api.deepseek.com # Sets the service endpoint for ai deepseek.
-      chat: # Groups chat configuration.
-        options: # Groups options configuration.
-          model: deepseek-v4-flash # Selects model for chat options.
-          temperature: 0.2 # Sets temperature for chat options.
-          top-p: 0.8 # Sets top p for chat options.
-          max-tokens: 2048 # Sets the upper bound for max tokens under chat options.
-    anthropic: # Groups anthropic configuration.
-      api-key: ${CHATAGENT_ZAI_CODING_API_KEY:} # Loads the secret api key for ai anthropic from the process environment.
-      base-url: https://api.z.ai/api/anthropic # Sets the service endpoint for ai anthropic.
-      chat: # Groups chat configuration.
-        options: # Groups options configuration.
-          model: "glm-5.1" # Selects model for chat options.
-          temperature: 0.35 # Sets temperature for chat options.
-          top-p: 0.85 # Sets top p for chat options.
-          max-tokens: 8192 # Sets the upper bound for max tokens under chat options.
-    openai: # Configures the manually constructed OpenAI-compatible Z.AI VLM client.
-      api-key: ${CHATAGENT_ZAI_CODING_API_KEY:} # Reuses the existing Z.AI Coding credential.
-      base-url: https://api.z.ai/api/coding/paas/v4 # Sets the exact Z.AI Coding OpenAI-compatible base URL.
-      chat: # Groups chat configuration.
-        completions-path: /chat/completions # Completes the exact /api/coding/paas/v4/chat/completions endpoint.
-        options: # Groups options configuration.
-          model: glm-4.6v-flash # Selects model for chat options.
-          temperature: 0.35 # Sets temperature for chat options.
-          top-p: 0.85 # Sets top p for chat options.
-          max-tokens: 4096 # Sets the upper bound for max tokens under chat options.
+# --- Persistence & Document Storage ---
+mybatis:
+  type-aliases-package: com.yulong.chatagent.support.persistence.entity
+  mapper-locations: classpath:mapper/*.xml
+  type-handlers-package: com.yulong.chatagent.support.persistence.typehandler
 
-mybatis: # Groups mybatis configuration.
-  type-aliases-package: com.yulong.chatagent.support.persistence.entity # Sets the type aliases package location for mybatis.
-  mapper-locations: classpath:mapper/*.xml # Sets the mapper locations location for mybatis.
-  type-handlers-package: com.yulong.chatagent.support.persistence.typehandler # Sets the type handlers package location for mybatis.
+document:
+  storage:
+    base-path: ./data/documents
 
-document: # Groups document configuration.
-  storage: # Groups storage configuration.
-    base-path: ./data/documents # Sets the base path location for document storage.
+# --- RAG, Milvus & VDP ---
+rag:
+  embedding:
+    # Must stay explicit: the @Value fallback is localhost, not loopback 127.0.0.1.
+    base-url: http://127.0.0.1:11434
+    model: bge-m3
+  retrieval:
+    top-k: 3
+    # Sole candidate authority; applied once after cross-source RRF.
+    candidate-k: 12
+    rrf-k: 60
+    reranker:
+      provider: bge-http
+      model-id: BAAI/bge-reranker-v2-m3
+      base-url: http://127.0.0.1:7997
+      path: /rerank
+      ready-path: /ready
+      api-key: ${CHATAGENT_RAG_RERANKER_API_KEY:}
+      # Must exceed full 12-candidate / 8192-token local inference, or abandoned
+      # requests retain GPU slots and cascade into 503 / circuit-open.
+      response-timeout-ms: 15000
+      read-timeout-ms: 15000
+  vector-store:
+    provider: milvus
 
-rag: # Groups rag configuration.
-  embedding: # Groups embedding configuration.
-    base-url: http://127.0.0.1:11434 # Sets the service endpoint for rag embedding.
-    model: bge-m3 # Selects model for rag embedding.
-  retrieval: # Groups retrieval configuration.
-    top-k: 3 # Sets top k for rag retrieval.
-    candidate-k: 12 # Sets candidate k for rag retrieval.
-    rrf-k: 60 # Sets rrf k for rag retrieval.
-    reranker: # Groups reranker configuration.
-      provider: bge-http # Selects provider behavior for retrieval reranker.
-      model-id: BAAI/bge-reranker-v2-m3 # Selects model id for retrieval reranker.
-      max-connections: 10 # Sets the upper bound for max connections under retrieval reranker.
-      base-url: http://127.0.0.1:7997 # Sets the service endpoint for retrieval reranker.
-      path: /rerank # Sets the path location for retrieval reranker.
-      ready-path: /ready # Sets the ready path location for retrieval reranker.
-      api-key: ${CHATAGENT_RAG_RERANKER_API_KEY:} # Loads the secret api key for retrieval reranker from the process environment.
-      connect-timeout-ms: 300 # Sets the connect timeout in milliseconds for retrieval reranker.
-      response-timeout-ms: 15000 # Allows full 12-candidate / 8192-token local reranker inference to finish without overload cascades.
-      read-timeout-ms: 15000 # Matches the response budget for full-context local reranker responses.
-      write-timeout-ms: 1000 # Sets the write timeout in milliseconds for retrieval reranker.
-      pending-acquire-timeout-ms: 200 # Sets the pending acquire timeout in milliseconds for retrieval reranker.
-      ready-probe-timeout-ms: 200 # Sets the ready probe timeout in milliseconds for retrieval reranker.
-      retry-connect-errors: 1 # Sets retry connect errors for retrieval reranker.
-      failure-threshold: 5 # Sets failure threshold for retrieval reranker.
-      failure-rate-threshold-percent: 50 # Sets failure rate threshold percent for retrieval reranker.
-      minimum-request-volume: 10 # Sets minimum request volume for retrieval reranker.
-      open-state-ms: 30000 # Sets open state in milliseconds for retrieval reranker.
-      half-open-probe-count: 1 # Sets half open probe count for retrieval reranker.
-  vector-store: # Groups vector store configuration.
-    provider: milvus # Selects provider behavior for rag vector store.
+milvus:
+  enabled: true
+  bm25-enabled: true
+  host: localhost
+  port: 19530
+  database: default
+  collection: chat_file_parent_child_v2
+  username: ""
+  password: ${CHATAGENT_MILVUS_PASSWORD:}
+  metric-type: COSINE
+  index-type: AUTOINDEX
+  consistency-level: BOUNDED
+  dimension: 1024
+  knowledge-base:
+    collection: chat_knowledge_parent_child_v2
+  user-memory:
+    collection: chat_user_memory
 
-milvus: # Groups milvus configuration.
-  enabled: true # Controls whether milvus is enabled.
-  bm25-enabled: true # Enables the accepted dense plus BM25 Parent/Child retrieval contract.
-  host: localhost # Sets the network host for milvus.
-  port: 19530 # Sets the network port for milvus.
-  database: default # Names the database resource for milvus.
-  collection: chat_file_parent_child_v2 # Names the sole normal-runtime session Parent/Child collection.
-  username: "" # Sets the non-secret account name for milvus.
-  password: ${CHATAGENT_MILVUS_PASSWORD:} # Loads the secret password for milvus from the process environment.
-  metric-type: COSINE # Sets the metric type identifier for milvus.
-  index-type: AUTOINDEX # Sets the index type identifier for milvus.
-  consistency-level: BOUNDED # Sets consistency level for milvus.
-  dimension: 1024 # Sets dimension for milvus.
-  knowledge-base: # Groups knowledge base configuration.
-    collection: chat_knowledge_parent_child_v2 # Names the sole normal-runtime knowledge Parent/Child collection.
-  user-memory: # Groups user memory configuration.
-    collection: chat_user_memory # Names the collection resource for milvus user memory.
+# --- Chat Routing ---
+chat:
+  routing:
+    default-model: "glm-5.1"
+    deep-thinking-model: "glm-5.1"
+    agent-primary-model: "glm-5.1"
+    agent-fallback-model: deepseek-v4-flash
+    first-packet-timeout-seconds: 60
+    decision-total-timeout-seconds: 180
+    stream-total-timeout-seconds: 300
+    http-connect-timeout-seconds: 10
+    http-read-timeout-seconds: 65
+    health:
+      failure-threshold: 3
+      open-duration-ms: 300000
+      half-open-flight-timeout-ms: 120000
+    observability:
+      open-circuit-warning-ratio: 0.5
+      down-when-no-routable-candidates: true
+      out-of-service-when-all-routable-candidates-open: true
+      warn-on-orphan-overrides: true
+    # Lower priority numbers are tried first.
+    candidates:
+      - id: "glm-5.1"
+        spring-client-key: "glm-5.1"
+        priority: 5
+        enabled: true
+        supports-thinking: true
+        thinking-strategy: ANTHROPIC_THINKING
+      - id: deepseek-v4-flash
+        spring-client-key: deepseek-v4-flash
+        priority: 10
+        enabled: true
+        supports-thinking: true
+        thinking-strategy: MODEL_OVERRIDE
+        thinking-model: deepseek-v4-pro
 
-chat: # Groups chat configuration.
-  routing: # Groups routing configuration.
-    default-model: "glm-5.1" # Selects default model for chat routing.
-    deep-thinking-model: "glm-5.1" # Selects deep thinking model for chat routing.
-    agent-primary-model: "glm-5.1" # Selects agent primary model for chat routing.
-    agent-fallback-model: deepseek-v4-flash # Selects agent fallback model for chat routing.
-    first-packet-timeout-seconds: 60 # Sets the first packet timeout in seconds for chat routing.
-    decision-total-timeout-seconds: 180 # Sets the decision total timeout in seconds for chat routing.
-    stream-total-timeout-seconds: 300 # Sets the stream total timeout in seconds for chat routing.
-    http-connect-timeout-seconds: 10 # Sets the http connect timeout in seconds for chat routing.
-    http-read-timeout-seconds: 65 # Sets the http read timeout in seconds for chat routing.
-    health: # Groups health configuration.
-      failure-threshold: 3 # Sets failure threshold for routing health.
-      open-duration-ms: 300000 # Sets open duration in milliseconds for routing health.
-      half-open-flight-timeout-ms: 120000 # Sets the half open flight timeout in milliseconds for routing health.
-    observability: # Groups observability configuration.
-      open-circuit-warning-ratio: 0.5 # Sets open circuit warning ratio for routing observability.
-      down-when-no-routable-candidates: true # Controls down when no routable candidates behavior for routing observability.
-      out-of-service-when-all-routable-candidates-open: true # Controls out of service when all routable candidates open behavior for routing observability.
-      warn-on-orphan-overrides: true # Controls warn on orphan overrides behavior for routing observability.
-    candidates: # Groups candidates configuration.
-      - id: "glm-5.1" # Sets the id identifier for routing candidates.
-        spring-client-key: "glm-5.1" # Sets spring client key for routing candidates.
-        priority: 5 # Sets the routing order; lower numbers are tried first.
-        enabled: true # Controls whether routing candidates is enabled.
-        supports-thinking: true # Controls supports thinking behavior for routing candidates.
-        thinking-strategy: ANTHROPIC_THINKING # Selects the provider thinking-control strategy.
-      - id: deepseek-v4-flash # Sets the id identifier for routing candidates.
-        spring-client-key: deepseek-v4-flash # Sets spring client key for routing candidates.
-        priority: 10 # Sets the routing order; lower numbers are tried first.
-        enabled: true # Controls whether routing candidates is enabled.
-        supports-thinking: true # Controls supports thinking behavior for routing candidates.
-        thinking-strategy: MODEL_OVERRIDE # Selects the provider thinking-control strategy.
-        thinking-model: deepseek-v4-pro # Selects thinking model for routing candidates.
+# --- Agent, Memory, Intent, MQ & Rate Limits ---
+chatagent:
+  id:
+    snowflake:
+      # Must be unique per instance.
+      worker-id: 1
+  intent:
+    # Bindings fall back to an empty string, so the classifier model must be explicit.
+    classifier-model: deepseek-v4-flash
+  memory:
+    l1-window-turns: 48
+    l1-token-budget: 256000
+    summary-model: deepseek-v4-flash
+    summary-max-chars: 500
+    l3:
+      enabled: true
+      extractor-model: deepseek-v4-flash
+      recall-top-k: 3
+      # Read by @Value without a fallback; must stay explicit.
+      recall-min-score: 0.55
+      job-poll-ms: 5000
+      job-max-attempts: 5
+      job-stale-seconds: 300
+    context-token-budget: 8192
+    compaction:
+      v2:
+        enabled: true
+        trigger-unsummarized-turns: 30
+        compaction-batch-turns: 20
+        min-pending-tokens: 24000
+        l1-token-warning-ratio: 0.92
+        # @Value fallbacks are 1200/2000/2000; keep the operational bounds explicit.
+        segment-max-chars: 6000
+        synopsis-max-chars: 16000
+        runtime-max-segments: 3
+        max-retries: 2
+        max-consecutive-failures: 3
+        failure-backoff-seconds: 300
+        tool-result-max-chars: 12000
+        tool-result-head-chars: 800
+        tool-result-tail-chars: 800
+  rag:
+    vdp:
+      knowledge-document-timeout-ms: 300000
+      # Applied only to missing/failed-page LLM compensation.
+      pdf-render-dpi: 120
+      mineru:
+        # Gates MinerUVdpEngine registration; no matchIfMissing on that condition.
+        enabled: true
+        base-url: http://127.0.0.1:8000
+        bearer-token: ${CHATAGENT_RAG_VDP_MINERU_BEARER_TOKEN:}
+      vlm:
+        # Pinned artifact version; the class default is v1.
+        prompt-version: v2
+    ingestion:
+      # Bounds required LLM windows and oversized Parent formation.
+      document-window-max-chars: 6000
+      document-enhancer:
+        model-id: "${chat.routing.default-model}"
+        # Pinned artifact version; the class default is v1.
+        prompt-version: v2
+      contextual-enricher:
+        model-id: "${chat.routing.default-model}"
+        prompt-version: v2
+  # --- MQ, Outbox & Rate Limits ---
+  mq:
+    # Gates every MQ bean through @ConditionalOnProperty.
+    enabled: true
+    # Topology names, retry delays, lock TTLs and secondary outbox knobs use the
+    # ChatAgentMqProperties defaults; keep only the values capacity evidence reads.
+    outbox:
+      # @Scheduled fallback is 2000; the faster poller is intentional.
+      poll-interval-ms: 500
+      batch-size: 10
+      cleanup-retention-days: 7
+    consumers:
+      agent-prefetch: 5
+      agent-concurrency: 5
+    dispatchers:
+      # Class default is false; AgentRunTaskListener requires this switch.
+      agent-run-enabled: true
+  rate-limit:
+    entry:
+      enabled: true
+      requests-per-second: 2
+      burst-capacity: 5
+      local-fallback-max-identities: 10000
+      redis-failure-policy: LOCAL_BUCKET
+    agent-run:
+      enabled: true
+      max-concurrency: 3
+      permit-ttl-ms: 180000
+      permit-renew-interval-ms: 20000
+      wait-timeout-ms: 120000
+      wait-status-interval-ms: 5000
+      redis-failure-policy: LOCAL_CAP
+      local-capacity-on-redis-failure: 1
+  # --- Web Search & MCP ---
+  web-search:
+    # Exposes webSearchTool only when true.
+    enabled: false
+    brave-api-key: ${CHATAGENT_WEB_SEARCH_BRAVE_API_KEY:}
+    brave-country: ""
+    brave-search-lang: ""
+    connect-timeout-ms: 2000
+    response-timeout-ms: 30000
+    default-max-results: 3
+    max-results: 3
+    max-result-snippet-chars: 240
+    max-query-chars: 300
+    max-context-tokens: 4096
+    max-calls-per-run: 3
+  mcp:
+    # Transport, runtime protection, schema-drift and rollout settings use their
+    # @ConfigurationProperties defaults; only the credential key is secret wiring.
+    crypto:
+      key: ${CHATAGENT_MCP_CIPHER_KEY:}
 
-chatagent: # Groups chatagent configuration.
-  id: # Groups id configuration.
-    snowflake: # Groups snowflake configuration.
-      worker-id: 1 # Sets the worker id identifier for id snowflake.
-  intent: # Groups intent configuration.
-    classifier-model: deepseek-v4-flash # Selects classifier model for chatagent intent.
-    cache-ttl-minutes: 30 # Sets how long the current intent tree stays cached in this JVM.
-    pending-ttl-minutes: 5 # Sets the time-to-live in minutes for a pending task clarification.
-    recent-context-turns: 4 # Sets recent context turns for chatagent intent.
-    recent-context-max-chars: 4000 # Sets the upper bound for recent context max chars under chatagent intent.
-    max-clarification-attempts: 2 # Sets the upper bound for max clarification attempts under chatagent intent.
-  agent: # Groups agent configuration.
-    session-run: # Groups session run configuration.
-      local-serialization-enabled: true # Controls whether local serialization is enabled for agent session run.
-      local-acquire-timeout-ms: 120000 # Sets the local acquire timeout in milliseconds for agent session run.
-      redis-failure-policy: local-fallback # Selects redis failure policy behavior for agent session run.
-    turn-contract: # Groups turn contract configuration.
-      enabled: true # Controls whether agent turn contract is enabled.
-      retrieval-enforcement: enforce # Sets retrieval enforcement for agent turn contract.
-      emit-debug-metadata: false # Controls emit debug metadata behavior for agent turn contract.
-      intent-kb-inheritance-enabled: false # Controls whether intent kb inheritance is enabled for agent turn contract.
-    runtime: # Groups runtime configuration.
-      react: # Groups react configuration.
-        max-steps: 20 # Sets the upper bound for max steps under runtime react.
-        max-tool-calls-per-step: 4 # Sets the upper bound for max tool calls per step under runtime react.
-        max-total-tool-proposals: 40 # Sets the upper bound for max total tool proposals under runtime react.
-        max-total-tool-calls: 20 # Sets the upper bound for max total tool calls under runtime react.
-        max-total-llm-calls: 24 # Sets the upper bound for max total llm calls under runtime react.
-        max-elapsed-ms: 300000 # Sets max elapsed in milliseconds for runtime react.
-  memory: # Groups memory configuration.
-    l1-window-turns: 48 # Sets l1 window turns for chatagent memory.
-    l1-token-budget: 256000 # Sets l1 token budget for chatagent memory.
-    summary-model: deepseek-v4-flash # Selects summary model for chatagent memory.
-    summary-max-chars: 500 # Sets the upper bound for summary max chars under chatagent memory.
-    l3: # Groups l3 configuration.
-      enabled: true # Controls whether memory l3 is enabled.
-      extractor-model: deepseek-v4-flash # Selects extractor model for memory l3.
-      recall-top-k: 3 # Sets recall top k for memory l3.
-      recall-min-score: 0.55 # Sets the lower bound for recall min score under memory l3.
-      job-poll-ms: 5000 # Sets job poll in milliseconds for memory l3.
-      job-max-attempts: 5 # Sets the upper bound for job max attempts under memory l3.
-      job-stale-seconds: 300 # Sets job stale in seconds for memory l3.
-    context-token-budget: 8192 # Sets context token budget for chatagent memory.
-    compaction: # Groups compaction configuration.
-      v2: # Groups v2 configuration.
-        enabled: true # Controls whether compaction v2 is enabled.
-        trigger-unsummarized-turns: 30 # Sets trigger unsummarized turns for compaction v2.
-        compaction-batch-turns: 20 # Sets compaction batch turns for compaction v2.
-        min-pending-tokens: 24000 # Sets the lower bound for min pending tokens under compaction v2.
-        l1-token-warning-ratio: 0.92 # Sets l1 token warning ratio for compaction v2.
-        segment-max-chars: 6000 # Sets the upper bound for segment max chars under compaction v2.
-        synopsis-max-chars: 16000 # Sets the upper bound for synopsis max chars under compaction v2.
-        runtime-max-segments: 3 # Sets the upper bound for runtime max segments under compaction v2.
-        max-retries: 2 # Sets the upper bound for max retries under compaction v2.
-        max-consecutive-failures: 3 # Sets the upper bound for max consecutive failures under compaction v2.
-        failure-backoff-seconds: 300 # Sets failure backoff in seconds for compaction v2.
-        tool-result-max-chars: 12000 # Sets the upper bound for tool result max chars under compaction v2.
-        tool-result-head-chars: 800 # Sets tool result head chars for compaction v2.
-        tool-result-tail-chars: 800 # Sets tool result tail chars for compaction v2.
-  rag: # Groups rag configuration.
-    vdp: # Groups vdp configuration.
-      cache: # Groups cache configuration.
-        enabled: true # Controls whether vdp cache is enabled.
-        session-ttl-minutes: 30 # Sets the session time-to-live in minutes for vdp cache.
-        session-max-size: 512 # Sets the upper bound for session max size under vdp cache.
-        knowledge-ttl-minutes: 1440 # Sets the knowledge time-to-live in minutes for vdp cache.
-      routing: # Groups routing configuration for standalone image parsing.
-        disabled-engines: [] # Sets disabled engines for vdp routing.
-        preferred-page-image-engine: "" # Sets preferred page image engine for vdp routing.
-      knowledge-document-timeout-ms: 300000 # Sets the knowledge document timeout in milliseconds for full-document MinerU parsing.
-      pdf-render-dpi: 120 # Sets PDF render DPI only for missing/failed-page LLM compensation.
-      mineru: # Groups mineru configuration.
-        enabled: true # Controls whether vdp mineru is enabled.
-        base-url: http://127.0.0.1:8000 # Sets the service endpoint for vdp mineru.
-        bearer-token: ${CHATAGENT_RAG_VDP_MINERU_BEARER_TOKEN:} # Loads the secret bearer token for vdp mineru from the process environment.
-        version: v1 # Sets the version identifier for vdp mineru.
-        backend: pipeline # Sets the backend identifier for vdp mineru.
-        parse-method: auto # Selects parse method behavior for vdp mineru.
-        table-enable: true # Controls table enable behavior for vdp mineru.
-        max-pdf-size-mb: 50 # Sets max pdf size in megabytes for vdp mineru.
-        poll-interval-ms: 2000 # Sets poll interval in milliseconds for vdp mineru.
-        max-poll-attempts: 150 # Sets the upper bound for max poll attempts under vdp mineru.
-        submit-timeout-ms: 30000 # Sets the submit timeout in milliseconds for vdp mineru.
-        poll-timeout-ms: 5000 # Sets the poll timeout in milliseconds for vdp mineru.
-      vlm: # Groups vlm configuration.
-        enabled: true # Controls whether vdp vlm is enabled.
-        client-id: glm-4.6v-flash # Selects client id for vdp vlm.
-        model-id: glm-4.6v-flash # Selects model id for vdp vlm.
-        prompt-version: v2 # Sets the prompt version identifier for vdp vlm.
-        max-tokens: 1200 # Sets the upper bound for max tokens under vdp vlm.
-        temperature: 0.1 # Sets temperature for vdp vlm.
-        timeout-ms: 30000 # Sets timeout in milliseconds for vdp vlm.
-        core-pool-size: 1 # Sets core pool size for vdp vlm.
-        max-pool-size: 2 # Sets the upper bound for max pool size under vdp vlm.
-        queue-capacity: 0 # Sets queue capacity for vdp vlm.
-        failure-placeholder: "" # Sets failure placeholder for vdp vlm.
-    ingestion: # Groups ingestion configuration.
-      document-window-max-chars: 6000 # Bounds required document LLM windows and oversized Parent formation.
-      document-enhancer: # Groups document enhancer configuration.
-        model-id: "${chat.routing.default-model}" # Uses the effective default chat model and persists that id as provenance.
-        prompt-version: v2 # Sets the prompt version identifier for ingestion document enhancer.
-        max-keywords: 10 # Sets the upper bound for max keywords under ingestion document enhancer.
-        max-questions: 5 # Sets the upper bound for max questions under ingestion document enhancer.
-        max-keyword-chars: 80 # Sets the upper bound for max keyword chars under ingestion document enhancer.
-        max-question-chars: 180 # Sets the upper bound for max question chars under ingestion document enhancer.
-      contextual-enricher: # Groups contextual enricher configuration.
-        model-id: "${chat.routing.default-model}" # Uses the effective default chat model and persists that id as provenance.
-        prompt-version: v2 # Sets the prompt version persisted with contextual Child artifacts.
-        max-context-chars: 600 # Sets the upper bound for max context chars under ingestion contextual enricher.
-  mq: # Groups mq configuration.
-    enabled: true # Controls whether chatagent mq is enabled.
-    exchanges: # Groups exchanges configuration.
-      chat-direct: chat.direct # Sets chat direct for mq exchanges.
-      retry-direct: retry.direct # Sets retry direct for mq exchanges.
-      dlx-direct: dlx.direct # Sets dlx direct for mq exchanges.
-    routing-keys: # Groups routing keys configuration.
-      agent-run: agent.run # Sets agent run for mq routing keys.
-      ingest-task: ingest.task # Sets ingest task for mq routing keys.
-      retry-agent: retry.agent # Sets retry agent for mq routing keys.
-      retry-ingest: retry.ingest # Sets retry ingest for mq routing keys.
-      dead-letter: dead.letter # Sets dead letter for mq routing keys.
-    queues: # Groups queues configuration.
-      chat-agent-dispatch: chat.agent.dispatch # Sets chat agent dispatch for mq queues.
-      knowledge-ingest-task: knowledge.ingest.task # Sets knowledge ingest task for mq queues.
-      retry-agent10s: retry.agent.10s # Sets retry agent10s for mq queues.
-      retry-ingest30s: retry.ingest.30s # Sets retry ingest30s for mq queues.
-      chat-dlq: chat.dlq # Sets chat dlq for mq queues.
-    retry: # Groups retry configuration.
-      agent-delay-ms: 10000 # Sets agent delay in milliseconds for mq retry.
-      ingest-delay-ms: 30000 # Sets ingest delay in milliseconds for mq retry.
-    outbox: # Groups outbox configuration.
-      poll-interval-ms: 500 # Sets poll interval in milliseconds for mq outbox.
-      batch-size: 10 # Sets batch size for mq outbox.
-      max-publish-attempts: 5 # Sets the upper bound for max publish attempts under mq outbox.
-      publish-retry-delay-ms: 10000 # Sets publish retry delay in milliseconds for mq outbox.
-      claim-timeout-ms: 60000 # Sets the claim timeout in milliseconds for mq outbox.
-      confirm-timeout-ms: 5000 # Sets the confirm timeout in milliseconds for mq outbox.
-      cleanup-interval-ms: 86400000 # Sets cleanup interval in milliseconds for mq outbox.
-      cleanup-retention-days: 7 # Sets cleanup retention in days for mq outbox.
-      id-namespace: a41c8a5f-f0d4-58f6-a4f5-bf4a8ef7ca55 # Names the id namespace resource for mq outbox.
-    consumers: # Groups consumers configuration.
-      agent-prefetch: 5 # Sets agent prefetch for mq consumers.
-      agent-concurrency: 5 # Sets agent concurrency for mq consumers.
-      ingest-prefetch: 1 # Sets ingest prefetch for mq consumers.
-      ingest-concurrency: 2 # Sets ingest concurrency for mq consumers.
-    locks: # Groups locks configuration.
-      running-ttl-ms: 60000 # Sets the running time-to-live in ms for mq locks.
-      session-exec-ttl-ms: 120000 # Sets the session exec time-to-live in ms for mq locks.
-      watchdog-interval-ms: 20000 # Sets watchdog interval in milliseconds for mq locks.
-      completed-ttl-ms: 86400000 # Sets the completed time-to-live in ms for mq locks.
-      failed-ttl-ms: 3600000 # Sets the failed time-to-live in ms for mq locks.
-      agent-run-policy: FAIL_OPEN # Selects agent run policy behavior for mq locks.
-      ingest-task-policy: FAIL_FAST # Selects ingest task policy behavior for mq locks.
-    dispatchers: # Groups dispatchers configuration.
-      agent-run-enabled: true # Controls whether agent run is enabled for mq dispatchers.
-  session-guard: # Groups session guard configuration.
-    enabled: true # Controls whether chatagent session guard is enabled.
-    ttl-ms: 120000 # Sets ttl in milliseconds for chatagent session guard.
-    fail-open: true # Controls fail open behavior for chatagent session guard.
-  web-search: # Groups web search configuration.
-    enabled: false # Controls whether chatagent web search is enabled.
-    brave-api-key: ${CHATAGENT_WEB_SEARCH_BRAVE_API_KEY:} # Loads the secret brave api key for chatagent web search from the process environment.
-    brave-country: "" # Sets the optional Brave search country code.
-    brave-search-lang: "" # Sets the optional Brave search language code.
-    connect-timeout-ms: 2000 # Sets the connect timeout in milliseconds for chatagent web search.
-    response-timeout-ms: 30000 # Sets the response timeout in milliseconds for chatagent web search.
-    default-max-results: 3 # Sets the upper bound for default max results under chatagent web search.
-    max-results: 3 # Sets the upper bound for max results under chatagent web search.
-    max-result-snippet-chars: 240 # Sets the upper bound for max result snippet chars under chatagent web search.
-    max-query-chars: 300 # Sets the upper bound for max query chars under chatagent web search.
-    max-context-tokens: 4096 # Sets the upper bound for max context tokens under chatagent web search.
-    max-calls-per-run: 3 # Sets the upper bound for max calls per run under chatagent web search.
-  mcp: # Groups mcp configuration.
-    enabled: true # Controls whether chatagent mcp is enabled.
-    crypto: # Groups crypto configuration.
-      key: ${CHATAGENT_MCP_CIPHER_KEY:} # Loads the secret key for mcp crypto from the process environment.
-      key-version: v1 # Sets the key version identifier for mcp crypto.
-    transport: # Groups transport configuration.
-      client-name: ChatAgent # Sets the client name identifier for mcp transport.
-      client-version: phase-1b # Sets the client version identifier for mcp transport.
-      preferred-http-protocol-version: "2025-06-18" # Selects preferred http protocol version behavior for mcp transport.
-      preferred-sse-protocol-version: "2024-11-05" # Selects preferred sse protocol version behavior for mcp transport.
-      connect-timeout-ms: 2000 # Sets the connect timeout in milliseconds for mcp transport.
-      response-timeout-ms: 10000 # Sets the response timeout in milliseconds for mcp transport.
-      read-timeout-ms: 10000 # Sets the read timeout in milliseconds for mcp transport.
-      write-timeout-ms: 10000 # Sets the write timeout in milliseconds for mcp transport.
-      request-timeout-ms: 15000 # Sets the request timeout in milliseconds for mcp transport.
-      max-in-memory-size-bytes: 131072 # Sets max in memory size in bytes for mcp transport.
-      sse-connect-timeout-ms: 5000 # Sets the sse connect timeout in milliseconds for mcp transport.
-      sse-max-reconnects: 5 # Sets the upper bound for sse max reconnects under mcp transport.
-      sse-initial-backoff-ms: 1000 # Sets sse initial backoff in milliseconds for mcp transport.
-      sse-max-backoff-ms: 30000 # Sets sse max backoff in milliseconds for mcp transport.
-    runtime: # Groups runtime configuration.
-      rate-limit-enabled: true # Controls whether rate limit is enabled for mcp runtime.
-      rate-limit-requests-per-second: 10 # Sets rate limit requests per second for mcp runtime.
-      rate-limit-burst-capacity: 10 # Sets rate limit burst capacity for mcp runtime.
-      circuit-breaker-enabled: true # Controls whether circuit breaker is enabled for mcp runtime.
-      circuit-breaker-sliding-window-size: 10 # Sets circuit breaker sliding window size for mcp runtime.
-      circuit-breaker-failure-threshold: 5 # Sets circuit breaker failure threshold for mcp runtime.
-      circuit-breaker-failure-rate-threshold-percent: 50 # Sets circuit breaker failure rate threshold percent for mcp runtime.
-      circuit-breaker-minimum-request-volume: 10 # Sets circuit breaker minimum request volume for mcp runtime.
-      circuit-breaker-open-state-ms: 30000 # Sets circuit breaker open state in milliseconds for mcp runtime.
-      circuit-breaker-half-open-probe-count: 3 # Sets circuit breaker half open probe count for mcp runtime.
-      circuit-breaker-slow-call-duration-ms: 10000 # Sets circuit breaker slow call duration in milliseconds for mcp runtime.
-      circuit-breaker-slow-call-rate-threshold-percent: 80 # Sets circuit breaker slow call rate threshold percent for mcp runtime.
-    schema-drift: # Groups schema drift configuration.
-      enabled: true # Controls whether mcp schema drift is enabled.
-      fixed-delay-ms: 600000 # Sets fixed delay in milliseconds for mcp schema drift.
-    rollout: # Groups rollout configuration.
-      mode: ALL # Selects mode behavior for mcp rollout.
-      allowed-agent-ids: [] # Sets allowed agent ids for mcp rollout.
-  rate-limit: # Groups rate limit configuration.
-    entry: # Groups entry configuration.
-      enabled: true # Controls whether rate limit entry is enabled.
-      requests-per-second: 2 # Sets requests per second for rate limit entry.
-      burst-capacity: 5 # Sets burst capacity for rate limit entry.
-      local-fallback-max-identities: 10000 # Sets the upper bound for local fallback max identities under rate limit entry.
-      redis-failure-policy: LOCAL_BUCKET # Selects redis failure policy behavior for rate limit entry.
-    agent-run: # Groups agent run configuration.
-      enabled: true # Controls whether rate limit agent run is enabled.
-      max-concurrency: 3 # Sets the upper bound for max concurrency under rate limit agent run.
-      permit-ttl-ms: 180000 # Sets the permit time-to-live in ms for rate limit agent run.
-      permit-renew-interval-ms: 20000 # Sets permit renew interval in milliseconds for rate limit agent run.
-      wait-timeout-ms: 120000 # Sets the wait timeout in milliseconds for rate limit agent run.
-      wait-status-interval-ms: 5000 # Sets wait status interval in milliseconds for rate limit agent run.
-      redis-failure-policy: LOCAL_CAP # Selects redis failure policy behavior for rate limit agent run.
-      local-capacity-on-redis-failure: 1 # Sets local capacity on redis failure for rate limit agent run.
+# --- Auth & Logging ---
+auth:
+  jwt:
+    issuer: chatagent
+    secret: ${CHATAGENT_JWT_SECRET:}
+    access-ttl-minutes: 30
+    refresh-ttl-days: 7
 
-auth: # Groups auth configuration.
-  jwt: # Groups jwt configuration.
-    issuer: chatagent # Sets the issuer identifier for auth jwt.
-    secret: ${CHATAGENT_JWT_SECRET:} # Loads the JWT signing secret from the process environment.
-    access-ttl-minutes: 30 # Sets the access time-to-live in minutes for auth jwt.
-    refresh-ttl-days: 7 # Sets the refresh time-to-live in days for auth jwt.
-
-logging: # Groups logging configuration.
-  level: # Groups level configuration.
-    com.yulong.chatagent.user: INFO # Sets com yulong chatagent user for logging level.
+logging:
+  level:
+    com.yulong.chatagent.user: INFO

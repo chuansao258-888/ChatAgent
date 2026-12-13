@@ -28,6 +28,14 @@ class ApplicationYamlDocumentationTest {
             "application-eval-real-doc-ingestion.yaml",
             "application-eval-real-memory.yaml");
 
+    private static final List<String> PROFILE_APPLICATION_YAMLS = List.of(
+            "application-capacity-test.yaml",
+            "application-resilience-test.yaml",
+            "application-eval-real-doc-ingestion.yaml",
+            "application-eval-real-memory.yaml");
+
+    private static final Pattern SECTION_HEADER = Pattern.compile("^#\\s*---\\s+.+\\s+---$");
+
     private static final Set<String> RUNTIME_SECRET_NAMES = Set.of(
             "CHATAGENT_DB_PASSWORD",
             "CHATAGENT_REDIS_PASSWORD",
@@ -67,17 +75,36 @@ class ApplicationYamlDocumentationTest {
             "CHATAGENT_MINIO_ACCESS_KEY",
             "CHATAGENT_MINIO_SECRET_KEY");
 
+    private static final Set<String> PROFILE_PLACEHOLDER_COMMENT_FRAGMENTS = Set.of(
+            "limit or threshold",
+            "maximum allowed",
+            "minimum allowed",
+            " value.");
+
+    private static final Set<String> NORMAL_PLACEHOLDER_COMMENT_FRAGMENTS = Set.of(
+            "Groups ",
+            "limit or threshold",
+            "maximum allowed",
+            "minimum allowed",
+            " value.",
+            "Sets the upper bound",
+            "Controls whether",
+            "# Loads the secret");
+
     @Test
     void shouldLoadAndDocumentEveryApplicationYamlDataLine() throws IOException {
         YamlPropertySourceLoader loader = new YamlPropertySourceLoader();
 
         for (String resourceName : APPLICATION_YAMLS) {
-            ClassPathResource resource = new ClassPathResource(resourceName);
-            assertThat(loader.load(resourceName, resource))
+            assertThat(loader.load(resourceName, new ClassPathResource(resourceName)))
                     .as("parsed property sources for %s", resourceName)
                     .isNotEmpty();
+        }
 
-            List<String> lines = resource.getContentAsString(StandardCharsets.UTF_8).lines().toList();
+        // Profile YAMLs stay fully annotated: every data line carries an inline comment.
+        for (String resourceName : PROFILE_APPLICATION_YAMLS) {
+            List<String> lines = new ClassPathResource(resourceName)
+                    .getContentAsString(StandardCharsets.UTF_8).lines().toList();
             for (int index = 0; index < lines.size(); index++) {
                 String trimmed = lines.get(index).trim();
                 if (trimmed.isEmpty() || trimmed.startsWith("#")) {
@@ -90,13 +117,34 @@ class ApplicationYamlDocumentationTest {
                 assertThat(comment)
                         .as("non-placeholder comment at %s:%s", resourceName, index + 1)
                         .isNotBlank()
-                        .doesNotContain(
-                                "limit or threshold",
-                                "maximum allowed",
-                                "minimum allowed",
-                                " value.");
+                        .doesNotContain(PROFILE_PLACEHOLDER_COMMENT_FRAGMENTS.toArray(String[]::new));
             }
         }
+
+        // application.yaml keeps only section headers and non-obvious inline notes.
+        List<String> normalLines = new ClassPathResource("application.yaml")
+                .getContentAsString(StandardCharsets.UTF_8).lines().toList();
+        long sectionHeaders = normalLines.stream()
+                .map(String::trim)
+                .filter(line -> SECTION_HEADER.matcher(line).matches())
+                .count();
+        assertThat(sectionHeaders)
+                .as("application.yaml section headers")
+                .isGreaterThanOrEqualTo(6);
+
+        for (int index = 0; index < normalLines.size(); index++) {
+            String trimmed = normalLines.get(index).trim();
+            if (trimmed.startsWith("#")) {
+                assertThat(trimmed)
+                        .as("non-empty comment at application.yaml:%s", index + 1)
+                        .isNotEqualTo("#");
+            }
+        }
+
+        String normalContent = String.join("\n", normalLines);
+        assertThat(normalContent)
+                .as("application.yaml has no mechanical boilerplate comments")
+                .doesNotContain(NORMAL_PLACEHOLDER_COMMENT_FRAGMENTS.toArray(String[]::new));
     }
 
     @Test

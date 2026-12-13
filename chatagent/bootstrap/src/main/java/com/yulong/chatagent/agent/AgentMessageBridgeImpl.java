@@ -88,6 +88,11 @@ public class AgentMessageBridgeImpl implements AgentMessageBridge {
                     + "|<[^>]{0,80}\\binvoke\\s+name\\s*="
                     + "|\\{\\s*\"name\"\\s*:\\s*\"[A-Za-z0-9_]*(?:Tool|tool)[A-Za-z0-9_]*\"\\s*,\\s*\"arguments\"\\s*:"
     );
+    // Matches the opening shape of the JSON tool-call marker above so a marker split across
+    // stream chunks is held back before its closing "arguments" field arrives.
+    private static final Pattern PARTIAL_JSON_TOOL_CALL_MARKUP = Pattern.compile(
+            "(?is)\\{\\s*\"name\"\\s*:"
+    );
     private static final Set<String> GENERIC_WORDS = Set.of(
             "the", "and", "for", "with", "that", "this", "what", "when", "where", "which", "who",
             "why", "how", "can", "could", "would", "should", "one", "two", "three", "make",
@@ -315,15 +320,20 @@ public class AgentMessageBridgeImpl implements AgentMessageBridge {
             public void onContent(String content) {
                 // complete/error 后到达的迟到 chunk 直接忽略，防止污染已结束消息。
                 if (terminal.get()) return;
-                if (firstContentRecorded.compareAndSet(false, true)) {
-                    firstContentTimeMs.set(System.currentTimeMillis());
-                }
+                String snapshot;
                 synchronized (contentLock) {
+                    if (firstContentRecorded.compareAndSet(false, true)) {
+                        firstContentTimeMs.set(System.currentTimeMillis());
+                    }
                     fullContent.append(content);
+                    snapshot = fullContent.toString();
                 }
-                // Final-answer guards inspect the complete response (tool markup, citations,
-                // language, stale answers). Publishing chunks before those guards complete would
-                // leak content that a later rollback cannot retract from the browser.
+                // Final-answer guards still inspect the complete response and may roll back.
+                // A rollback cannot retract bytes already shown, so publish a progressive
+                // snapshot only while the accumulated text is still safe to display.
+                if (canStreamIncrementalSnapshot(chatSessionId, turnId, snapshot)) {
+                    publishContent(chatSessionId, chatMessageDTO.getId(), snapshotMessage(baseVo, snapshot, null));
+                }
             }
 
             @Override
@@ -585,6 +595,43 @@ public class AgentMessageBridgeImpl implements AgentMessageBridge {
 
     private boolean containsUserVisibleToolCallMarkup(String content) {
         return StringUtils.hasText(content) && USER_VISIBLE_TOOL_CALL_MARKUP.matcher(content).find();
+    }
+
+    /**
+     * A progressive snapshot may only be published before {@code onComplete} when the final
+     * answer guard cannot retroactively change it: pending citations would be renumbered
+     * (e.g. {@code [3] -> [1]}), and complete or still-growing tool-call markup would be
+     * rolled back. Anything else can be displayed now, cutting browser-visible TTFT.
+     */
+    private boolean canStreamIncrementalSnapshot(String chatSessionId, String turnId, String snapshot) {
+        return StringUtils.hasText(snapshot)
+                && currentTurnCitationHolder.peek(chatSessionId, turnId).isEmpty()
+                && !containsUserVisibleToolCallMarkup(snapshot)
+                && !endsWithPartialToolCallMarkupPrefix(snapshot);
+    }
+
+    /**
+     * Returns true when the tail of {@code snapshot} could still grow into a tool-call marker
+     * on the next chunk. A marker split across chunks (e.g. {@code "<｜DSML"} then
+     * {@code "｜tool_calls>"}) is not yet recognized by {@link #containsUserVisibleToolCallMarkup}
+     * on the first chunk, so publishing it would leak markup the rollback cannot retract.
+     */
+    private boolean endsWithPartialToolCallMarkupPrefix(String snapshot) {
+        if (!StringUtils.hasText(snapshot)) {
+            return false;
+        }
+        // An unterminated '<...tag' fragment may be the start of any <...tool_calls / <...invoke
+        // marker, including the DSML form; hold it until the next chunk resolves the tag.
+        int lastOpenTag = snapshot.lastIndexOf('<');
+        if (lastOpenTag >= 0 && snapshot.indexOf('>', lastOpenTag) < 0) {
+            return true;
+        }
+        // A JSON tool-call marker split across chunks: hold an open object that began with a
+        // "name" field until it closes or the marker is completed.
+        int lastOpenObject = snapshot.lastIndexOf('{');
+        return lastOpenObject >= 0
+                && snapshot.indexOf('}', lastOpenObject) < 0
+                && PARTIAL_JSON_TOOL_CALL_MARKUP.matcher(snapshot.substring(lastOpenObject)).lookingAt();
     }
 
     private String emptyFinalAnswerFallback(Prompt prompt) {
