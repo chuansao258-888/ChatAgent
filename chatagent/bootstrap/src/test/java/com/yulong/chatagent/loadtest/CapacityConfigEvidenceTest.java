@@ -254,6 +254,39 @@ class CapacityConfigEvidenceTest {
     }
 
     @Test
+    void capacityProfilePinsDedicatedPostgresHostPort() throws IOException {
+        List<PropertySource<?>> sources = new YamlPropertySourceLoader().load(
+                "capacity-test", new ClassPathResource("application-capacity-test.yaml"));
+        assertThat(sources).anySatisfy(source -> assertThat(source.getProperty("spring.datasource.url"))
+                .isEqualTo("jdbc:postgresql://127.0.0.1:15432/chatagent"));
+    }
+
+    @Test
+    void rejectsDailyStackPostgresPortOnLoopback() throws IOException {
+        try (AnnotationConfigApplicationContext ctx = capacityContext(true)) {
+            addFirst(ctx, new MapPropertySource("matrix",
+                    Map.of("spring.datasource.url", "jdbc:postgresql://127.0.0.1:5432/chatagent")));
+            assertThatThrownBy(() -> ctx.getBean(CapacityConfigEvidence.class).captureSnapshot())
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("spring.datasource.url")
+                    .hasMessageContaining("15432")
+                    .hasMessageContaining("5432");
+        }
+    }
+
+    @Test
+    void rejectsImplicitDefaultPostgresPort() throws IOException {
+        try (AnnotationConfigApplicationContext ctx = capacityContext(true)) {
+            addFirst(ctx, new MapPropertySource("matrix",
+                    Map.of("spring.datasource.url", "jdbc:postgresql://127.0.0.1/chatagent")));
+            assertThatThrownBy(() -> ctx.getBean(CapacityConfigEvidence.class).captureSnapshot())
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("spring.datasource.url")
+                    .hasMessageContaining("15432");
+        }
+    }
+
+    @Test
     void runRejectsWhenBoundBeansDivergeFromSnapshot() throws IOException {
         try (AnnotationConfigApplicationContext ctx = capacityContext(true)) {
             addFirst(ctx, new MapPropertySource("matrix",

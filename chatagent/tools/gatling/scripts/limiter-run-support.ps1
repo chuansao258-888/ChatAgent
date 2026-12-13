@@ -86,9 +86,11 @@ function Import-ChatAgentLocalEnvironment([string]$Path) {
 
     # Force UTF-8 I/O for the JVM the runner later launches and pin every infra
     # host to loopback so a load test can never reach a non-local data service.
+    # PostgreSQL uses the dedicated load-test host port 15432 (container 5432) so
+    # the JDBC target can never resolve to the daily stack on 5432.
     [Environment]::SetEnvironmentVariable('JAVA_TOOL_OPTIONS',
         '-Dfile.encoding=UTF-8 -Dsun.stdout.encoding=UTF-8 -Dsun.stderr.encoding=UTF-8', 'Process')
-    [Environment]::SetEnvironmentVariable('SPRING_DATASOURCE_URL', 'jdbc:postgresql://127.0.0.1:5432/chatagent', 'Process')
+    [Environment]::SetEnvironmentVariable('SPRING_DATASOURCE_URL', 'jdbc:postgresql://127.0.0.1:15432/chatagent', 'Process')
     [Environment]::SetEnvironmentVariable('SPRING_DATA_REDIS_HOST', '127.0.0.1', 'Process')
     [Environment]::SetEnvironmentVariable('SPRING_RABBITMQ_HOST', '127.0.0.1', 'Process')
     [Environment]::SetEnvironmentVariable('MILVUS_HOST', '127.0.0.1', 'Process')

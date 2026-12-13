@@ -1,4 +1,6 @@
 spring: # Groups spring configuration.
+  datasource: # Groups datasource configuration.
+    url: jdbc:postgresql://127.0.0.1:15432/chatagent # Pins the dedicated load-test PostgreSQL host port; the container port stays 5432 and the daily 5432 listener is never targeted.
   ai: # Groups ai configuration.
     anthropic: # Groups anthropic configuration.
       api-key: REDACTED_API_KEY # Sets api key for ai anthropic.

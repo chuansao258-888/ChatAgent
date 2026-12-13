@@ -19,11 +19,17 @@ function Assert-True([string]$Name, [bool]$Condition) {
 
 function New-FakeRecord {
     param([string]$Id, [string]$Name, [string]$Image, [string]$State,
-          [string]$Project, [string]$Service, [int[]]$Ports, [string[]]$Ips)
+          [string]$Project, [string]$Service, [int[]]$Ports, [string[]]$Ips, [int[]]$HostPorts)
+    $bindings = @()
+    for ($index = 0; $index -lt $Ports.Count; $index++) {
+        $hostPort = $Ports[$index]
+        if ($HostPorts -and $HostPorts.Count -gt $index) { $hostPort = $HostPorts[$index] }
+        $bindings += [pscustomobject]@{ContainerPort=$Ports[$index]; HostPort=$hostPort; HostIp=$Ips[0]}
+    }
     [pscustomobject]@{
         Id = $Id; Name = $Name; Image = $Image; State = $State
         Project = $Project; Service = $Service
-        PortBindings = @($Ports | ForEach-Object { [pscustomobject]@{ContainerPort=$_; HostPort=$_; HostIp=$Ips[0]} })
+        PortBindings = $bindings
     }
 }
 
@@ -34,7 +40,7 @@ $dailyId = ('d' * 60) + '0004'
 
 function Get-HealthyRecords {
     @(
-        (New-FakeRecord $pgId 'chatagent-loadtest-postgres' 'postgres:16-alpine' 'running' 'chatagent-loadtest' 'postgres' @(5432) @('127.0.0.1'))
+        (New-FakeRecord $pgId 'chatagent-loadtest-postgres' 'postgres:16-alpine' 'running' 'chatagent-loadtest' 'postgres' @(5432) @('127.0.0.1') @(15432))
         (New-FakeRecord $redisId 'chatagent-loadtest-redis' 'redis:7-alpine' 'running' 'chatagent-loadtest' 'redis' @(6379) @('127.0.0.1'))
         (New-FakeRecord $rabbitId 'chatagent-loadtest-rabbitmq' 'rabbitmq:3.13-management-alpine' 'running' 'chatagent-loadtest' 'rabbitmq' @(5672, 15672) @('127.0.0.1'))
     )
@@ -42,6 +48,9 @@ function Get-HealthyRecords {
 
 $resolved = Resolve-ChatAgentLoadStack -Records (Get-HealthyRecords)
 Assert-True 'healthy stack resolves three ids' ($resolved.Count -eq 3 -and $resolved.Postgres -eq $pgId -and $resolved.Redis -eq $redisId -and $resolved.RabbitMq -eq $rabbitId)
+$pgBindings = @(Get-HealthyRecords)[0].PortBindings
+Assert-True 'healthy postgres pairs dedicated host port 15432 with container port 5432' (
+    $pgBindings.Count -eq 1 -and $pgBindings[0].ContainerPort -eq 5432 -and $pgBindings[0].HostPort -eq 15432 -and $pgBindings[0].HostIp -eq '127.0.0.1')
 
 Assert-Throws 'wrong image is rejected' {
     $records = Get-HealthyRecords
@@ -59,6 +68,16 @@ Assert-Throws 'duplicate service (mixed profile) is rejected' {
 Assert-Throws 'wrong bound port is rejected' {
     $records = Get-HealthyRecords
     $records[0].PortBindings[0].HostPort = 5433
+    Resolve-ChatAgentLoadStack -Records $records
+}
+Assert-Throws 'postgres republished on the daily-stack host port 5432 is rejected' {
+    $records = Get-HealthyRecords
+    $records[0].PortBindings[0].HostPort = 5432
+    Resolve-ChatAgentLoadStack -Records $records
+}
+Assert-Throws 'postgres publishing 5432 alongside the dedicated 15432 pair is rejected' {
+    $records = Get-HealthyRecords
+    $records[0].PortBindings += [pscustomobject]@{ContainerPort=5432; HostPort=5432; HostIp='127.0.0.1'}
     Resolve-ChatAgentLoadStack -Records $records
 }
 Assert-Throws 'non-loopback host address is rejected' {

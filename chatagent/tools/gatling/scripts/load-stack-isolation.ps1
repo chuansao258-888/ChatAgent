@@ -6,10 +6,18 @@
 $script:ChatAgentLoadStackProject = 'chatagent-loadtest'
 $script:ChatAgentDailyStackProject = 'chatagent'
 
+# Each port entry is an explicit container-port -> host-port pair that must be
+# published exactly once on 127.0.0.1, with no additional published port. The
+# dedicated PostgreSQL host port 15432 (container 5432) keeps a capacity run away
+# from the daily stack's 5432 listener; the remaining services stay identity-paired.
 $script:ChatAgentLoadStackDefinition = [ordered]@{
-    Postgres = @{ Service = 'postgres'; Image = 'postgres:16-alpine'; Ports = @(5432) }
-    Redis    = @{ Service = 'redis';    Image = 'redis:7-alpine';     Ports = @(6379) }
-    RabbitMq = @{ Service = 'rabbitmq'; Image = 'rabbitmq:3.13-management-alpine'; Ports = @(5672, 15672) }
+    Postgres = @{ Service = 'postgres'; Image = 'postgres:16-alpine'; Ports = @(
+            @{ ContainerPort = 5432; HostPort = 15432 }) }
+    Redis    = @{ Service = 'redis';    Image = 'redis:7-alpine';     Ports = @(
+            @{ ContainerPort = 6379; HostPort = 6379 }) }
+    RabbitMq = @{ Service = 'rabbitmq'; Image = 'rabbitmq:3.13-management-alpine'; Ports = @(
+            @{ ContainerPort = 5672;  HostPort = 5672 }
+            @{ ContainerPort = 15672; HostPort = 15672 }) }
 }
 
 function Get-ChatAgentLoadStackDefinition { $script:ChatAgentLoadStackDefinition }
@@ -55,13 +63,26 @@ function Resolve-ChatAgentLoadStack {
                 throw "Load-test '$($spec.Service)' is bound to host address '$($binding.HostIp)'; only an exact 127.0.0.1 loopback binding is allowed."
             }
         }
-        foreach ($port in $spec.Ports) {
+        # Enforce the definition as an exact set: every declared container->host pair
+        # must appear exactly once, and no undeclared published port may exist. A
+        # postgres container republishing the daily-stack host port 5432 (instead of,
+        # or in addition to, the dedicated 15432 pair) is therefore refused.
+        $pairedTotal = 0
+        foreach ($pair in @($spec.Ports)) {
             $paired = @($record.PortBindings | Where-Object {
-                    $_.ContainerPort -eq $port -and $_.HostPort -eq $port
+                    $_.ContainerPort -eq $pair.ContainerPort -and $_.HostPort -eq $pair.HostPort -and
+                    [string]$_.HostIp -eq '127.0.0.1'
                 })
-            if ($paired.Count -eq 0) {
-                throw "Load-test '$($spec.Service)' does not publish host port $port paired with container port $port on 127.0.0.1."
+            if ($paired.Count -ne 1) {
+                throw ('Load-test ''' + $spec.Service + ''' must publish container port ' +
+                    $pair.ContainerPort + ' exactly once to host port ' + $pair.HostPort +
+                    ' on 127.0.0.1; found ' + $paired.Count + ' matching binding(s).')
             }
+            $pairedTotal += 1
+        }
+        if (@($record.PortBindings).Count -ne $pairedTotal) {
+            throw ('Load-test ''' + $spec.Service + ''' publishes host ports beyond the ' +
+                'isolated container-port mapping definition.')
         }
         $resolved[$key] = $record.Id
     }

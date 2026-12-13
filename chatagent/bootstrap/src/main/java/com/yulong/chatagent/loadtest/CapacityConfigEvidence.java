@@ -83,7 +83,7 @@ public class CapacityConfigEvidence implements ApplicationRunner {
             requirePlaceholderKey(violations, provider + ".api-key");
         }
         requireLoopbackUrl(violations, "spring.datasource.url");
-        requireUrlPort(violations, "spring.datasource.url", 5432);
+        requireUrlPort(violations, "spring.datasource.url", 15432);
         requireLoopbackHost(violations, "spring.data.redis.host");
         requireConfiguredPort(violations, "spring.data.redis.port", 6379);
         requireLoopbackHost(violations, "spring.rabbitmq.host");
@@ -131,12 +131,20 @@ public class CapacityConfigEvidence implements ApplicationRunner {
         }
     }
 
+    /**
+     * The JDBC URL must state the dedicated load-test infrastructure port explicitly.
+     * A missing port falls back to the engine default (5432), which belongs to the
+     * daily stack, so an implicit port is a violation rather than an acceptance.
+     */
     private void requireUrlPort(List<String> violations, String key, int expected) {
         String value = environment.getProperty(key, "");
         String candidate = value.startsWith("jdbc:") ? value.substring("jdbc:".length()) : value;
         try {
             int port = URI.create(candidate).getPort();
-            if (port != -1 && port != expected) {
+            if (port == -1) {
+                violations.add(key + " must state the dedicated local infrastructure port " + expected
+                        + " explicitly; omitting it defaults to the daily-stack port");
+            } else if (port != expected) {
                 violations.add(key + " must target local infrastructure port " + expected + ", found port " + port);
             }
         } catch (IllegalArgumentException e) {

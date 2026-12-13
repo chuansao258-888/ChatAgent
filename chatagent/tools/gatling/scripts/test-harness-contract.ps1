@@ -212,4 +212,8 @@ try {
 & (Join-Path $PSScriptRoot 'test-legacy-publication.ps1')
 & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'test-load-stack-isolation.ps1')
 if ($LASTEXITCODE -ne 0) { throw 'Stack isolation contract failed.' }
+foreach ($baselineGate in @('test-turn-reconciliation.ps1', 'test-baseline-resources.ps1', 'test-baseline-accounting.ps1', 'test-baseline-driver.ps1', 'test-baseline-settlement.ps1', 'test-baseline-monitor.ps1', 'test-baseline-publication.ps1')) {
+    & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot $baselineGate)
+    if ($LASTEXITCODE -ne 0) { throw "Baseline contract '$baselineGate' failed." }
+}
 Write-Output 'HARNESS_CONTRACT_PASS'

@@ -167,7 +167,7 @@ public class CapacityStubChatModel implements ChatModel {
     /**
      * Bounded, content-free call accounting shared by all capacity stubs. Stage
      * labels come from a closed enum — never prompt or response text — and only a
-     * count plus cumulative elapsed milliseconds is kept per stage.
+     * count plus cumulative elapsed nanoseconds is kept per stage.
      */
     public static final class CapacityCallMetrics {
 
@@ -177,7 +177,10 @@ public class CapacityStubChatModel implements ChatModel {
             FINAL_GENERATION
         }
 
-        public record Stat(long count, long totalMillis) {
+        public record Stat(long count, long totalNanos) {
+            public long totalMillis() {
+                return totalNanos / 1_000_000L;
+            }
         }
 
         private static final ConcurrentHashMap<Stage, Stat> STATS = new ConcurrentHashMap<>();
@@ -188,8 +191,8 @@ public class CapacityStubChatModel implements ChatModel {
         public static void record(Stage stage, long elapsedNanos) {
             STATS.compute(stage, (key, previous) -> new Stat(
                     (previous == null ? 0L : previous.count()) + 1L,
-                    (previous == null ? 0L : previous.totalMillis())
-                            + Math.max(0L, elapsedNanos / 1_000_000L)));
+                    (previous == null ? 0L : previous.totalNanos())
+                            + Math.max(0L, elapsedNanos)));
         }
 
         public static Map<Stage, Stat> snapshot() {
