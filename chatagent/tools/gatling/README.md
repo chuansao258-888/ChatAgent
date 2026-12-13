@@ -40,12 +40,13 @@ count of 256 frames or more. Late and foreign events cannot establish success.
 
 `tools\gatling\scripts\test-harness-contract.ps1` is that single entry. Besides
 the stack-isolation, reportability, artifact-settlement and legacy-publication
-contracts, it now chains the P1-B baseline gates in this order:
+contracts, it now chains the baseline gates in this order:
 `test-turn-reconciliation.ps1`, `test-baseline-resources.ps1`,
 `test-baseline-accounting.ps1`, `test-baseline-driver.ps1`,
 `test-baseline-settlement.ps1`, `test-baseline-monitor.ps1`,
-`test-baseline-publication.ps1`. A green `HARNESS_CONTRACT_PASS` therefore proves
-the BP-04 and BP-05 rules below as offline contracts only; it executes no stack,
+`test-baseline-publication.ps1`, `test-publish-baseline-v4.ps1`. A green
+`HARNESS_CONTRACT_PASS` therefore proves the BP-04 and BP-05 rules below as
+offline contracts only; it executes no stack,
 backend, injection or publication step, and the loopback simulation alone still
 proves neither throughput nor end-to-end completion.
 
@@ -71,13 +72,14 @@ response. Its planning call adds delay separately from the simulated stream.
 `BP_CAPACITY_CONFIG` reports the selected limits and timing parameters.
 The Redis failure audit records policy checks and zero chat turns.
 
-## Baseline preflight (P1-B)
+## Baseline rehearsal and formal publication (P1-B, P1-C)
 
-Status: offline contracts only. Every gate below is proven by
-`test-harness-contract.ps1`, but nothing below was executed live in this pass:
-this workspace has no Maven, Docker, service, provider or network access from the
-documentation slice, so no preflight, rehearsal, formal run or baseline may be
-described as passed.
+P1-B proved this chain as an offline contract: every gate below is exercised by
+`test-harness-contract.ps1`. P1-C then executed it live — the formal B0 campaign
+`b0-formal-20261213215443` ran Smoke, Preflight and three Formal repetitions on
+the reviewed package. Offline contracts alone still cannot establish throughput
+or end-to-end completion; only the tracked publication artifacts below carry
+baseline numbers.
 
 Build one reviewed package, start the dedicated stack, then rehearse. The
 `Baseline` mode is one orchestrated entry: it never reuses an incremental package.
@@ -117,7 +119,24 @@ produces no official v4 publication. Publication belongs to P1-C, after a clean
 build has passed review: `baseline-publication.ps1` is an offline v4 evidence
 validator only, it dot-sources and never writes or publishes, and the campaign's
 publication verdict (`Assert-BaselinePublication`) is reachable only after three
-non-stopped formal attempts. Each real run gets its own backend process, its own
+non-stopped formal attempts.
+
+Publish the independent v4 report with the dedicated publisher, which requires an
+explicit completed formal campaign (`stoppedEarly=false`, five attempts, three
+Formal validated through `Assert-BaselinePublication`) and refuses anything less:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass `
+  -File tools\gatling\scripts\publish-baseline-v4.ps1 `
+  -CampaignPath tools\gatling\artifacts\baseline-campaign-b0-formal-20261213215443.json
+```
+
+It writes `BASELINE_V4.md` and appends the v4 attempts to
+`CAPACITY_RUN_INDEX.json` and `ARTIFACT_RETENTION_INDEX.json` while preserving all
+historical v2/v3 entries. It leaves `publish-capacity-results.ps1` disabled and
+`BENCHMARK_RESULTS.md` untouched.
+
+Each real run gets its own backend process, its own
 run directory, its own generated user prefix, a 180-second startup cap and a
 12-minute total cap, and records the source SHA, JAR SHA-256, machine shape,
 effective parameters, run id, UTC times, exit code and cleanup state. Readiness
@@ -211,8 +230,10 @@ by changing a parameter and re-selecting a sample. Keep every attempt.
 
 ## Evidence status
 
-The old matrix is diagnostic only. Its publisher refuses to rewrite the
-[historical report](BENCHMARK_RESULTS.md) or either tracked index. Keep the raw
+[BASELINE_V4.md](BASELINE_V4.md) is the authority for the published v4 B0
+baseline numbers and tracked index hashes. [BENCHMARK_RESULTS.md](BENCHMARK_RESULTS.md)
+is historical v3 only. The old matrix is diagnostic only. Its publisher refuses
+to rewrite the historical report or either tracked index. Keep the raw
 artifacts until the client observations have been reconciled with database
 and queue outcomes. The loopback contract alone cannot establish throughput,
 end-to-end completion or production capacity.
@@ -244,9 +265,8 @@ Limitations that stay attached to every figure from this harness:
   system; the two are reported separately and reconciled against submitted and
   completed outcomes (PK-014).
 - A rehearsal, a passing offline contract gate, or a single valid run is not a
-  baseline. P1-B stops at the rehearsal capability and its contracts; the three
-  valid formal B0 repetitions that yield a median and a range belong to P1-C and
-  none of them has been executed.
+  baseline. The formal B0 baseline is the three valid repetitions published in
+  [BASELINE_V4.md](BASELINE_V4.md) with their median and range.
 - Invalid or premature attempts (for example a health-gated start before the
   config snapshot and sampler existed, a resource window that could not be
   reconstructed, or a `COPY` settlement rejected on CRLF line endings) stay

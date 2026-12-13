@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "07/13/2026 10:56:06",
-  "capacityAttemptIndexSha256": "ac8c1b51eba07f3ede8ac58e6238873b73ca40e2d4c200fd03e395f2fa2f6f1b",
+  "generatedAt": "2026-12-13T14:15:13.1985083Z",
+  "capacityAttemptIndexSha256": "6794531f8c99fe2319f19bc81ae6a177782130072df74af012e8c0522e556a56",
   "runs": [
     {
       "runId": "agentcapacitysimulation-20260713-064122-f81f0dd6",
@@ -1342,6 +1342,156 @@
       "resultReason": "routing-resilience-proved",
       "artifactDirectory": "routingresiliencesimulation-20260713-085042-cdd39901",
       "hashesSha256": "fffbe03344adc3e15065fec92b68ab54aae43fba9fbdd9fb1a6f4af8d5aa8eaa"
+    },
+    {
+      "runId": "capacity-08a753ba3b2d",
+      "scenario": "ChatTurnCapacitySimulation",
+      "reportable": false,
+      "retainedRaw": true,
+      "invalidClassification": null,
+      "resultReason": "smoke-verification",
+      "artifactDirectory": "capacity-08a753ba3b2d",
+      "hashesSha256": "2c6bb0cc4b9b62398ff6dbdc688294b79ceeb88e86f9a896c0e315e8b43503cb"
+    },
+    {
+      "runId": "capacity-15186c551cb6",
+      "scenario": "ChatTurnCapacitySimulation",
+      "reportable": true,
+      "retainedRaw": true,
+      "invalidClassification": null,
+      "resultReason": "all-reportability-gates-passed",
+      "artifactDirectory": "capacity-15186c551cb6",
+      "hashesSha256": "ac12522007549f9949bf98b17486847be95196d8cf3b8869e433deaca10e66cc"
+    },
+    {
+      "runId": "capacity-24fbe361fe9f",
+      "scenario": "ChatTurnCapacitySimulation",
+      "reportable": false,
+      "retainedRaw": true,
+      "invalidClassification": "cleanup-unverified",
+      "resultReason": "attempt-invalid-retained",
+      "artifactDirectory": "capacity-24fbe361fe9f",
+      "hashesSha256": "70820145e18dae66053a036c8f6b2be63ca262f0cee480ae179d560dfde4cb70"
+    },
+    {
+      "runId": "capacity-3046a25d6773",
+      "scenario": "ChatTurnCapacitySimulation",
+      "reportable": false,
+      "retainedRaw": true,
+      "invalidClassification": "evidence-invalid",
+      "resultReason": "attempt-invalid-retained",
+      "artifactDirectory": "capacity-3046a25d6773",
+      "hashesSha256": "38bf762cbc7a9e53f6301c98777cbb4164b4fb3c990615fd78d3f99bfa5411c1"
+    },
+    {
+      "runId": "capacity-32614c761101",
+      "scenario": "ChatTurnCapacitySimulation",
+      "reportable": false,
+      "retainedRaw": true,
+      "invalidClassification": "evidence-invalid",
+      "resultReason": "attempt-invalid-retained",
+      "artifactDirectory": "capacity-32614c761101",
+      "hashesSha256": "827b19ff3af881d734f1f202dbaf01117941d1efee95b530b3332f6018b2a51d"
+    },
+    {
+      "runId": "capacity-37425631d412",
+      "scenario": "ChatTurnCapacitySimulation",
+      "reportable": false,
+      "retainedRaw": true,
+      "invalidClassification": null,
+      "resultReason": "smoke-verification",
+      "artifactDirectory": "capacity-37425631d412",
+      "hashesSha256": "c3998d436e3577c421571252a8ebe42d3b607399c4be2c6b6c82cb98e6816c6a"
+    },
+    {
+      "runId": "capacity-5d8864ca1172",
+      "scenario": "ChatTurnCapacitySimulation",
+      "reportable": false,
+      "retainedRaw": true,
+      "invalidClassification": null,
+      "resultReason": "smoke-verification",
+      "artifactDirectory": "capacity-5d8864ca1172",
+      "hashesSha256": "285ed3d19e2b3ec81e07b31cbd5b7324dd3e5a77bd270822a386a98efc13ba52"
+    },
+    {
+      "runId": "capacity-6a691d4bee83",
+      "scenario": "ChatTurnCapacitySimulation",
+      "reportable": true,
+      "retainedRaw": true,
+      "invalidClassification": null,
+      "resultReason": "all-reportability-gates-passed",
+      "artifactDirectory": "capacity-6a691d4bee83",
+      "hashesSha256": "93f79649dad4a5bf4abc14c01877d3e8833cb1ebfe23d28c90902336648271f2"
+    },
+    {
+      "runId": "capacity-6c6a6ce83397",
+      "scenario": "ChatTurnCapacitySimulation",
+      "reportable": true,
+      "retainedRaw": true,
+      "invalidClassification": null,
+      "resultReason": "all-reportability-gates-passed",
+      "artifactDirectory": "capacity-6c6a6ce83397",
+      "hashesSha256": "e7cd8a0ac85dfc840c0fc6a5a16f1caf421adad08c9a6727ada16bab91cd9924"
+    },
+    {
+      "runId": "capacity-78f0b0dc7a0a",
+      "scenario": "ChatTurnCapacitySimulation",
+      "reportable": false,
+      "retainedRaw": true,
+      "invalidClassification": null,
+      "resultReason": "smoke-verification",
+      "artifactDirectory": "capacity-78f0b0dc7a0a",
+      "hashesSha256": "bdcbf67690cc440e9d4976a1784b8f88a944d1466965501ebb5bd570aa66f7ea"
+    },
+    {
+      "runId": "capacity-82d9c8a3cb8e",
+      "scenario": "ChatTurnCapacitySimulation",
+      "reportable": false,
+      "retainedRaw": true,
+      "invalidClassification": "evidence-invalid",
+      "resultReason": "attempt-invalid-retained",
+      "artifactDirectory": "capacity-82d9c8a3cb8e",
+      "hashesSha256": "65f1e08865e3ce30761b5991c18ce948fe17978837e188d26174cd2b17401b71"
+    },
+    {
+      "runId": "capacity-9ff3ef473bb9",
+      "scenario": "ChatTurnCapacitySimulation",
+      "reportable": false,
+      "retainedRaw": true,
+      "invalidClassification": "evidence-invalid",
+      "resultReason": "attempt-invalid-retained",
+      "artifactDirectory": "capacity-9ff3ef473bb9",
+      "hashesSha256": "325a4b7c2400650947243791474a954fd488194df8ecd4de538b561a2ceaf177"
+    },
+    {
+      "runId": "capacity-b930ecc4cc52",
+      "scenario": "ChatTurnCapacitySimulation",
+      "reportable": false,
+      "retainedRaw": true,
+      "invalidClassification": "evidence-invalid",
+      "resultReason": "attempt-invalid-retained",
+      "artifactDirectory": "capacity-b930ecc4cc52",
+      "hashesSha256": "67030a48cb3f24b2e1facbac9b35b1da1cc1de45fa0871debd04908aa75d0f1e"
+    },
+    {
+      "runId": "capacity-dff9e6543d68",
+      "scenario": "ChatTurnCapacitySimulation",
+      "reportable": false,
+      "retainedRaw": true,
+      "invalidClassification": null,
+      "resultReason": "preflight-verification",
+      "artifactDirectory": "capacity-dff9e6543d68",
+      "hashesSha256": "f35b6e2fd6b317e25495463c47c069f5d8c4237eb532dc67eaaabca04708f0e6"
+    },
+    {
+      "runId": "capacity-ffde41f56462",
+      "scenario": "ChatTurnCapacitySimulation",
+      "reportable": false,
+      "retainedRaw": true,
+      "invalidClassification": null,
+      "resultReason": "preflight-verification",
+      "artifactDirectory": "capacity-ffde41f56462",
+      "hashesSha256": "c5ad19cdd0b84b405875cfe2ad894975fb2d772fe2ec869e08ed0e0a795e66fe"
     }
   ]
 }
