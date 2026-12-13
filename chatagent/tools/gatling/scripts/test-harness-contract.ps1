@@ -209,4 +209,7 @@ try {
     }
 }
 
+& (Join-Path $PSScriptRoot 'test-legacy-publication.ps1')
+& powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'test-load-stack-isolation.ps1')
+if ($LASTEXITCODE -ne 0) { throw 'Stack isolation contract failed.' }
 Write-Output 'HARNESS_CONTRACT_PASS'

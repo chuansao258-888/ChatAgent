@@ -60,8 +60,7 @@ class CapacityStubLlmServiceTest {
         // No tool calls in the assistant message → ReAct loop terminates.
         assertThat(response.response().getResult().getOutput().getToolCalls()).isNullOrEmpty();
         // The decision overload must also spend the streaming window, not just TTFT.
-        // Elapsed must exceed TTFT alone, proving the stream-total window was applied.
-        assertThat(elapsedMs).isGreaterThan(props.getMockTtftMs());
+        assertThat(elapsedMs).isGreaterThanOrEqualTo(props.getMockTtftMs() + props.getMockStreamTotalMs());
     }
 
     @Test

@@ -17,10 +17,7 @@ import org.springframework.stereotype.Component;
  * cached {@link ChatClient} wrapping {@link CapacityStubChatModel} so none of those
  * auxiliary calls hit a blackholed provider under the profile.</p>
  *
- * <p>Note: a plain-chat turn against an agent with no intent tree short-circuits
- * to {@code passthrough()} in {@code ConversationTurnPreparationService} before
- * any auxiliary model call is made, so this stub may be unused. It is harmless
- * insurance for any auxiliary call that does slip through.</p>
+ * The real planner must receive a structured response even if the assistant has no intent tree.
  */
 @Profile("capacity-test")
 @Primary

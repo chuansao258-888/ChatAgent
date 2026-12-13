@@ -17,7 +17,6 @@ if ($DryRun) {
 . (Join-Path $PSScriptRoot 'limiter-run-support.ps1')
 $paths = Get-ChatAgentPaths
 Import-ChatAgentLocalEnvironment $paths.EnvironmentFile
-$env:JAVA_HOME = 'C:\Users\guany\.jdks\ms-17.0.18'
 $env:Path = "$env:JAVA_HOME\bin;$env:Path"
 $env:SPRING_PROFILES_ACTIVE = 'resilience-test'
 $env:SPRING_AI_ANTHROPIC_BASE_URL = $FixtureBaseUrl
@@ -51,6 +50,8 @@ function Get-NearestRankPercentile([long[]]$Values, [double]$Percentile) {
 }
 
 try {
+    Initialize-ChatAgentLoadStack | Out-Null
+    Assert-ChatAgentLoadStackClean | Out-Null
     $fixtureUri = [Uri]$FixtureBaseUrl
     $env:PLAYWRIGHT_ROUTING_FIXTURE_PORT = [string]$fixtureUri.Port
     $fixtureScript = Join-Path $paths.WorkspaceRoot 'ui\e2e\fixtures\routing-provider-fixture.mjs'
@@ -189,7 +190,7 @@ try {
     try { Remove-ChatAgentTestIdentity -Port $port -Identity $identity } catch { if (-not $failure) { $failure = $_ } }
     Stop-ChatAgentOwnedProcesses @($gatling, $backend, $fixture)
     $identityRemains = if ($identity) {
-        (Invoke-ChatAgentSqlScalar "SELECT COUNT(*) FROM t_user WHERE username = '$($identity.Username)';") -ne 0
+        (Invoke-ChatAgentSqlScalar "SELECT COUNT(*) FROM t_user WHERE deleted = FALSE AND username = '$($identity.Username)';") -ne 0
     } else { $false }
     $cleanupVerified = -not [bool](Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue) -and -not $identityRemains
     if (-not $cleanupVerified -and -not $failure) {

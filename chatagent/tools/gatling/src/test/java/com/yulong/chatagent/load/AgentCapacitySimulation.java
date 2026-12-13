@@ -41,6 +41,7 @@ public class AgentCapacitySimulation extends Simulation {
             .acceptHeader("application/json")
             .contentTypeHeader("application/json")
             .userAgentHeader("ChatAgent-Gatling/1.0")
+            .sseUnmatchedInboundMessageBufferSize(ChatAgentLoadDsl.SSE_UNMATCHED_BUFFER_LIMIT)
             .disableCaching();
 
     private final ChainBuilder oneTurn = exec(feed(csv(SESSION_FEEDER).queue()))
@@ -48,9 +49,8 @@ public class AgentCapacitySimulation extends Simulation {
             .exec(openSseForSession())
             .exitHereIfFailed()
             .exec(session -> TurnOutcomeRecorder.submitted(
-                    ChatAgentLoadDsl.prepareChatMessage(session
-                            .set("turnStartNanos", System.nanoTime())
-                            .set("content", "agent capacity proof"))))
+                    ChatAgentLoadDsl.prepareChatMessage(
+                            session.set("content", "agent capacity proof"))))
             .exec(http("Create capacity-limited message")
                     .post("/api/chat-messages")
                     .header("Authorization", "Bearer " + ACCESS_TOKEN)
@@ -67,12 +67,17 @@ public class AgentCapacitySimulation extends Simulation {
             .exitHereIfFailed()
             .exec(waitOnSseForTurnDone(AWAIT_SECONDS))
             .exec(session -> {
-                if (session.isFailed()) {
-                    TurnOutcomeRecorder.timedOut();
-                    return session;
+                String outcome = session.getString(ChatAgentLoadDsl.SSE_OUTCOME);
+                if (ChatAgentLoadDsl.SUCCESS.equals(outcome)) {
+                    return TurnOutcomeRecorder.successful(
+                            session, System.nanoTime() - session.getLong(ChatAgentLoadDsl.TURN_START_NANOS));
                 }
-                return TurnOutcomeRecorder.successful(
-                        session, System.nanoTime() - session.getLong("turnStartNanos"));
+                if (ChatAgentLoadDsl.TIMEOUT.equals(outcome)) {
+                    TurnOutcomeRecorder.timedOut();
+                } else {
+                    TurnOutcomeRecorder.terminalFailed();
+                }
+                return session;
             })
             .exec(closeSse());
 

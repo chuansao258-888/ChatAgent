@@ -53,11 +53,9 @@ services running.
 
 ### First-Packet Model Routing
 
-ChatAgent treats model availability as a runtime routing problem instead of a
-static provider choice. The backend keeps a ranked candidate set and probes the
-selected model by waiting for the first streamed packet within a bounded window.
-This protects the user-facing chat flow from providers that accept a request but
-stall before streaming useful output.
+The router probes candidates in priority order. It buffers events until a
+candidate emits a valid signal, then forwards the buffered stream. A timeout,
+error, or empty stream before that point lets the router try the next candidate.
 
 Key design points:
 
@@ -69,9 +67,9 @@ Key design points:
 | Runtime overrides | Admin chat-routing APIs can override or clear candidate choices without code changes. |
 | Metrics | Micrometer counters/timers record routing attempts, latency, circuit events, and circuit decisions. |
 
-This means provider failover is based on observable streaming behavior, not only
-on HTTP connection success. It is especially important for long-running LLM calls
-where a "200 OK" response is not enough to prove that the model is usable.
+Provider metadata can satisfy the probe before any text arrives. Measure
+time to first visible text separately. Once the router commits a stream,
+it does not silently replay the request on another model.
 
 ### Reliable MQ, Outbox, And Watchdog
 
@@ -167,6 +165,18 @@ The deterministic retrieval metrics follow standard IR definitions:
 These metrics are standard information-retrieval measurements and complement
 RAGAS: retrieval metrics explain whether the right evidence was found, while
 RAGAS explains whether the final answer stayed faithful and factually correct.
+
+### Concurrency Control and Load Testing
+
+A Redis token bucket limits how often a user can submit requests. After task
+planning, RabbitMQ consumers acquire a Redis lease before running an Agent.
+When all permits are in use, the consumer schedules delayed redelivery without
+using a failure retry. Planning calls fall outside this execution limit.
+
+Read the [Gatling guide](chatagent/tools/gatling/README.md) before running
+any scripts. The [historical results](chatagent/tools/gatling/BENCHMARK_RESULTS.md)
+cannot establish completed turns per second or end-to-end latency because
+the client could count an intermediate event as completion.
 
 ## Project Structure
 

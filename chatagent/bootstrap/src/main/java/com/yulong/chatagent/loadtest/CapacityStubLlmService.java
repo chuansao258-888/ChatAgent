@@ -57,6 +57,7 @@ public class CapacityStubLlmService implements LLMService {
 
     @Override
     public Disposable streamChat(Prompt prompt, boolean deepThinking, StreamCallback callback) {
+        long startedAt = System.nanoTime();
         try {
             sleepQuietly(properties.getMockTtftMs());
             // Signal that a valid first chunk has arrived (mirrors the real first-packet path).
@@ -72,6 +73,9 @@ public class CapacityStubLlmService implements LLMService {
             // letting the stub kill the consumer thread.
             callback.onError(e);
         }
+        CapacityStubChatModel.CapacityCallMetrics.record(
+                CapacityStubChatModel.CapacityCallMetrics.Stage.FINAL_GENERATION,
+                System.nanoTime() - startedAt);
         return () -> {
         };
     }
@@ -90,6 +94,7 @@ public class CapacityStubLlmService implements LLMService {
                                                                List<ToolCallback> tools,
                                                                StreamCallback callback,
                                                                boolean deepThinking) {
+        long startedAt = System.nanoTime();
         sleepQuietly(properties.getMockTtftMs());
         long chunkDelayMs = deriveChunkDelayMs();
         if (callback != null) {
@@ -98,9 +103,15 @@ public class CapacityStubLlmService implements LLMService {
                 callback.onContent(chunk);
                 sleepQuietly(chunkDelayMs);
             }
+        } else {
+            // Buffered decisions still wait for the model to finish generating.
+            sleepQuietly(properties.getMockStreamTotalMs());
         }
         AssistantMessage assistantMessage = new AssistantMessage(CANNED_ANSWER);
         ChatResponse response = new ChatResponse(List.of(new Generation(assistantMessage)));
+        CapacityStubChatModel.CapacityCallMetrics.record(
+                CapacityStubChatModel.CapacityCallMetrics.Stage.DECISION,
+                System.nanoTime() - startedAt);
         // Never returns a tool call → ReAct loop terminates in one iteration.
         return new BufferedStreamingResponse(
                 response,

@@ -42,8 +42,9 @@ Do not add `--volumes` unless a complete local data reset is intentional.
 ## Load-Test Stack
 
 The load-test services use the separate project name `chatagent-loadtest` and
-the same host ports as the normal stack. Stop the normal stack before starting
-them:
+the same host ports as the normal stack, bound to `127.0.0.1` only. The
+[Gatling harness](../chatagent/tools/gatling/README.md) checks these bindings.
+Stop the normal stack before starting the load-test services:
 
 ```powershell
 docker compose --env-file docs/env_variables.txt -f docker/compose.load-test.yaml up -d

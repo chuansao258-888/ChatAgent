@@ -14,41 +14,56 @@ PostgreSQL, and Redis paths. It never belongs to the main reactor test lifecycle
 The profiles are mutually exclusive. Capacity results are not routing evidence,
 real-provider throughput, provider pricing, or production capacity.
 
-## Authoritative runners
+## Verify locally
 
-Run from the `chatagent/` Maven root with JDK 17 configured:
-
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File tools\gatling\scripts\run-entry-rate-limit.ps1
-powershell -NoProfile -ExecutionPolicy Bypass -File tools\gatling\scripts\run-agent-capacity.ps1
-powershell -NoProfile -ExecutionPolicy Bypass -File tools\gatling\scripts\run-agent-redis-failure.ps1
-powershell -NoProfile -ExecutionPolicy Bypass -File tools\gatling\scripts\run-routing-resilience.ps1
-powershell -NoProfile -ExecutionPolicy Bypass -File tools\gatling\scripts\run-capacity-matrix.ps1 -Mode All
-```
-
-Validate shell/harness contracts without starting a backend or provider:
+From `chatagent/` with `JAVA_HOME` pointing to a JDK 17 root, run the
+PowerShell checks and the standalone Gatling simulation. The simulation binds
+an ephemeral loopback port and needs no credentials, application or containers.
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\gatling\scripts\test-harness-contract.ps1
+$env:JAVA_TOOL_OPTIONS = '-Dfile.encoding=UTF-8'
+.\mvnw.cmd -f tools/gatling/pom.xml gatling:test "-Dgatling.simulationClass=com.yulong.chatagent.load.SseTurnContractSimulation"
 ```
 
-Regenerate the tracked capacity summary only when the complete accepted matrix
-exists:
+Look for `HARNESS_CONTRACT_PASS` and `[BP-02-SSE-CONTRACT] FINAL count=12 verdict=PASS`.
+The client drains buffered events immediately after POST and every 20 ms while
+waiting. It uses receipt timestamps for the first assistant text and completion.
+A normal capacity turn requires nonblank text before a matching `AI_DONE`
+with `done=true`. A terminal event without a turn ID, a same-turn error or
+rollback, a malformed envelope, or a duplicate completion in the observed
+frames invalidates the sample. The client also rejects a batch or cumulative
+count of 256 frames or more. Late and foreign events cannot establish success.
 
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File tools\gatling\scripts\publish-capacity-results.ps1
-```
+## Runner safety
 
-The publisher rejects missing/duplicate repetitions, non-reportable formal
-runs, limiter-enabled capacity runs, incomplete outcome reconciliation, failed
-queue/permit drain, a 300 ms causal P95 above 3 seconds, and missing CPU/JVM/
-memory evidence.
+Live diagnostics require the dedicated [load-test Compose stack](../../../docker/README.md#load-test-stack).
+The scripts check the local Docker engine, project, service, image, loopback
+port bindings and full container IDs. Fault tests interrupt this isolated Redis.
+Keep the development stack stopped. Use a fresh PowerShell process for each
+runner so its environment changes stay local. The runner imports only the
+database, Redis, RabbitMQ and JWT credentials from the ignored local file.
+Never publish raw logs, credentials, access tokens or request bodies.
 
-## Fixed capacity protocol
+The capacity profile uses the real task planner with a deterministic single QA
+response. Its planning call adds delay separately from the simulated stream.
+`BP_CAPACITY_CONFIG` reports the selected limits and timing parameters.
+The Redis failure audit records policy checks and zero chat turns.
+
+## Evidence status
+
+The old matrix is diagnostic only. Its publisher refuses to rewrite the
+[historical report](BENCHMARK_RESULTS.md) or either tracked index. Keep the raw
+artifacts until the client observations have been reconciled with database
+and queue outcomes. The loopback contract alone cannot establish throughput,
+end-to-end completion or production capacity.
+
+## Historical capacity protocol
 
 - Calibration: 300 ms stub, B3, closed 5/10/20/40/60 users, pace 0, 60 seconds.
-- Causal A/B: 300 ms stub, closed 20 users, pace 0, 300 seconds, three runs per
-  B0-B3 row.
+- B0–B3 comparison: 300 ms stub, closed 20 users, pace 0, 300 seconds, three
+  runs per row. Some rows changed multiple settings together, so the results
+  cannot isolate the effect of each change.
 - Sensitivity: B3 with 1.2 s and 3 s stubs, same 20-user/300-second shape, three
   runs per latency.
 
@@ -57,22 +72,6 @@ the accepted summary. Each injected virtual user executes one isolated turn;
 the closed injection owns the held clock and allows only the current turn to
 finish after injection stops.
 
-See [BENCHMARK_RESULTS.md](BENCHMARK_RESULTS.md) for accepted results, limits,
-resume-safe wording, and hashes for the tracked
+See [BENCHMARK_RESULTS.md](BENCHMARK_RESULTS.md) for the historical v3
+numbers, interpretation limits, and hashes for the tracked
 `CAPACITY_RUN_INDEX.json` and `ARTIFACT_RETENTION_INDEX.json` evidence.
-
-## Artifacts and safety
-
-Each run writes a manifest, reconciled result, turn samples, RabbitMQ ready and
-unacknowledged samples, Redis observations, CPU/JVM/memory samples, process
-ownership, sanitized logs, and SHA-256 inventory beneath
-`tools/gatling/artifacts/`.
-
-The publisher writes the sanitized capacity attempt index beside this README.
-After publishing, the cleanup script writes the tracked historical retention
-index and removes obsolete raw directories; publish once more to bind both
-tracked index hashes into `BENCHMARK_RESULTS.md`.
-
-The environment importer reads only DB/JWT infrastructure names. Capacity runs
-do not read provider credentials or consume real LLM quota. The routing fixture
-must resolve exclusively to loopback addresses.

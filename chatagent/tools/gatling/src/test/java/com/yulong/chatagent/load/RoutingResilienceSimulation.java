@@ -35,7 +35,9 @@ public class RoutingResilienceSimulation extends Simulation {
 
     private final HttpProtocolBuilder protocol = http.baseUrl(BASE_URL)
             .acceptHeader("application/json").contentTypeHeader("application/json")
-            .userAgentHeader("ChatAgent-Gatling/1.0").disableCaching();
+            .userAgentHeader("ChatAgent-Gatling/1.0")
+            .sseUnmatchedInboundMessageBufferSize(ChatAgentLoadDsl.SSE_UNMATCHED_BUFFER_LIMIT)
+            .disableCaching();
 
     {
         TurnOutcomeRecorder.reset();
@@ -66,8 +68,7 @@ public class RoutingResilienceSimulation extends Simulation {
                             .set("content", "Reply exactly with code " + code);
                 })
                 .exec(openSseForSession()).exitHereIfFailed()
-                .exec(session -> TurnOutcomeRecorder.submitted(ChatAgentLoadDsl.prepareChatMessage(
-                        session.set("turnStartNanos", System.nanoTime()))))
+                .exec(session -> TurnOutcomeRecorder.submitted(ChatAgentLoadDsl.prepareChatMessage(session)))
                 .exec(http("Create routing campaign message")
                         .post("/api/chat-messages")
                         .header("Authorization", "Bearer " + ACCESS_TOKEN)
@@ -80,29 +81,24 @@ public class RoutingResilienceSimulation extends Simulation {
                     return session;
                 }), closeSse())
                 .exitHereIfFailed()
-                .exec(waitForSessionDone())
-                .exec(session -> session.isFailed() ? timedOut(session) :
-                        TurnOutcomeRecorder.successful(
-                                session, System.nanoTime() - session.getLong("turnStartNanos")))
+                // Legacy campaigns keep their 40 s budget and accept AI_DONE without attribution.
+                .exec(ChatAgentLoadDsl.waitOnSseForTurnDone(40, false))
+                .exec(RoutingResilienceSimulation::settleTurn)
                 .exec(closeSse());
     }
 
-    private static io.gatling.javaapi.core.Session timedOut(io.gatling.javaapi.core.Session session) {
-        TurnOutcomeRecorder.timedOut();
+    private static io.gatling.javaapi.core.Session settleTurn(io.gatling.javaapi.core.Session session) {
+        String outcome = session.getString(ChatAgentLoadDsl.SSE_OUTCOME);
+        if (ChatAgentLoadDsl.SUCCESS.equals(outcome)) {
+            return TurnOutcomeRecorder.successful(
+                    session, System.nanoTime() - session.getLong(ChatAgentLoadDsl.TURN_START_NANOS));
+        }
+        if (ChatAgentLoadDsl.TIMEOUT.equals(outcome)) {
+            TurnOutcomeRecorder.timedOut();
+        } else {
+            TurnOutcomeRecorder.terminalFailed();
+        }
         return session;
-    }
-
-    private static ChainBuilder waitForSessionDone() {
-        // Every routing-campaign session is new and receives exactly one turn, so
-        // session-bound AI_DONE is unambiguous even on legacy terminal events that
-        // omit payload.turnId. The runner separately reconciles one assistant row
-        // per exact session before reporting success.
-        return exec(io.gatling.javaapi.http.HttpDsl.sse("Wait for routing AI_DONE")
-                .sseName("chat-sse").setCheck().await(Duration.ofSeconds(40))
-                .on(io.gatling.javaapi.http.HttpDsl.sse.checkMessage("Routing AI_DONE")
-                        .checkIf((String message, io.gatling.javaapi.core.Session session) ->
-                                message != null && message.contains("\"type\":\"AI_DONE\""))
-                        .then(io.gatling.javaapi.core.CoreDsl.regex("AI_DONE").exists())));
     }
 
     @Override

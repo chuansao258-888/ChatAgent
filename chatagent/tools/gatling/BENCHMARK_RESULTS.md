@@ -1,6 +1,12 @@
 # Capacity Benchmark Results
 
-Generated from validated schema-v1 run artifacts. The generator refuses incomplete, duplicate, non-reportable, limiter-enabled, un-drained, or resource-incomplete formal evidence.
+**Historical v3 results.** A loopback test sent only an `AI_EXECUTING` event
+for another turn. Gatling reported success without receiving `AI_DONE`.
+The original tables below preserve the recorded values. Their success rates,
+turns per second and latency percentiles cannot establish completed-turn performance.
+
+The original SHA-256 values refer to CRLF index files. For a checkout with LF
+line endings, convert line endings to CRLF in memory before comparing hashes.
 
 ## Scope and protocol
 
@@ -21,9 +27,9 @@ Generated from validated schema-v1 run artifacts. The generator refuses incomple
 | 40 | 28.63 | 98.115 | 0.315 | 2,095 | 46.77 | 967 |
 | 60 | 29.17 | 97.929 | 0.346 | 2,733 | 46.67 | 1,037 |
 
-Calibration identifies local range behavior only; it is not used as a resume throughput number or causal comparison.
+Calibration identifies local range behavior only.
 
-## 300 ms causal A/B matrix
+## 300 ms configuration matrix
 
 | Row | Change from prior row | turn/s | success % | Gatling KO % | P50 ms | P95 ms | P99 ms | peak backend CPU % | peak JVM MiB | min free memory MiB | peak ready | peak unack |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -32,8 +38,15 @@ Calibration identifies local range behavior only; it is not used as a resume thr
 | B2 | Hikari pool 10 -> 30 | 14.74 (14.64-14.80) | 99.552 (99.457-99.819) | 0.075 (0.030-0.091) | 1,213 (1,211-1,214) | 1,363 (1,330-1,393) | 1,593 (1,490-1,762) | 28.19 (28.13-29.31) | 1,597 (1,547-1,645) | 2,863 (2,638-2,916) | 0 (0-0) | 10 (10-12) |
 | B3 | Outbox bundle 500 ms/10 -> 100 ms/50 | 14.88 (14.74-15.15) | 99.584 (99.443-99.640) | 0.190 (0.184-0.216) | 710 (704-711) | 857 (819-865) | 1,070 (1,005-1,159) | 40.06 (38.35-40.10) | 1,800 (1,631-1,830) | 2,551 (2,523-2,814) | 0 (0-0) | 20 (17-20) |
 
-All twelve causal runs reconciled 100% of submitted turns, achieved at least 99% successful completion, remained below 1% KO, met E2E P95 <= 3000 ms, and drained RabbitMQ ready/unacknowledged plus Redis active permits to zero.
-B1 materially improved latency and throughput versus B0. B2 did not improve median P95 or throughput on this machine. B3 materially improved latency versus B2, but the experiment attributes that change only to the combined outbox poll/batch bundle.
+## Interpretation limits
+
+- In `ChatAgentLoadDsl`, a false `checkIf` condition skips the assertion. The
+  historical samples cannot show how often this caused an early completion.
+- The current capacity stub can return plain text to the structured planner.
+  A direct error reply may bypass the Agent queue. Verify dispatch and the
+  persisted outcome independently before counting a turn.
+- B1 changed consumer concurrency and prefetch together. B3 changed both the
+  polling interval and batch size. Neither comparison isolates one setting.
 
 ## Latency sensitivity at B3
 
@@ -42,10 +55,4 @@ B1 materially improved latency and throughput versus B0. B2 did not improve medi
 | 1200 ms | 10.14 (10.14-10.18) | 99.836 (99.770-99.902) | 0.038 (0.016-0.436) | 1,842 (1,837-1,843) | 1,951 (1,949-1,952) | 2,219 (2,212-2,266) | 21.81 (20.22-24.55) | 1,346 (1,300-1,411) |
 | 3000 ms | 4.62 (4.62-4.62) | 99.856 (99.784-100.000) | 0.024 (0.000-0.036) | 4,203 (4,202-4,204) | 4,401 (4,381-4,462) | 5,535 (5,266-5,847) | 20.46 (19.97-20.53) | 839 (784-944) |
 
-Sensitivity rows are descriptive only and do not inherit the 300 ms P95 headline gate.
-
-## Resume and interview wording
-
-Safe claim: "Designed and validated a two-layer rate-limit/circuit-breaker load harness with deterministic LLM stubs, reconciled SSE turn outcomes, queue/permit drain gates, fault injection, and a three-repeat B0-B3 ablation. On a co-located 20-user synthetic workload, the accepted baseline-to-final configuration reduced median E2E P95 while preserving >=99% completion and <1% KO; the DB-pool-only step showed no improvement."
-
-Do not claim real-provider throughput, production capacity, universal QPS, provider cost savings, or causality for either individual outbox knob. The experiment measures this repository and machine under synthetic no-tool latency.
+Sensitivity rows are descriptive only.

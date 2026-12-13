@@ -24,7 +24,6 @@ if ($MaxConcurrency -ne 3) {
 . (Join-Path $PSScriptRoot 'limiter-run-support.ps1')
 $paths = Get-ChatAgentPaths
 Import-ChatAgentLocalEnvironment $paths.EnvironmentFile
-$env:JAVA_HOME = 'C:\Users\guany\.jdks\ms-17.0.18'
 $env:Path = "$env:JAVA_HOME\bin;$env:Path"
 $env:SPRING_PROFILES_ACTIVE = 'capacity-test'
 $env:CHATAGENT_RATE_LIMIT_ENTRY_ENABLED = 'false'
@@ -50,9 +49,8 @@ $queueSamples = [System.Collections.Generic.List[object]]::new()
 $resourceSamples = [System.Collections.Generic.List[object]]::new()
 
 try {
-    if ((Get-ChatAgentRedisCardinality) -ne 0) {
-        throw 'Redis active permit set is not empty before the run.'
-    }
+    Initialize-ChatAgentLoadStack | Out-Null
+    Assert-ChatAgentLoadStackClean | Out-Null
     $jar = Get-ChatAgentBackendJar $paths.MavenRoot
     foreach ($index in 0..($BackendInstances - 1)) {
         $backend = Start-ChatAgentTestBackend -JarPath $jar -MavenRoot $paths.MavenRoot `

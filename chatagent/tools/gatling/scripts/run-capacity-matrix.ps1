@@ -77,7 +77,6 @@ function Invoke-CapacityRun {
     & $validator -RunDirectory $runDirectory | Out-Null
     $paths = Get-ChatAgentPaths
     Import-ChatAgentLocalEnvironment $paths.EnvironmentFile
-    $env:JAVA_HOME = 'C:\Users\guany\.jdks\ms-17.0.18'
     $env:Path = "$env:JAVA_HOME\bin;$env:Path"
     $env:SPRING_PROFILES_ACTIVE = 'capacity-test'
     $env:CHATAGENT_RATE_LIMIT_ENTRY_ENABLED = 'false'
@@ -101,13 +100,35 @@ function Invoke-CapacityRun {
     $resources = [System.Collections.Generic.List[object]]::new()
     $queueSamples = [System.Collections.Generic.List[object]]::new()
     $port = 8080
+    $intendedMockTtftMs = [int]($LatencyMs / 3)
+    $intendedMockStreamMs = [int]($LatencyMs - ($LatencyMs / 3))
     try {
+        Initialize-ChatAgentLoadStack | Out-Null
+        Assert-ChatAgentLoadStackClean | Out-Null
         $jar = Get-ChatAgentBackendJar $paths.MavenRoot
         $backend = Start-ChatAgentTestBackend -JarPath $jar -MavenRoot $paths.MavenRoot `
             -RunDirectory $runDirectory -Port $port -LogPrefix 'backend'
         @{ schemaVersion = 1; ownedPids = @($backend.Id); cleanupVerified = $false } |
             ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $runDirectory 'processes.json')
         Wait-ChatAgentHealth $port
+
+        $intendedConfig = @{
+            profile              = 'capacity-test'
+            agentConcurrency     = $row.agent
+            agentPrefetch        = $row.agent
+            hikariMaximumPoolSize = $row.pool
+            outboxPollIntervalMs = $row.poll
+            outboxBatchSize      = $row.batch
+            mockTtftMs           = $intendedMockTtftMs
+            mockStreamTotalMs    = $intendedMockStreamMs
+            entryEnabled         = $false
+            agentRunEnabled      = $false
+        }
+        $snapshot = Get-ChatAgentCapacityConfigFromLog (Join-Path $runDirectory 'backend.out.log')
+        $mismatches = @(Test-ChatAgentCapacityConfigSnapshot -Actual $snapshot -Intended $intendedConfig -Fields @($intendedConfig.Keys))
+        if ($mismatches.Count -gt 0) {
+            throw ('Backend effective configuration does not match the intended matrix row: ' + ($mismatches -join '; '))
+        }
         if ((Get-ChatAgentRedisCardinality) -ne 0) { throw 'Redis permit set was not empty before capacity run.' }
 
         $gatlingArgs = @('-q', '-f', 'tools\gatling\pom.xml', 'gatling:test',
@@ -173,7 +194,7 @@ function Invoke-CapacityRun {
             -Drained:$drained -CompletionRatio $completion -GatlingKoPercent $ko `
             -FinalInFlight ([long]$outcomes.finalInFlight) `
             -InvalidSuccessAfterFailedCheck ([long]$outcomes.invalidSuccessAfterFailedCheck)
-        @{ schemaVersion = 1; submitted = [long]$outcomes.submitted; successful = [long]$outcomes.successful; terminalFailed = [long]$outcomes.terminalFailed; timedOut = [long]$outcomes.timedOut; interrupted = [long]$outcomes.interrupted; finalInFlight = [long]$outcomes.finalInFlight; reconciled = [bool]$outcomes.reconciled; completionRatio = $completion; gatlingKoPercent = $ko; invalidSuccessAfterFailedCheck = [long]$outcomes.invalidSuccessAfterFailedCheck; reportable = [bool]$reportability.reportable; reason = [string]$reportability.reason } |
+        @{ schemaVersion = 1; submitted = [long]$outcomes.submitted; successful = [long]$outcomes.successful; terminalFailed = [long]$outcomes.terminalFailed; timedOut = [long]$outcomes.timedOut; interrupted = [long]$outcomes.interrupted; finalInFlight = [long]$outcomes.finalInFlight; reconciled = [bool]$outcomes.reconciled; completionRatio = $completion; gatlingKoPercent = $ko; invalidSuccessAfterFailedCheck = [long]$outcomes.invalidSuccessAfterFailedCheck; reportable = $false; reason = "legacy-diagnostic-$($reportability.reason)" } |
             ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $runDirectory 'result.json')
     } catch {
         $failure = $_
@@ -182,8 +203,11 @@ function Invoke-CapacityRun {
         Add-Content -LiteralPath (Join-Path $runDirectory 'run.log') -Value ('failureLocation=' + $_.InvocationInfo.ScriptLineNumber)
     } finally {
         Stop-ChatAgentOwnedProcesses @($gatling, $backend)
-        try { Remove-ChatAgentTestUsersByPrefix $env:CHATAGENT_LOAD_USER_PREFIX } catch { if (-not $failure) { $failure = $_ } }
-        $remaining = Invoke-ChatAgentSqlScalar "SELECT COUNT(*) FROM t_user WHERE username LIKE '$($env:CHATAGENT_LOAD_USER_PREFIX)-%';"
+        $remaining = -1
+        if ($gatling) {
+            try { Remove-ChatAgentTestUsersByPrefix $env:CHATAGENT_LOAD_USER_PREFIX } catch { if (-not $failure) { $failure = $_ } }
+            $remaining = Invoke-ChatAgentSqlScalar "SELECT COUNT(*) FROM t_user WHERE deleted = FALSE AND username LIKE '$($env:CHATAGENT_LOAD_USER_PREFIX)-%';"
+        }
         $cleanupVerified = -not [bool](Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue) -and $remaining -eq 0
         @{ schemaVersion = 1; ownedPids = @(); cleanupVerified = $cleanupVerified } |
             ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $runDirectory 'processes.json')

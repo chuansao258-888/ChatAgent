@@ -18,7 +18,6 @@ if ($DryRun) {
 . (Join-Path $PSScriptRoot 'limiter-run-support.ps1')
 $paths = Get-ChatAgentPaths
 Import-ChatAgentLocalEnvironment $paths.EnvironmentFile
-$env:JAVA_HOME = 'C:\Users\guany\.jdks\ms-17.0.18'
 $env:Path = "$env:JAVA_HOME\bin;$env:Path"
 $env:SPRING_PROFILES_ACTIVE = 'capacity-test'
 $env:CHATAGENT_RATE_LIMIT_ENTRY_ENABLED = 'true'
@@ -42,6 +41,8 @@ $redisStopped = $false
 $port = 8080
 
 try {
+    Initialize-ChatAgentLoadStack | Out-Null
+    Assert-ChatAgentLoadStackClean | Out-Null
     $jar = Get-ChatAgentBackendJar $paths.MavenRoot
     $backend = Start-ChatAgentTestBackend -JarPath $jar -MavenRoot $paths.MavenRoot `
         -RunDirectory $runDirectory -Port $port -LogPrefix 'backend'
@@ -61,8 +62,7 @@ try {
     $env:CHATAGENT_SCENARIO_RESULT_PATH = $scenarioResult
     if ($RedisUnavailable) {
         $env:CHATAGENT_ENTRY_EXPECT_DOWNSTREAM_FAILURE = 'true'
-        & docker stop chatagent-redis | Out-Null
-        if ($LASTEXITCODE -ne 0) { throw 'Failed to stop Redis for entry fallback proof.' }
+        Stop-ChatAgentLoadStackService 'Redis'
         $redisStopped = $true
     }
     Push-Location $paths.MavenRoot
@@ -128,9 +128,10 @@ try {
     Add-Content -LiteralPath (Join-Path $runDirectory 'run.log') -Value ("failureType=" + $_.Exception.GetType().Name)
 } finally {
     if ($redisStopped) {
-        & docker start chatagent-redis | Out-Null
-        if ($LASTEXITCODE -ne 0 -and -not $failure) {
-            $failure = [System.InvalidOperationException]::new('Failed to restart Redis after entry fallback proof.')
+        try {
+            Start-ChatAgentLoadStackService 'Redis'
+        } catch {
+            if (-not $failure) { $failure = $_ }
         }
         $redisStopped = $false
         Start-Sleep -Seconds 2

@@ -22,9 +22,7 @@ import static com.yulong.chatagent.load.ChatAgentLoadDsl.registerUniqueUser;
 import static com.yulong.chatagent.load.ChatAgentLoadDsl.waitOnSseForTurnDone;
 import static io.gatling.javaapi.core.CoreDsl.StringBody;
 import static io.gatling.javaapi.core.CoreDsl.constantConcurrentUsers;
-import static io.gatling.javaapi.core.CoreDsl.csv;
 import static io.gatling.javaapi.core.CoreDsl.exec;
-import static io.gatling.javaapi.core.CoreDsl.feed;
 import static io.gatling.javaapi.core.CoreDsl.jsonPath;
 import static io.gatling.javaapi.core.CoreDsl.scenario;
 import static io.gatling.javaapi.http.HttpDsl.http;
@@ -40,22 +38,24 @@ public class ChatTurnCapacitySimulation extends Simulation {
     private static final int AWAIT_SECONDS =
             ChatAgentLoadDsl.intProp("e2eAwaitSeconds", "CHATAGENT_E2E_AWAIT_SECONDS", 30);
 
+    /** Single synthetic QA question: non-numbered, tool-free and identical for every virtual user. */
+    private static final String FIXED_QA_PROMPT = "年假可以结转到下一年吗";
+
     private final HttpProtocolBuilder httpProtocol = http
             .baseUrl(BASE_URL)
             .acceptHeader("application/json")
             .contentTypeHeader("application/json")
             .userAgentHeader("ChatAgent-Gatling/1.0")
+            .sseUnmatchedInboundMessageBufferSize(ChatAgentLoadDsl.SSE_UNMATCHED_BUFFER_LIMIT)
             .disableCaching();
 
     private final ChainBuilder oneTurn = exec(createChatSession("capacity-turn"))
             .exec(openSseForSession())
             .exitHereIfFailed()
             .exec(session -> TurnOutcomeRecorder.submitted(
-                    session.set("turnStartNanos", System.nanoTime())))
-            .exec(feed(csv("data/chat-prompts.csv").circular()))
-            .exec(ChatAgentLoadDsl::prepareChatMessage)
+                    ChatAgentLoadDsl.prepareChatMessage(session.set("content", FIXED_QA_PROMPT))))
             .exec(http("Create capacity chat message")
-                    .post("/api/chat-messages")
+                    .post("/api/chat-messages").requestTimeout(Duration.ofSeconds(AWAIT_SECONDS))
                     .header("Authorization", "Bearer #{accessToken}")
                     .body(StringBody("#{messageBody}"))
                     .check(status().is(200))
@@ -68,16 +68,25 @@ public class ChatTurnCapacitySimulation extends Simulation {
                     }),
                     closeSse())
             .exitHereIfFailed()
+            .exec(session -> session.set("httpMs", System.currentTimeMillis() - session.getLong(ChatAgentLoadDsl.TURN_START_MS)))
             .exec(waitOnSseForTurnDone(AWAIT_SECONDS))
-            .exec(session -> {
-                if (session.isFailed()) {
-                    TurnOutcomeRecorder.timedOut();
-                    return session;
-                }
-                long duration = System.nanoTime() - session.getLong("turnStartNanos");
-                return TurnOutcomeRecorder.successful(session, duration);
-            })
+            .exec(ChatTurnCapacitySimulation::settleTurn)
             .exec(closeSse());
+
+    private static io.gatling.javaapi.core.Session settleTurn(io.gatling.javaapi.core.Session session) {
+        String outcome = session.getString(ChatAgentLoadDsl.SSE_OUTCOME);
+        if (!ChatAgentLoadDsl.SUCCESS.equals(outcome)) {
+            if (ChatAgentLoadDsl.TIMEOUT.equals(outcome)) {
+                TurnOutcomeRecorder.timedOut();
+            } else {
+                // BUFFER_LIMIT, BAD_FRAME, unattributed or non-success terminals invalidate the turn.
+                TurnOutcomeRecorder.terminalFailed();
+            }
+            return session;
+        }
+        return TurnOutcomeRecorder.successful(
+                session, Duration.ofMillis(session.getLong(ChatAgentLoadDsl.DONE_MS)).toNanos());
+    }
 
     private final ScenarioBuilder workload = scenario("Chat turn capacity")
             .exec(registerUniqueUser())
